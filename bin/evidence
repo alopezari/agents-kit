@@ -5,8 +5,8 @@
 # git checkout: the validate stamp matches it where ~/.agents/repos/<repo>/suite lists the full suite) and output. The
 # command is argv, not a string: for a pipe, pass `bash -c '...'`, which the shell guard reads as code. Exits 74 when
 # the evidence couldn't be saved, whatever the command returned.
-# A hook the command runs logs into a directory of this run's own (AGENTS_LOG_DIR, removed when it exits), not into
-# ~/.agents/logs/hooks.jsonl: a check provokes denies on purpose. An AGENTS_LOG_DIR already set is kept, for a log to keep.
+# A hook the command runs logs into a directory of this run's own (AGENTS_LOG_DIR, removed at exit) and not into the
+# real log, ~/.agents/logs/hooks.jsonl: a check provokes denies on purpose. An AGENTS_LOG_DIR already set is kept.
 # EVIDENCE_DIR saves there instead, from any directory: a checks guide's steps run outside the repository. Without it,
 # a detached HEAD has no evidence directory, so it exits 74.
 set -uo pipefail

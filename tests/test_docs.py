@@ -23,6 +23,11 @@ split = [f"line {n + 3}: {lines[n + 2][:60]}" for n in range(len(lines) - 2)
 print(("FAIL a blank line splits a table in docs/framework.md:\n     " + "\n     ".join(split)) if split
       else "ok   no blank line splits a table in docs/framework.md")
 
+# A header line that starts like a usage line (`~/…`, `name <arg>`) ends the summary there: bin/evidence lost its end.
+cut = [f"{name}: …{summary[-50:]}" for name, summary, _ in docs.tools() if not summary.endswith((".", ")", "`", ":"))]
+print(("FAIL a tool's summary stops mid-sentence in docs/framework.md:\n     " + "\n     ".join(cut)) if cut
+      else "ok   every tool's summary ends where a sentence does")
+
 # A stray bin/__pycache__ (a test that imported a tool) crashed the tools table with IsADirectoryError.
 kit, docs.KIT = docs.KIT, tempfile.mkdtemp(prefix="agents-test-docs-")
 os.makedirs(os.path.join(docs.KIT, "bin", "__pycache__"))
@@ -37,4 +42,4 @@ finally:
     shutil.rmtree(docs.KIT)
     docs.KIT = kit
 print(f"FAIL a folder in bin/ breaks the tools table: {stray}" if stray else "ok   a folder in bin/ is not a tool")
-sys.exit(1 if split or stray else 0)
+sys.exit(1 if split or cut or stray else 0)
