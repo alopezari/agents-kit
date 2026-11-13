@@ -10,8 +10,10 @@ import os
 import re
 import time
 
-LOG_NAME = os.path.join(os.environ.get("AGENTS_LOG_DIR") or "~/.agents/logs", "hooks.jsonl")
-LOG = os.path.expanduser(LOG_NAME)
+_NAMED_DIR = os.environ.get("AGENTS_LOG_DIR")
+LOG_NAME = os.path.join(_NAMED_DIR or "~/.agents/logs", "hooks.jsonl")
+# A directory the caller named is used as given: whoever reads "$AGENTS_LOG_DIR/hooks.jsonl" expands no `~` in it.
+LOG = LOG_NAME if _NAMED_DIR else os.path.expanduser(LOG_NAME)
 
 
 REDACTED = "[redacted]"

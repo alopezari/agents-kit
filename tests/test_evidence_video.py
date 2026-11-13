@@ -9,6 +9,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -546,31 +547,29 @@ def logging_check(base, check_id, status=0, recorder=EVIDENCE, options=(), **env
 
 def assert_hook_line_stayed_in_the_runs_own_directory(what, saved, log_dir, real_log):
     assert not os.path.exists(real_log), f"{what}: the check's hook line reached the real log: {read(real_log)}"
-    assert log_dir and "a deny the check provoked" in saved, f"{what}: the check had no log directory of its own to read its line from: {saved}"
+    # The line as the log holds it: the saved command line has the same words, and starts with `$`.
+    assert log_dir and re.search(r"^\{.*a deny the check provoked", saved, re.M), \
+        f"{what}: the check had no log directory of its own to read its line from: {saved}"
     assert not os.path.exists(log_dir), f"{what}: the run's log directory {log_dir} is still there after it exited"
 
 
 def a_hook_run_by_a_check_logs_in_a_directory_that_is_gone_after_it(base):
+    own = []
     for name, status, value in (("passing, unset", 0, None), ("failing, unset", 3, None), ("passing, empty", 0, ""), ("failing, empty", 3, "")):
         case = os.path.join(base, name.replace(", ", "-"))
         done, saved, log_dir, real_log = logging_check(case, "H1", status, AGENTS_LOG_DIR=value)
         assert done.returncode == status, (name, done.returncode, done.stderr)
         assert_hook_line_stayed_in_the_runs_own_directory(f"bin/evidence, {name}", saved, log_dir, real_log)
+        own.append(log_dir)
+    assert len(set(own)) == len(own), f"two runs shared a log directory, so one's exit would remove the other's: {own}"
 
 
 def a_hook_run_through_the_recorder_logs_in_a_directory_that_is_gone_after_it(base):
-    runs = (("live", {}, {}), ("replay", {"options": REPLAY}, {}), ("without vhs", {}, {"path": "/usr/bin:/bin"}))
-    for name, extra, more in runs:
-        case = os.path.join(base, name.replace(" ", "-"))
-        home = os.path.join(case, "home")
-        os.makedirs(home)
-        done, evidence = record(case, "H2", "python3", "-c", LOGGING_CHECK, KIT, "3", "0", HOME=home, AGENTS_LOG_DIR=None,
-                                **{"options": EXPLAINED, **extra}, **more)
+    for name, options, more in (("live", EXPLAINED, {}), ("replay", REPLAY, {}), ("without vhs", EXPLAINED, {"path": "/usr/bin:/bin"})):
+        done, saved, log_dir, real_log = logging_check(os.path.join(base, name.replace(" ", "-")), "H2", 3, recorder=RECORDER,
+                                                       options=options, AGENTS_LOG_DIR=None, **more)
         assert done.returncode == 3, (name, done.returncode, done.stderr)
-        saved = read(os.path.join(evidence, "H2.txt"))
-        log_dir = re.search(r"^LOG_DIR=(.*)$", saved, re.M).group(1)
-        assert_hook_line_stayed_in_the_runs_own_directory(f"bin/evidence-video {name}", saved, log_dir,
-                                                          os.path.join(home, ".agents", "logs", "hooks.jsonl"))
+        assert_hook_line_stayed_in_the_runs_own_directory(f"bin/evidence-video {name}", saved, log_dir, real_log)
 
 
 def a_check_stopped_by_sigterm_leaves_no_log_directory(base):
@@ -584,15 +583,17 @@ def a_check_stopped_by_sigterm_leaves_no_log_directory(base):
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     try:
         log_dir = run.stdout.readline().strip().removeprefix("LOG_DIR=")
-        assert run.stdout.readline().strip(), "the check printed no hook line"
+        line = run.stdout.readline()
+        assert "a deny the check provoked" in line, f"the check printed no hook line: {line!r}"
         assert log_dir and os.path.isdir(log_dir), f"the check had no log directory to read while it ran: {log_dir!r}"
-        os.killpg(run.pid, 15)
+        assert run.poll() is None, f"the check ended by itself (exit {run.returncode}) before the signal"
+        os.killpg(run.pid, signal.SIGTERM)
         run.wait(timeout=20)
     finally:
         if run.poll() is None:
-            os.killpg(run.pid, 9)
+            os.killpg(run.pid, signal.SIGKILL)
             run.wait()
-    assert run.returncode != 0, "bin/evidence exited 0 after SIGTERM"
+    assert run.returncode in (-signal.SIGTERM, 128 + signal.SIGTERM), f"bin/evidence didn't end on SIGTERM: exit {run.returncode}"
     assert not os.path.exists(log_dir), f"the log directory {log_dir} is still there after SIGTERM"
     assert not os.path.exists(os.path.join(home, ".agents", "logs", "hooks.jsonl")), "the hook line reached the real log"
 
@@ -605,6 +606,12 @@ def an_agents_log_dir_the_caller_set_is_kept(base):
     lines = read(os.path.join(mine, "hooks.jsonl")).splitlines()
     assert len(lines) == 1 and "a deny the check provoked" in lines[0], f"the caller's own log directory lost its line: {lines}"
     assert not os.path.exists(real_log), "the hook line also reached the real log"
+    # A name is kept as given: the check reads "$AGENTS_LOG_DIR/hooks.jsonl" itself, where `~` is no home directory.
+    done, saved, log_dir, real_log = logging_check(os.path.join(base, "tilde"), "K2", 3, AGENTS_LOG_DIR="~/my logs")
+    assert done.returncode == 3 and log_dir == "~/my logs", (done.returncode, log_dir, saved)
+    kept = os.path.join(base, "tilde", "work", "~", "my logs", "hooks.jsonl")
+    assert os.path.isfile(kept) and not os.path.exists(os.path.join(base, "tilde", "home", "my logs")), \
+        f"a log directory named with a `~` went to the home directory: {saved}"
 
 
 def a_failing_check_is_saved_and_exits_as_before_the_log_directory(base):
@@ -626,12 +633,15 @@ def a_log_directory_that_cannot_be_made_exits_74_before_the_check_runs(base):
         fh.write('#!/bin/bash\nfor arg in "$@"; do [ "$arg" = -d ] && { echo "mktemp: no space" >&2; exit 1; }; done\nexec /usr/bin/mktemp "$@"\n')
     os.chmod(os.path.join(stub, "mktemp"), 0o755)
     marker = os.path.join(base, "ran")
+    temp = os.path.join(base, "temp")
+    os.makedirs(temp)
     done, evidence = record(base, "M1", "touch", marker, options=(), recorder=EVIDENCE, path=stub + os.pathsep + os.environ["PATH"],
-                            AGENTS_LOG_DIR=None)
+                            AGENTS_LOG_DIR=None, TMPDIR=temp)
     assert done.returncode == 74, (done.returncode, done.stderr)
     assert "evidence" in done.stderr and "log directory" in done.stderr, done.stderr
     assert not os.path.exists(marker), "the check ran without a log directory"
     assert os.listdir(evidence) == [], os.listdir(evidence)
+    assert os.listdir(temp) == [], f"the output file made before the directory was left behind: {os.listdir(temp)}"
 
 
 def kit_validate_sends_its_own_checks_to_the_recorder(base):
@@ -643,7 +653,7 @@ def kit_validate_sends_its_own_checks_to_the_recorder(base):
         assert needle in step, needle
     assert "a check that reads the hook log reads `$AGENTS_LOG_DIR/hooks.jsonl`" in step and "sets `AGENTS_LOG_DIR` to a place of its own" in step, \
         "the skill doesn't tell a check where its hook log is, or how to keep it"
-    assert "stay on `bin/evidence`" not in skill,"the skill still keeps some checks off the recorder"
+    assert "stay on `bin/evidence`" not in skill, "the skill still keeps some checks off the recorder"
     suite = skill[skill.index("\n## 3. "):skill.index("\n## 4. ")]
     assert "--replay" in suite and "unit-suite-verify.md" not in suite, "step 3 still reuses the verify report, which has no video"
     report = skill[skill.index("\n## 5. "):skill.index("\n## 6. ")]

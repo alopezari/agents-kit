@@ -4428,7 +4428,8 @@ def stop_asks_once_about_files_outside_the_change_map(base):
         os.makedirs(os.path.join(repo, os.path.dirname(path)), exist_ok=True)
         open(os.path.join(repo, path), "w").write("x = 1\n")
     at_base = {"emptied/__init__.py": "VERSION = 1\n", "gone/__init__.py": '"""A package."""\n',
-               "reworded/__init__.py": '"""The old words."""\n'}
+               "reworded/__init__.py": '"""The old words."""\n', "shrunk/__init__.py": '"""' + "x" * 8200 + '"""\n',
+               "moved_from/__init__.py": '"""' + "A package. " * 20 + '"""\nfrom . import core\n'}
     for path, text in at_base.items():
         os.makedirs(os.path.join(repo, os.path.dirname(path)))
         open(os.path.join(repo, path), "w").write(text)
@@ -4485,6 +4486,8 @@ def stop_asks_once_about_files_outside_the_change_map(base):
                ("a file that doesn't parse", "pkg_broken/__init__.py", 'def (:\n"""A package."""\n', True),
                ("a file that can't be read", "pkg_link/__init__.py", ("missing.py",), True),
                ("a file of 8193 bytes", "pkg_large/__init__.py", '"""' + "x" * 8186 + '"""\n', True),
+               ("a file over the size limit at the base", "shrunk/__init__.py", '"""Shorter."""\n', True),
+               ("a file with a null byte", "pkg_null/__init__.py", '"""A package."""\n\0', True),
                ("a file the change deleted", "gone/__init__.py", None, True),
                ("another .py file with only a docstring", "notes.py", '"""Notes."""\n', True)]
     for number, (kind, path, text, expected) in enumerate(markers):
@@ -4495,8 +4498,15 @@ def stop_asks_once_about_files_outside_the_change_map(base):
             os.symlink(text[0], os.path.join(repo, path))
         else:
             open(os.path.join(repo, path), "w").write(text)
-        assert (path in asked(f"m{number}", [path])) == expected, \
+        question = asked(f"m{number}", [path])
+        assert "cache.py" in question, f"{kind}: the stop asked no Change map question at all: {question}"
+        assert (path in question) == expected, \
             f"{kind}: `{path}` should {'be asked about' if expected else 'be left out of the Change map question'}"
+    # Git reads it as a rename, so the old path, whose import the change removed, is in no list of changed files.
+    git(repo, "mv", "moved_from", "moved_to")
+    open(os.path.join(repo, "moved_to/__init__.py"), "w").write('"""' + "A package. " * 20 + '"""\n')
+    assert "moved_to/__init__.py" in asked("renamed", ["moved_to/__init__.py"]), \
+        "a marker moved to a new path and emptied of its statements should be asked about"
 
 
 TAMPER_BASE = {

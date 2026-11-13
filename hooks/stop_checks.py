@@ -784,12 +784,16 @@ def unmapped_files(root, session):
     if not change_map:
         return []
     base = review_stamp.merge_base(root)
-    changed = set(git(["-c", "core.quotePath=off", "diff", "--name-only", base], root).splitlines())
+    # Each line is a status and a path; a rename's holds the old path, then the new one.
+    statuses = [line.split("\t") for line in git(["-c", "core.quotePath=off", "diff", "--name-status", base], root).splitlines()]
+    changed = {fields[-1] for fields in statuses}
+    # A renamed file's statements at the base are under its old path, which is_empty_package_marker doesn't read.
+    moved_here = {fields[-1] for fields in statuses if fields[0].startswith("R")}
     changed |= set(git(["-c", "core.quotePath=off", "ls-files", "--others", "--exclude-standard"], root).splitlines())
     # A path, not a bare file name: `app.py` in the map doesn't cover `other/app.py`, nor does `app.py.bak`.
     unmapped = sorted(p for p in changed if p and not review_stamp.NOT_BEHAVIOR.search(p) and not GENERATED_FILE.search(p)
                       and not re.search(rf"(?<![\w./-])(\./)?{re.escape(p)}(?![\w/-]|\.\w)", change_map.group(1))
-                      and not is_empty_package_marker(root, base, p))
+                      and not (p not in moved_here and is_empty_package_marker(root, base, p)))
     asked = asked_before(session, "map-asked")
     return [p for p in unmapped if f"{root}\t{p}" not in asked]
 
