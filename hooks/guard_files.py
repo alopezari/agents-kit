@@ -9,7 +9,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import design_files  # noqa: E402
 import post_edit  # noqa: E402
-from hooklog import log  # noqa: E402
+from hooklog import LOG_NAME, log  # noqa: E402
 
 
 def written(payload):
@@ -50,7 +50,7 @@ def main():
         else:
             why = design_files.blocked(paths, cwd, payload.get("session_id"), gitignore)
     except Exception as error:  # a crash would let the write through on every harness: say so instead
-        why = f"The file guard failed ({type(error).__name__}: {error}). Tell the user: the error is in ~/.agents/logs/hooks.jsonl."
+        why = f"The file guard failed ({type(error).__name__}: {error}). Tell the user: the error is in {LOG_NAME}."
     if not why:
         return 0
     log("guard_files", "deny", payload, why)

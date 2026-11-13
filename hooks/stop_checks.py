@@ -7,7 +7,8 @@ default branch, or the branch it is stacked on; committed or not) and asks
 the agent to continue, once, for a skipped or focused test, a deleted test file, a debug
 leftover, a conflict marker, a possible secret, a new option read near a cache, a
 temporary compose override left behind, or a changed code file the spec's Change map
-doesn't name. It also asks the agent to justify, once per session each, every assertion the branch removes from a test
+doesn't name (an `__init__.py` with no statement but a docstring doesn't count, unless the change emptied statements
+out of it). It also asks the agent to justify, once per session each, every assertion the branch removes from a test
 file without adding it back, swaps from a strict matcher to a loose one, or whose expected literal it changes while
 also changing code. Then runs the repo's verify: the overlay in ~/.agents/repos/<repo-name>/verify
 when it exists, else repos/_shared/verify_auto.py. After a turn that pushed (the shell guard records it), even
@@ -26,6 +27,7 @@ the hook has seen, for the weekly health check. `stop_checks.py verify` runs ver
 saving its report and stamping a pass, which is the only way a verify stamp gets written; it prints the weakened
 assertions as `warning:` lines, which change neither its exit status nor its stamp.
 """
+import ast
 import glob
 import hashlib
 import json
@@ -110,6 +112,7 @@ CONFLICT_MARKER = re.compile(r"^(<{7}|>{7})( |$)")
 # Generated, never written by hand: lock files, and bytecode that imports and test runs leave next to the source.
 GENERATED_FILE = re.compile(r"(^|/)(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|go\.sum|[\w.-]+\.lock)$"
                             r"|(^|/)__pycache__/|\.py[co]$")
+PACKAGE_MARKER_MAX_BYTES = 8192
 
 
 def git(args, cwd):
@@ -730,9 +733,42 @@ def block(payload, problems, streak, notice=None):
     return 0
 
 
+def holds_only_a_docstring(source):
+    try:
+        body = ast.parse(source).body
+    except (SyntaxError, ValueError):  # ValueError: a null byte, before Python 3.12
+        return False
+    return not body or (len(body) == 1 and isinstance(body[0], ast.Expr)
+                        and isinstance(body[0].value, ast.Constant) and isinstance(body[0].value.value, str))
+
+
+def is_empty_package_marker(root, base, path):
+    """An `__init__.py` that holds no statement but a docstring, now and at the base when it has the file there. One
+    that can't be read, doesn't parse or is over PACKAGE_MARKER_MAX_BYTES is not."""
+    if os.path.basename(path) != "__init__.py":
+        return False
+    try:
+        with open(os.path.join(root, path), "rb") as fh:
+            source = fh.read(PACKAGE_MARKER_MAX_BYTES + 1)
+    except OSError:
+        return False
+    if len(source) > PACKAGE_MARKER_MAX_BYTES or not holds_only_a_docstring(source):
+        return False
+    listed = review_stamp.run_git(["ls-tree", "-l", base, "--", path], cwd=root)
+    if listed.returncode != 0:
+        return False
+    if not listed.stdout.strip():
+        return True
+    size = re.match(r"\d+ blob \w+ +(\d+)\t", listed.stdout)
+    if not size or int(size.group(1)) > PACKAGE_MARKER_MAX_BYTES:
+        return False
+    shown = review_stamp.run_git(["show", f"{base}:{path}"], cwd=root, text=False)
+    return shown.returncode == 0 and holds_only_a_docstring(shown.stdout)
+
+
 def unmapped_files(root, session):
-    """Changed code files the branch's spec has no Change map entry for, leaving out those already asked about in
-    this session (mark_asked)."""
+    """Changed code files the branch's spec has no Change map entry for, leaving out an `__init__.py` with no
+    statement but a docstring (is_empty_package_marker) and those already asked about in this session (mark_asked)."""
     # path.sh finds the spec wherever it is kept: after a branch rename, in a worktree's old place or in $TMPDIR.
     try:
         found = subprocess.run([SPEC_PATH], cwd=root, capture_output=True, text=True)
@@ -752,7 +788,8 @@ def unmapped_files(root, session):
     changed |= set(git(["-c", "core.quotePath=off", "ls-files", "--others", "--exclude-standard"], root).splitlines())
     # A path, not a bare file name: `app.py` in the map doesn't cover `other/app.py`, nor does `app.py.bak`.
     unmapped = sorted(p for p in changed if p and not review_stamp.NOT_BEHAVIOR.search(p) and not GENERATED_FILE.search(p)
-                      and not re.search(rf"(?<![\w./-])(\./)?{re.escape(p)}(?![\w/-]|\.\w)", change_map.group(1)))
+                      and not re.search(rf"(?<![\w./-])(\./)?{re.escape(p)}(?![\w/-]|\.\w)", change_map.group(1))
+                      and not is_empty_package_marker(root, base, p))
     asked = asked_before(session, "map-asked")
     return [p for p in unmapped if f"{root}\t{p}" not in asked]
 

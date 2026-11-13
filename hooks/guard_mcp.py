@@ -36,7 +36,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from hooklog import harness, log, session_harness  # noqa: E402
+from hooklog import LOG_NAME, harness, log, session_harness  # noqa: E402
 
 APPROVALS = os.path.expanduser("~/.agents/approvals")
 TURN_APPROVALS = os.path.join(APPROVALS, "turn")
@@ -246,7 +246,7 @@ def main():
             "permissionDecision": "deny",
             "permissionDecisionReason": (
                 f"Blocked by ~/.agents/hooks/guard_mcp.py: the guard failed ({detail}), so it can't tell whether "
-                f"`{tool_name}` writes to a shared system. Tell the user: the error is in ~/.agents/logs/hooks.jsonl."),
+                f"`{tool_name}` writes to a shared system. Tell the user: the error is in {LOG_NAME}."),
         }}))
         return 0
     # Both: the payload tells a Codex hook apart, the environment a Claude Code session apart from a bare run.

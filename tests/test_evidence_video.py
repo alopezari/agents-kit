@@ -17,6 +17,7 @@ import traceback
 
 KIT = os.path.realpath(os.path.expanduser("~/.agents"))
 RECORDER = os.path.join(KIT, "bin", "evidence-video")
+EVIDENCE = os.path.join(KIT, "bin", "evidence")
 RESULTS = []
 # Runs the script the tape types, as vhs's terminal would, and writes its screen text as the video. On a Wait it can't
 # match before its timeout, it fails and leaves the check running, as the real vhs did with a check that ignores SIGHUP.
@@ -101,6 +102,7 @@ def record(base, check_id, *command, options=EXPLAINED, evidence=None, path=None
     os.makedirs(evidence, exist_ok=True)
     os.makedirs(work, exist_ok=True)
     run_env = {**os.environ, "EVIDENCE_DIR": evidence, "PATH": path or stub_path(base), **env}
+    run_env = {name: value for name, value in run_env.items() if value is not None}  # None: left out of the environment
     done = subprocess.run([recorder, *options, check_id, *command], cwd=work, capture_output=True, text=True, env=run_env, input=input, timeout=timeout)
     return done, evidence
 
@@ -521,6 +523,117 @@ def real_vhs_cap_stops_the_check(base):
     assert leftovers(token) == [], leftovers(token)
 
 
+# The hook lines of a check
+
+# Logs as a hook does, prints the directory its line went to and that line, then stays for argv[3] seconds and exits argv[2].
+LOGGING_CHECK = ("import os, sys, time; sys.path.insert(0, os.path.join(sys.argv[1], 'hooks')); import hooklog; "
+                 "hooklog.log('guard_bash', 'deny', {'session_id': 's'}, 'a deny the check provoked'); "
+                 "log_dir = os.environ.get('AGENTS_LOG_DIR', ''); print('LOG_DIR=' + log_dir, flush=True); "
+                 "print(open(os.path.join(log_dir, 'hooks.jsonl')).read() if log_dir else 'no log directory', end='', flush=True); "
+                 "time.sleep(float(sys.argv[3])); sys.exit(int(sys.argv[2]))")
+
+
+def logging_check(base, check_id, status=0, recorder=EVIDENCE, options=(), **env):
+    """(the run, the check's saved log, the log directory it printed, its HOME's real hook log), the check run with a HOME of its own."""
+    home = os.path.join(base, "home")
+    os.makedirs(home, exist_ok=True)
+    done, evidence = record(base, check_id, "python3", "-c", LOGGING_CHECK, KIT, str(status), "0", options=options, recorder=recorder,
+                            HOME=home, **env)
+    saved = read(os.path.join(evidence, f"{check_id}.txt"))
+    log_dir = re.search(r"^LOG_DIR=(.*)$", saved, re.M).group(1)
+    return done, saved, log_dir, os.path.join(home, ".agents", "logs", "hooks.jsonl")
+
+
+def assert_hook_line_stayed_in_the_runs_own_directory(what, saved, log_dir, real_log):
+    assert not os.path.exists(real_log), f"{what}: the check's hook line reached the real log: {read(real_log)}"
+    assert log_dir and "a deny the check provoked" in saved, f"{what}: the check had no log directory of its own to read its line from: {saved}"
+    assert not os.path.exists(log_dir), f"{what}: the run's log directory {log_dir} is still there after it exited"
+
+
+def a_hook_run_by_a_check_logs_in_a_directory_that_is_gone_after_it(base):
+    for name, status, value in (("passing, unset", 0, None), ("failing, unset", 3, None), ("passing, empty", 0, ""), ("failing, empty", 3, "")):
+        case = os.path.join(base, name.replace(", ", "-"))
+        done, saved, log_dir, real_log = logging_check(case, "H1", status, AGENTS_LOG_DIR=value)
+        assert done.returncode == status, (name, done.returncode, done.stderr)
+        assert_hook_line_stayed_in_the_runs_own_directory(f"bin/evidence, {name}", saved, log_dir, real_log)
+
+
+def a_hook_run_through_the_recorder_logs_in_a_directory_that_is_gone_after_it(base):
+    runs = (("live", {}, {}), ("replay", {"options": REPLAY}, {}), ("without vhs", {}, {"path": "/usr/bin:/bin"}))
+    for name, extra, more in runs:
+        case = os.path.join(base, name.replace(" ", "-"))
+        home = os.path.join(case, "home")
+        os.makedirs(home)
+        done, evidence = record(case, "H2", "python3", "-c", LOGGING_CHECK, KIT, "3", "0", HOME=home, AGENTS_LOG_DIR=None,
+                                **{"options": EXPLAINED, **extra}, **more)
+        assert done.returncode == 3, (name, done.returncode, done.stderr)
+        saved = read(os.path.join(evidence, "H2.txt"))
+        log_dir = re.search(r"^LOG_DIR=(.*)$", saved, re.M).group(1)
+        assert_hook_line_stayed_in_the_runs_own_directory(f"bin/evidence-video {name}", saved, log_dir,
+                                                          os.path.join(home, ".agents", "logs", "hooks.jsonl"))
+
+
+def a_check_stopped_by_sigterm_leaves_no_log_directory(base):
+    home = os.path.join(base, "home")
+    evidence = os.path.join(base, "evidence")
+    os.makedirs(home)
+    os.makedirs(evidence)
+    env = {**{k: v for k, v in os.environ.items() if k != "AGENTS_LOG_DIR"}, "HOME": home, "EVIDENCE_DIR": evidence}
+    # The recorder's cap sends SIGTERM to the check's whole process group.
+    run = subprocess.Popen([EVIDENCE, "H3", "python3", "-c", LOGGING_CHECK, KIT, "0", "60"], cwd=base, env=env, text=True,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    try:
+        log_dir = run.stdout.readline().strip().removeprefix("LOG_DIR=")
+        assert run.stdout.readline().strip(), "the check printed no hook line"
+        assert log_dir and os.path.isdir(log_dir), f"the check had no log directory to read while it ran: {log_dir!r}"
+        os.killpg(run.pid, 15)
+        run.wait(timeout=20)
+    finally:
+        if run.poll() is None:
+            os.killpg(run.pid, 9)
+            run.wait()
+    assert run.returncode != 0, "bin/evidence exited 0 after SIGTERM"
+    assert not os.path.exists(log_dir), f"the log directory {log_dir} is still there after SIGTERM"
+    assert not os.path.exists(os.path.join(home, ".agents", "logs", "hooks.jsonl")), "the hook line reached the real log"
+
+
+def an_agents_log_dir_the_caller_set_is_kept(base):
+    mine = os.path.join(base, "my logs")
+    done, saved, log_dir, real_log = logging_check(base, "K1", 3, AGENTS_LOG_DIR=mine)
+    assert done.returncode == 3 and log_dir == mine, (done.returncode, log_dir, done.stderr)
+    assert os.path.isdir(mine), "bin/evidence removed the log directory its caller named"
+    lines = read(os.path.join(mine, "hooks.jsonl")).splitlines()
+    assert len(lines) == 1 and "a deny the check provoked" in lines[0], f"the caller's own log directory lost its line: {lines}"
+    assert not os.path.exists(real_log), "the hook line also reached the real log"
+
+
+def a_failing_check_is_saved_and_exits_as_before_the_log_directory(base):
+    done, evidence = record(base, "S1", "bash", "-c", 'echo "step: one"; echo "bad" >&2; exit 3', options=(), recorder=EVIDENCE)
+    assert done.returncode == 3, (done.returncode, done.stderr)
+    assert done.stdout == "step: one\nbad\n", done.stdout
+    saved = read(os.path.join(evidence, "S1.txt"))
+    work = os.path.join(base, "work")
+    assert re.fullmatch(rf"# in {re.escape(work)}, [\d-]+ [\d:]+ [+-]\d{{4}}, exit 3, commit none\n"
+                        r"\$ bash -c 'echo \"step: one\"; echo \"bad\" >&2; exit 3'\n\nstep: one\nbad\n", saved), saved
+    assert os.listdir(evidence) == ["S1.txt"], os.listdir(evidence)
+
+
+def a_log_directory_that_cannot_be_made_exits_74_before_the_check_runs(base):
+    stub = os.path.join(base, "stub-mktemp")
+    os.makedirs(stub)
+    # Only the directory fails: the output file's mktemp comes first and must still work, as when the disk is full later.
+    with open(os.path.join(stub, "mktemp"), "w") as fh:
+        fh.write('#!/bin/bash\nfor arg in "$@"; do [ "$arg" = -d ] && { echo "mktemp: no space" >&2; exit 1; }; done\nexec /usr/bin/mktemp "$@"\n')
+    os.chmod(os.path.join(stub, "mktemp"), 0o755)
+    marker = os.path.join(base, "ran")
+    done, evidence = record(base, "M1", "touch", marker, options=(), recorder=EVIDENCE, path=stub + os.pathsep + os.environ["PATH"],
+                            AGENTS_LOG_DIR=None)
+    assert done.returncode == 74, (done.returncode, done.stderr)
+    assert "evidence" in done.stderr and "log directory" in done.stderr, done.stderr
+    assert not os.path.exists(marker), "the check ran without a log directory"
+    assert os.listdir(evidence) == [], os.listdir(evidence)
+
+
 def kit_validate_sends_its_own_checks_to_the_recorder(base):
     skill = read(os.path.join(KIT, "skills", "kit-validate", "SKILL.md"))
     step = skill[skill.index("\n## 4. "):skill.index("\n## 5. ")]
@@ -528,7 +641,9 @@ def kit_validate_sends_its_own_checks_to_the_recorder(base):
                    "`--replay` for the full suite, mutation runs and any check past the cap",
                    "`--check <text> --case <+|−> --expected <text>`", "`precondition:`, `step:` and `note:` lines, and `PASS` and `FAIL` ones", "the first three under Steps and the last two under Actual", "`sleep 1`"):
         assert needle in step, needle
-    assert "stay on `bin/evidence`" not in skill, "the skill still keeps some checks off the recorder"
+    assert "a check that reads the hook log reads `$AGENTS_LOG_DIR/hooks.jsonl`" in step and "sets `AGENTS_LOG_DIR` to a place of its own" in step, \
+        "the skill doesn't tell a check where its hook log is, or how to keep it"
+    assert "stay on `bin/evidence`" not in skill,"the skill still keeps some checks off the recorder"
     suite = skill[skill.index("\n## 3. "):skill.index("\n## 4. ")]
     assert "--replay" in suite and "unit-suite-verify.md" not in suite, "step 3 still reuses the verify report, which has no video"
     report = skill[skill.index("\n## 5. "):skill.index("\n## 6. ")]
@@ -572,6 +687,11 @@ for t in kit_home.selected([a_check_leaves_its_log_and_video_and_exits_with_its_
                             the_reprint_keeps_only_the_last_lines_that_fit,
                             nothing_is_ever_uploaded, real_vhs_records_the_check_until_it_ends, real_vhs_cap_stops_the_check,
                             kit_validate_sends_its_own_checks_to_the_recorder,
+                            a_hook_run_by_a_check_logs_in_a_directory_that_is_gone_after_it,
+                            a_hook_run_through_the_recorder_logs_in_a_directory_that_is_gone_after_it,
+                            a_check_stopped_by_sigterm_leaves_no_log_directory, an_agents_log_dir_the_caller_set_is_kept,
+                            a_failing_check_is_saved_and_exits_as_before_the_log_directory,
+                            a_log_directory_that_cannot_be_made_exits_74_before_the_check_runs,
                             the_video_opens_on_a_header_and_highlights_steps_but_the_log_stays_plain,
                             an_option_without_its_value_is_a_usage_error,
                             a_replay_keeps_the_exit_code_and_says_it_is_a_replay, a_long_log_replays_its_failures_within_60_seconds,

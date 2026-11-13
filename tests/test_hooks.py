@@ -588,6 +588,25 @@ def guard_denials_name_the_rewrite(base):
         assert "ask the user" in last and "the agent that started you" in last, last
 
 
+def a_guard_that_fails_names_the_log_its_error_went_to(base):
+    crashes = {"guard_bash.py": {"tool_input": {"command": "gh pr create --fill"}, "cwd": os.path.join(base, "gone"), "session_id": "t"},
+               "guard_files.py": {"tool_name": "Write", "tool_input": {"edits": 5}, "cwd": base, "session_id": "t"},
+               "guard_mcp.py": {"tool_name": "mcp__linear__save_issue", "tool_input": {}, "cwd": base, "session_id": "t"}}
+    profile = os.path.join(base, "profiles", "work", "mcp-writes.json")  # a profile that doesn't load fails the MCP guard
+    os.makedirs(os.path.dirname(profile))
+    open(profile, "w").write('{"direct": ')
+    for script, payload in crashes.items():
+        own = os.path.join(base, script, "own logs")
+        for log_dir, named in ((own, os.path.join(own, "hooks.jsonl")), (None, "~/.agents/logs/hooks.jsonl")):
+            env = {"AGENTS_PROFILES_DIR": os.path.join(base, "profiles"), **({"AGENTS_LOG_DIR": log_dir} if log_dir else {})}
+            reason = run_hook(script, payload, env=env)["hookSpecificOutput"]["permissionDecisionReason"]
+            assert "guard failed" in reason, f"{script} didn't fail as the test needs: {reason}"
+            assert f"in {named}" in reason, f"{script}'s failure message names another log than {named}: {reason}"
+            if log_dir:
+                lines = [json.loads(line) for line in open(named)] if os.path.exists(named) else []
+                assert [entry["hook"] for entry in lines] == [script[:-3]], f"{script}'s error line isn't in {named}: {lines}"
+
+
 def guard_reads_code_not_text(base):
     for cmd in ["cat > /tmp/spec.md <<'EOF'\nrun git push --force origin x\nEOF",
                 "cat > \"$(echo /tmp/spec.md)\" <<'EOF'\nthen git branch -D old\nEOF",
@@ -4408,6 +4427,11 @@ def stop_asks_once_about_files_outside_the_change_map(base):
     for path in ("old.py", "lib/café.py"):
         os.makedirs(os.path.join(repo, os.path.dirname(path)), exist_ok=True)
         open(os.path.join(repo, path), "w").write("x = 1\n")
+    at_base = {"emptied/__init__.py": "VERSION = 1\n", "gone/__init__.py": '"""A package."""\n',
+               "reworded/__init__.py": '"""The old words."""\n'}
+    for path, text in at_base.items():
+        os.makedirs(os.path.join(repo, os.path.dirname(path)))
+        open(os.path.join(repo, path), "w").write(text)
     git(repo, "add", "-A")
     git(repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "more")
     git(repo, "checkout", "-q", "-b", "feat/drift")
@@ -4445,6 +4469,34 @@ def stop_asks_once_about_files_outside_the_change_map(base):
     git(repo, "branch", "-m", "feat/drift-renamed")
     assert asked("d3", ["cache.py"]) == ["cache.py", "committed.py", "lib/util.py", "old.py", "other/app.py"], \
         "the spec follows a branch rename"
+    # A package marker holding no statement but a docstring isn't a file the map must name: (kind, path, text, asked?).
+    # A None text removes the file (it is in the base), a tuple makes a link to its first item.
+    markers = [("empty", "pkg_empty/__init__.py", "", False),
+               ("blank lines and comments", "pkg_comments/__init__.py", "\n# a comment\n\n   \n", False),
+               ("a docstring", "pkg_doc/__init__.py", '# header\n"""A package."""\n\n', False),
+               ("a docstring of exactly 8192 bytes", "pkg_limit/__init__.py", '"""' + "x" * 8185 + '"""\n', False),
+               ("a docstring reworded when the base has the file with only a docstring too", "reworded/__init__.py",
+                '"""The new words."""\n', False),
+               ("an import", "pkg_import/__init__.py", "from . import core\n", True),
+               ("an assignment", "pkg_assign/__init__.py", "VERSION = 1\n", True),
+               ("__all__ after a docstring", "pkg_all/__init__.py", '"""A package."""\n__all__ = ["core"]\n', True),
+               ("two strings, the second not a docstring", "pkg_strings/__init__.py", '"""A package."""\n"""More."""\n', True),
+               ("a file the change emptied of its statements", "emptied/__init__.py", '"""Now only words."""\n', True),
+               ("a file that doesn't parse", "pkg_broken/__init__.py", 'def (:\n"""A package."""\n', True),
+               ("a file that can't be read", "pkg_link/__init__.py", ("missing.py",), True),
+               ("a file of 8193 bytes", "pkg_large/__init__.py", '"""' + "x" * 8186 + '"""\n', True),
+               ("a file the change deleted", "gone/__init__.py", None, True),
+               ("another .py file with only a docstring", "notes.py", '"""Notes."""\n', True)]
+    for number, (kind, path, text, expected) in enumerate(markers):
+        os.makedirs(os.path.join(repo, os.path.dirname(path)), exist_ok=True)
+        if text is None:
+            os.remove(os.path.join(repo, path))
+        elif isinstance(text, tuple):
+            os.symlink(text[0], os.path.join(repo, path))
+        else:
+            open(os.path.join(repo, path), "w").write(text)
+        assert (path in asked(f"m{number}", [path])) == expected, \
+            f"{kind}: `{path}` should {'be asked about' if expected else 'be left out of the Change map question'}"
 
 
 TAMPER_BASE = {
@@ -6442,7 +6494,7 @@ TESTS = [a_stacked_branch_is_measured_against_its_parent, a_phase_line_switches_
          the_agent_stays_out_of_the_approvals,
          guard_allows_routine, guard_resolves_rm_variables, guard_allows_worktree_and_cache_deletes,
          guard_keeps_variables_through_heredocs_and_quoted_text, guard_keeps_chain_assignments_after_sure_steps,
-         guard_judges_loop_words_one_by_one, guard_denials_name_the_rewrite, guard_reads_code_not_text, guard_command_starts_stay_on_their_line, guard_reads_through_wrappers_and_scripts, guard_judges_a_delete_wherever_it_runs, guard_judges_a_function_where_it_is_called, guard_reads_a_run_string_as_its_shell_gets_it, guard_judges_a_command_held_in_a_variable, guard_keeps_the_temp_roots, guard_follows_a_link_the_command_makes, guard_adds_no_denial_for_routine_deletes, guard_judges_deep_commands_in_time, guard_mcp_linear, asking_for_a_service_approves_its_writes_for_that_turn, a_broken_profile_blocks_mcp_calls_instead_of_letting_them_through, the_hook_log_keeps_secrets_out, a_turn_approval_that_cant_be_removed_is_moved_aside, an_answer_to_the_agents_offer_approves_the_service_it_named, a_block_says_when_no_approval_dialog_can_show,
+         guard_judges_loop_words_one_by_one, guard_denials_name_the_rewrite, a_guard_that_fails_names_the_log_its_error_went_to, guard_reads_code_not_text, guard_command_starts_stay_on_their_line, guard_reads_through_wrappers_and_scripts, guard_judges_a_delete_wherever_it_runs, guard_judges_a_function_where_it_is_called, guard_reads_a_run_string_as_its_shell_gets_it, guard_judges_a_command_held_in_a_variable, guard_keeps_the_temp_roots, guard_follows_a_link_the_command_makes, guard_adds_no_denial_for_routine_deletes, guard_judges_deep_commands_in_time, guard_mcp_linear, asking_for_a_service_approves_its_writes_for_that_turn, a_broken_profile_blocks_mcp_calls_instead_of_letting_them_through, the_hook_log_keeps_secrets_out, a_turn_approval_that_cant_be_removed_is_moved_aside, an_answer_to_the_agents_offer_approves_the_service_it_named, a_block_says_when_no_approval_dialog_can_show,
          a_write_to_an_object_the_user_approved_is_approved_for_the_session, an_allow_line_approves_a_database_statement_for_that_turn,
          a_plain_request_approves_a_database_statement_for_that_turn, a_message_asking_to_merge_approves_gh_pr_merge_for_that_turn,
          a_message_asking_to_push_approves_that_protected_branch, a_first_push_to_an_empty_remote_needs_no_approval, guard_mcp_logs_browser_mcp, pr_gate_review_and_validation, validate_stamp_refuses_empty_recordings, validate_stamp_needs_a_video_per_check, validate_stamp_checks_criteria_coverage, validate_stamp_needs_a_readable_spec, validate_stamp_checks_test_types, validate_stamp_refuses_failed_lookups, evidence_records_the_code_fingerprint, validate_stamp_needs_a_full_suite_run,

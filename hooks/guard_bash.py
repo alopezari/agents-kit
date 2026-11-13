@@ -28,7 +28,7 @@ import tokenize
 import unicodedata
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from hooklog import harness, log, redact  # noqa: E402
+from hooklog import LOG_NAME, harness, log, redact  # noqa: E402
 import design_files  # noqa: E402
 import phase_switches  # noqa: E402
 import private_terms  # noqa: E402
@@ -2805,7 +2805,7 @@ def main():
                     break
     except Exception as error:  # every harness lets a command through when its hook crashes or times out
         reason = (f"The guard failed ({type(error).__name__}: {error}), so it can't tell whether this command is safe. "
-                  "The error is in ~/.agents/logs/hooks.jsonl: say so when you report it.")
+                  f"The error is in {LOG_NAME}: say so when you report it.")
     if not reason:
         if approved:  # the grants, not the command: it can carry a password (PGPASSWORD=…)
             log("guard_bash", "allow-approved", payload, ", ".join(dict.fromkeys(approved)))

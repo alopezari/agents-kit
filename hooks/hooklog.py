@@ -1,4 +1,7 @@
-"""Append one JSON line per hook decision to ~/.agents/logs/hooks.jsonl (in AGENTS_LOG_DIR instead when set: tests).
+"""Append one JSON line per hook decision to ~/.agents/logs/hooks.jsonl (in AGENTS_LOG_DIR instead when set).
+
+A validation check runs under `bin/evidence`, which sets AGENTS_LOG_DIR to a directory of that run's own: the hooks the
+check provokes log there, not in the log the monthly job reads. LOG_NAME is how a message names the log in use.
 
 Logging must never break a hook, so every failure here is swallowed. Secret values in the detail are redacted first.
 """
@@ -7,7 +10,8 @@ import os
 import re
 import time
 
-LOG = os.path.join(os.environ.get("AGENTS_LOG_DIR") or os.path.expanduser("~/.agents/logs"), "hooks.jsonl")
+LOG_NAME = os.path.join(os.environ.get("AGENTS_LOG_DIR") or "~/.agents/logs", "hooks.jsonl")
+LOG = os.path.expanduser(LOG_NAME)
 
 
 REDACTED = "[redacted]"
