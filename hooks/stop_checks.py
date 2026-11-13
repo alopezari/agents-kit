@@ -7,8 +7,8 @@ default branch, or the branch it is stacked on; committed or not) and asks
 the agent to continue, once, for a skipped or focused test, a deleted test file, a debug
 leftover, a conflict marker, a possible secret, a new option read near a cache, a
 temporary compose override left behind, or a changed code file the spec's Change map
-doesn't name (an `__init__.py` with no statement but a docstring doesn't count, unless the change emptied statements
-out of it). It also asks the agent to justify, once per session each, every assertion the branch removes from a test
+doesn't name (an `__init__.py` with no statement but a docstring doesn't count, unless the change renamed it or
+emptied statements out of it). It also asks the agent to justify, once per session each, every assertion the branch removes from a test
 file without adding it back, swaps from a strict matcher to a loose one, or whose expected literal it changes while
 also changing code. Then runs the repo's verify: the overlay in ~/.agents/repos/<repo-name>/verify
 when it exists, else repos/_shared/verify_auto.py. After a turn that pushed (the shell guard records it), even
@@ -768,7 +768,8 @@ def is_empty_package_marker(root, base, path):
 
 def unmapped_files(root, session):
     """Changed code files the branch's spec has no Change map entry for, leaving out an `__init__.py` with no
-    statement but a docstring (is_empty_package_marker) and those already asked about in this session (mark_asked)."""
+    statement but a docstring (is_empty_package_marker) that the change didn't rename, and those already asked about
+    in this session (mark_asked)."""
     # path.sh finds the spec wherever it is kept: after a branch rename, in a worktree's old place or in $TMPDIR.
     try:
         found = subprocess.run([SPEC_PATH], cwd=root, capture_output=True, text=True)
