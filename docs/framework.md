@@ -411,6 +411,7 @@ The kit is modular: the core holds nothing tied to one employer, client or proje
 | `private-terms.txt` | case-insensitive regexes, one per line, that must never reach the public kit: its commits and pull requests are refused when they match |
 | `statusline` | an executable that adds a segment to the Claude Code status line (same JSON on stdin; the kit's status line run from it prints nothing) |
 | `after-turn` | an executable the Stop hook starts in the background after every turn, with its JSON on stdin (with `transcript_path`); it doesn't wait for it or read its output, so the script handles its own overlap, rate limits and logging. Its environment has `AGENTS_AFTER_TURN=1`, and the stops of a session it starts (`codex exec`, `claude -p`) start no after-turn. A script that can't start is logged as `profile-after-turn-failed` |
+| `notify` | an executable `reports html` runs once it has written the decision page of an open pull request whose head's CI has a result (passed, failed, no CI, or the `ci` phase off), beside the desktop notification it sends through `osascript`. It gets one JSON object on stdin (`title`, `message`, `url`, `repo`, `pr`, `verdict`, `ci`), is waited for up to 10 seconds, and its output is discarded. The same event (pull request, head commit, verdict, CI) is sent once; a notify that fails or times out is one line on the page's stderr and runs again on the next page write |
 
 ## What the agents are told
 
