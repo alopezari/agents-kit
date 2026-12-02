@@ -70,6 +70,35 @@ if args[:1] == ["api"] and found:
 print("fake gh: unexpected " + " ".join(args), file=sys.stderr)
 sys.exit(2)
 '''
+# osascript as the page's notice calls it: records its arguments and whether FAKE_PAGE was on disk, then does what
+# FAKE_GH_DIR/osascript.mode says (ok, fail or hang).
+FAKE_OSASCRIPT = r'''#!/usr/bin/env python3
+import json, os, sys, time
+here = os.environ["FAKE_GH_DIR"]
+mode_file = os.path.join(here, "osascript.mode")
+mode = open(mode_file).read().strip() if os.path.exists(mode_file) else "ok"
+with open(os.path.join(here, "osascript.log"), "a") as fh:
+    fh.write(json.dumps({"args": sys.argv[1:], "page": os.path.isfile(os.environ.get("FAKE_PAGE", ""))}) + "\n")
+if mode == "fail":
+    print("execution error: Notifications are off (-1743)", file=sys.stderr)
+    sys.exit(1)
+if mode == "hang":
+    time.sleep(120)
+'''
+# A profile's notify: records its stdin beside itself, then does what its mode file says (ok, fail or hang).
+FAKE_NOTIFY = r'''#!/usr/bin/env python3
+import json, os, sys, time
+here = os.path.dirname(os.path.abspath(__file__))
+data = sys.stdin.read()
+with open(os.path.join(here, "runs.log"), "a") as fh:
+    fh.write(json.dumps({"stdin": data}) + "\n")
+mode = open(os.path.join(here, "mode")).read().strip()
+if mode == "fail":
+    print("push service said no", file=sys.stderr)
+    sys.exit(3)
+if mode == "hang":
+    time.sleep(120)
+'''
 
 
 def sh(cwd, *cmd, env=None):
@@ -291,8 +320,11 @@ def fake_gh(base, state):
     bin_dir = os.path.join(base, "fake-bin")
     put(os.path.join(bin_dir, "gh"), FAKE_GH)
     os.chmod(os.path.join(bin_dir, "gh"), 0o755)
+    put(os.path.join(bin_dir, "osascript"), FAKE_OSASCRIPT)  # a page for an open PR notifies: never on the real desktop,
+    os.chmod(os.path.join(bin_dir, "osascript"), 0o755)
     put(os.path.join(base, "gh.json"), json.dumps(state))
-    return {**os.environ, "PATH": bin_dir + ":" + os.environ["PATH"], "FAKE_GH_DIR": base}
+    return {**os.environ, "PATH": bin_dir + ":" + os.environ["PATH"], "FAKE_GH_DIR": base,
+            "AGENTS_PROFILES_DIR": os.path.join(base, "profiles")}  # nor through a real profile's notify
 
 
 def generate(repo, base, gh=None):
@@ -5317,6 +5349,277 @@ DIAGRAM_TESTS = (the_rail_reads_each_phase_from_its_source, the_rail_never_shows
                  the_verdict_shows_eight_chips_then_a_count, prose_stops_at_a_reading_width)
 
 
+# The notice when a PR's page is ready
+
+GREEN = {"name": "suite", "status": "completed", "conclusion": "success", "details_url": ""}
+EVENT = {"title": "shop #7: Ready to merge", "message": "CI passed", "url": "https://github.com/o/shop/pull/7", "repo": "shop", "pr": 7,
+         "verdict": "Ready to merge", "ci": "passed"}
+
+
+def page_of(repo):
+    verify = path_of(repo, "verify")
+    return os.path.join(os.path.dirname(verify), "decision-" + os.path.basename(verify)[len("verify-"):-len(".md")] + ".html")
+
+
+def record_of(repo):
+    return page_of(repo)[:-len(".html")] + ".notice.json"
+
+
+def desktop_args(title, message):
+    return ["-e", "on run argv", "-e", "display notification (item 2 of argv) with title (item 1 of argv)", "-e", "end run", "--", title, message]
+
+
+def add_profile(base, name, mode="ok"):
+    put(os.path.join(base, "profiles", name, "notify"), FAKE_NOTIFY)
+    os.chmod(os.path.join(base, "profiles", name, "notify"), 0o755)
+    put(os.path.join(base, "profiles", name, "mode"), mode)
+
+
+def desktop_calls(base):
+    """Each osascript run: its arguments, and whether the page was on disk then."""
+    if not os.path.exists(os.path.join(base, "osascript.log")):
+        return []
+    with open(os.path.join(base, "osascript.log")) as fh:
+        return [json.loads(line) for line in fh]
+
+
+def profile_calls(base, name):
+    """What each run of the profile's notify got on stdin, as one JSON object."""
+    if not os.path.exists(os.path.join(base, "profiles", name, "runs.log")):
+        return []
+    with open(os.path.join(base, "profiles", name, "runs.log")) as fh:
+        return [json.loads(json.loads(line)["stdin"]) for line in fh]
+
+
+def without_osascript(base, env):
+    """env with no osascript on its PATH: a directory holding one is replaced by links to everything else in it."""
+    dirs = []
+    for n, directory in enumerate(env["PATH"].split(":")):
+        if os.path.lexists(os.path.join(directory, "osascript")):
+            copy = os.path.join(base, f"path-{n}")
+            os.makedirs(copy, exist_ok=True)
+            for name in set(os.listdir(directory)) - {"osascript"} - set(os.listdir(copy)):
+                os.symlink(os.path.join(directory, name), os.path.join(copy, name))
+            directory = copy
+        dirs.append(directory)
+    return {**env, "PATH": ":".join(dirs)}
+
+
+def notice_run(repo, base, gh, no_osascript=False):
+    env = {**fake_gh(base, gh), "FAKE_PAGE": page_of(repo)}
+    return sh(repo, REPORTS, "html", env=without_osascript(base, env) if no_osascript else env)
+
+
+def page_written(repo, out):
+    assert out.returncode == 0 and out.stdout == page_of(repo) + "\n" and os.path.isfile(page_of(repo)), out
+
+
+def an_open_pr_with_a_ci_result_notifies_once_the_page_is_written(base):
+    def failed(gh, repo):
+        gh["checks"][git(repo, "rev-parse", "HEAD")]["check_runs"][0]["conclusion"] = "failure"
+
+    def failed_and_running(gh, repo):
+        failed(gh, repo)
+        gh["checks"][git(repo, "rev-parse", "HEAD")]["check_runs"].append({"name": "lint", "status": "in_progress", "conclusion": None, "details_url": ""})
+
+    def no_ci(gh, repo):
+        gh.update(checks={}, no_ci={"defaultBranchRef": {"target": {"statusCheckRollup": None}}, "parent": {"statusCheckRollup": None},
+                                    "pullRequests": {"nodes": []}})
+
+    def ci_off(gh, repo):
+        assert sh(repo, "python3", os.path.join(KIT, "hooks", "phase_switches.py"), "set", "off", "ci").returncode == 0
+
+    cases = {"passed": (None, "Ready to merge", "CI passed"), "failed": (failed, "Not ready to merge", "CI failed"),
+             "failed-while-running": (failed_and_running, "Not ready to merge", "CI failed"),
+             "no-ci": (no_ci, "Ready to merge", "No CI in this repository"), "ci-off": (ci_off, "Ready to merge", "CI phase switched off")}
+    for name, (change, verdict, message) in cases.items():
+        here = in_dir(base, name)
+        repo, _, gh = ready_branch(here)
+        if change:
+            change(gh, repo)
+        out = notice_run(repo, here, gh)
+        page_written(repo, out)
+        assert out.stderr == "", (name, out.stderr)
+        assert desktop_calls(here) == [{"args": desktop_args(f"shop #7: {verdict}", message), "page": True}], (name, desktop_calls(here))
+
+
+def nothing_is_sent_while_the_decision_is_not_ready_or_not_the_owners(base):
+    def head(repo):
+        return git(repo, "rev-parse", "HEAD")
+
+    cases = {"no-pr": lambda gh, repo: gh.pop("pr"), "pr-unread": lambda gh, repo: gh.update(error=True),
+             "merged": lambda gh, repo: gh["pr"].update(state="MERGED", mergeCommit={"oid": "fe" * 20}),
+             "closed": lambda gh, repo: gh["pr"].update(state="CLOSED"),
+             "ci-pending": lambda gh, repo: gh["checks"][head(repo)]["check_runs"][0].update(status="in_progress", conclusion=None),
+             "ci-missing": lambda gh, repo: gh.update(checks={}), "ci-unread": lambda gh, repo: gh.update(api_error=True)}
+    for name, change in cases.items():
+        here = in_dir(base, name)
+        repo, _, gh = ready_branch(here)
+        add_profile(here, "alpha")
+        change(gh, repo)
+        page_written(repo, notice_run(repo, here, gh))
+        assert desktop_calls(here) == [] and profile_calls(here, "alpha") == [], (name, desktop_calls(here))
+
+    here = in_dir(base, "investigation")
+    repo, _ = investigation_branch(here)
+    add_profile(here, "alpha")
+    head_sha = head(repo)
+    gh = {"pr": {"number": 7, "url": "https://github.com/o/shop/pull/7", "title": "Totals", "headRefOid": head_sha, "state": "OPEN"},
+          "checks": {head_sha: {"check_runs": [GREEN]}}}
+    out = notice_run(repo, here, gh)
+    page_written(repo, out)
+    with open(page_of(repo)) as fh:
+        assert investigated(fh.read())
+    assert desktop_calls(here) == [] and profile_calls(here, "alpha") == [], desktop_calls(here)
+
+    here = in_dir(base, "unwritten")
+    repo, _, gh = ready_branch(here)
+    add_profile(here, "alpha")
+    reports_dir = os.path.dirname(page_of(repo))
+    os.chmod(reports_dir, 0o555)  # the page is built, then can't be written
+    try:
+        out = notice_run(repo, here, gh)
+    finally:
+        os.chmod(reports_dir, 0o755)
+    assert out.returncode == 1 and "no page written" in out.stderr and not os.path.exists(page_of(repo)), out
+    assert desktop_calls(here) == [] and profile_calls(here, "alpha") == [], desktop_calls(here)
+
+
+def an_unchanged_event_is_sent_once_and_any_change_sends_again(base):
+    repo, _, gh = ready_branch(base)
+    add_profile(base, "alpha")
+
+    def run_and_count():
+        page_written(repo, notice_run(repo, base, gh))
+        assert len(profile_calls(base, "alpha")) == len(desktop_calls(base)), (profile_calls(base, "alpha"), desktop_calls(base))
+        return len(desktop_calls(base))
+
+    counts = [run_and_count(), run_and_count()]
+    assert counts == [1, 1], f"notices after two unchanged page writes: {counts}"
+    put(os.path.join(repo, "src", "extra.py"), "x = 1\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "extra")
+    head = git(repo, "rev-parse", "HEAD")
+    gh["pr"]["headRefOid"] = head
+    gh["checks"] = {head: {"check_runs": [dict(GREEN)]}}
+    assert run_and_count() == 2, "a new head sent nothing"
+    gh["checks"][head]["check_runs"][0]["conclusion"] = "failure"
+    assert run_and_count() == 3, "CI failing after a re-run sent nothing"
+    assert desktop_calls(base)[-1]["args"][-1] == "CI failed", desktop_calls(base)[-1]
+    gh["checks"][head]["check_runs"][0]["conclusion"] = "success"
+    assert run_and_count() == 4, "CI passing again sent nothing"
+    assert run_and_count() == 4, "the same event was sent twice"
+
+
+def each_profile_notify_gets_the_event_as_json(base):
+    repo, _, gh = ready_branch(base)
+    add_profile(base, "alpha")
+    put(os.path.join(base, "profiles", "beta", "README.md"), "a profile without a notify\n")
+    out = notice_run(repo, base, gh)
+    page_written(repo, out)
+    assert out.stderr == "", out.stderr
+    assert profile_calls(base, "alpha") == [EVENT], profile_calls(base, "alpha")
+
+
+def a_failing_desktop_costs_no_other_channel_and_is_tried_again(base):
+    repo, _, gh = ready_branch(base)
+    add_profile(base, "alpha")
+    put(os.path.join(base, "osascript.mode"), "fail")
+    out = notice_run(repo, base, gh)
+    page_written(repo, out)
+    assert out.stderr.splitlines() == ["decision-report: notice not sent to the desktop: osascript exited 1: "
+                                       "execution error: Notifications are off (-1743)"], out.stderr
+    assert profile_calls(base, "alpha") == [EVENT]
+    put(os.path.join(base, "osascript.mode"), "ok")
+    out = notice_run(repo, base, gh)
+    page_written(repo, out)
+    assert out.stderr == "", out.stderr
+    assert len(desktop_calls(base)) == 2 and len(profile_calls(base, "alpha")) == 1, (desktop_calls(base), profile_calls(base, "alpha"))
+
+
+def no_osascript_costs_no_other_channel_and_no_channel_says_so(base):
+    here = in_dir(base, "with-profile")
+    repo, _, gh = ready_branch(here)
+    add_profile(here, "alpha")
+    missing = ["decision-report: notice not sent to the desktop: osascript is not on PATH"]
+    for runs in (1, 1):
+        out = notice_run(repo, here, gh, no_osascript=True)
+        page_written(repo, out)
+        assert out.stderr.splitlines() == missing, out.stderr
+        assert len(profile_calls(here, "alpha")) == runs, profile_calls(here, "alpha")
+    here = in_dir(base, "nothing")
+    repo, _, gh = ready_branch(here)
+    out = notice_run(repo, here, gh, no_osascript=True)
+    page_written(repo, out)
+    assert out.stderr.splitlines() == ["decision-report: no notice sent: no osascript on PATH and no profile notify"], repr(out.stderr)
+
+
+def a_failing_profile_costs_no_other_channel_and_only_it_runs_again(base):
+    repo, _, gh = ready_branch(base)
+    add_profile(base, "bad", "fail")
+    add_profile(base, "good")
+    out = notice_run(repo, base, gh)
+    page_written(repo, out)
+    assert out.stderr.splitlines() == ["decision-report: notice not sent to profile bad: notify exited 3"], repr(out.stderr)
+    assert len(desktop_calls(base)) == 1 and profile_calls(base, "good") == [EVENT] and profile_calls(base, "bad") == [EVENT]
+    out = notice_run(repo, base, gh)
+    page_written(repo, out)
+    assert out.stderr.splitlines() == ["decision-report: notice not sent to profile bad: notify exited 3"], repr(out.stderr)
+    assert (len(desktop_calls(base)), len(profile_calls(base, "good")), len(profile_calls(base, "bad"))) == (1, 1, 2)
+
+
+def hanging_channels_are_cut_at_ten_seconds_each(base):
+    repo, _, gh = ready_branch(base)
+    add_profile(base, "slow", "hang")
+    add_profile(base, "fast")
+    put(os.path.join(base, "osascript.mode"), "hang")
+    started = time.monotonic()
+    out = notice_run(repo, base, gh)
+    took = time.monotonic() - started
+    page_written(repo, out)
+    assert out.stderr.splitlines() == ["decision-report: notice not sent to the desktop: osascript timed out after 10 s",
+                                       "decision-report: notice not sent to profile slow: notify timed out after 10 s"], out.stderr
+    assert 20 <= took < 40, f"the run took {took:.0f} s: each hanging channel must be cut at 10 s"  # 40: the page's own build, under a busy pool
+    assert (len(desktop_calls(base)), len(profile_calls(base, "slow")), len(profile_calls(base, "fast"))) == (1, 1, 1)
+    put(os.path.join(base, "osascript.mode"), "ok")
+    put(os.path.join(base, "profiles", "slow", "mode"), "ok")
+    out = notice_run(repo, base, gh)
+    page_written(repo, out)
+    assert out.stderr == "", out.stderr
+    assert (len(desktop_calls(base)), len(profile_calls(base, "slow")), len(profile_calls(base, "fast"))) == (2, 2, 1)
+
+
+def a_record_that_cannot_be_saved_costs_no_page(base):
+    repo, _, gh = ready_branch(base)
+    add_profile(base, "alpha")
+    os.makedirs(os.path.join(record_of(repo), "in-the-way"))
+    for runs in (1, 2):
+        out = notice_run(repo, base, gh)
+        page_written(repo, out)
+        lines = out.stderr.splitlines()
+        assert len(lines) == 2 and lines[0].startswith(f"decision-report: couldn't read {record_of(repo)}: ") \
+            and lines[0].endswith("; sending the notice as new"), lines
+        assert lines[1].startswith(f"decision-report: couldn't save {record_of(repo)}: ") \
+            and lines[1].endswith("; the next page write sends the notice again"), lines
+        assert len(desktop_calls(base)) == runs and len(profile_calls(base, "alpha")) == runs, (runs, desktop_calls(base))
+
+
+def the_sample_profile_notify_logs_the_event(base):
+    out = subprocess.run([os.path.join(KIT, "examples", "sample-profile", "notify")], input=json.dumps(EVENT), capture_output=True,
+                         text=True, env={**os.environ, "HOME": base}, timeout=60)
+    assert out.returncode == 0, out
+    with open(os.path.join(base, ".agents", "logs", "example-plugin-notices.log")) as fh:
+        assert fh.read() == "shop #7: Ready to merge — CI passed https://github.com/o/shop/pull/7\n"
+    assert os.path.isfile(os.path.join(KIT, "changelog.d", "feat~decision-page-notice.md")), "no changelog entry"
+
+
+NOTICE_TESTS = (an_open_pr_with_a_ci_result_notifies_once_the_page_is_written, nothing_is_sent_while_the_decision_is_not_ready_or_not_the_owners,
+                an_unchanged_event_is_sent_once_and_any_change_sends_again, each_profile_notify_gets_the_event_as_json,
+                a_failing_desktop_costs_no_other_channel_and_is_tried_again, no_osascript_costs_no_other_channel_and_no_channel_says_so,
+                a_failing_profile_costs_no_other_channel_and_only_it_runs_again, hanging_channels_are_cut_at_ten_seconds_each,
+                a_record_that_cannot_be_saved_costs_no_page, the_sample_profile_notify_logs_the_event)
+
+
 TESTS = kit_home.selected((writes_the_page_with_its_csp_and_prints_its_path, bounds_what_it_embeds,
                      reads_nothing_outside_the_evidence_directory, a_long_last_line_keeps_its_tail,
                      unmatched_brackets_take_linear_time, a_long_check_table_takes_linear_time, a_failed_generation_leaves_no_page, the_older_page_is_gone_while_it_builds,
@@ -5366,7 +5669,7 @@ TESTS = kit_home.selected((writes_the_page_with_its_csp_and_prints_its_path, bou
                      a_failed_checks_raw_evidence_folds_but_its_outcome_stays_open,
                      a_log_and_its_video_show_as_tabs_log_first_unless_passed, a_second_video_of_the_same_stem_stays_beside_the_tabs,
                      a_log_or_video_alone_or_with_another_stem_is_not_tabs,
-                     a_replay_says_so_and_a_check_without_a_video_is_your_call) + REDESIGN_TESTS + GUARD_TESTS + DIAGRAM_TESTS)
+                     a_replay_says_so_and_a_check_without_a_video_is_your_call) + REDESIGN_TESTS + GUARD_TESTS + DIAGRAM_TESTS + NOTICE_TESTS)
 
 
 def run_test(test):
