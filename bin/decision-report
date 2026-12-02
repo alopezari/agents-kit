@@ -32,16 +32,26 @@ Besides the reports, the change page reads the repository's ship.md under ~/.age
 and the last 2 MB of the kit's logs/quality.jsonl for the signals `quality-log pr` recorded for the PR.
 It is written to a temporary file and renamed into place; when generation fails, the page is removed and the error
 printed (exit 1), so an older page is never taken for the current one.
+
+Once the change page of an open PR is written, and its head's CI has a result (passed, failed, no CI, or the ci phase
+off), it tells the owner: a desktop notification through osascript, and each profile's executable `notify`
+(profiles/*/notify under AGENTS_PROFILES_DIR or ~/.agents/profiles), which gets one JSON object on stdin (title,
+message, url, repo, pr, verdict, ci). Each channel is cut at 10 seconds and its failure is one line on stderr; the page,
+its printed path and the exit code don't depend on them. The last event (PR, head, verdict, CI) and the channels it
+reached are kept beside the page, in <page>.notice.json: an unchanged event isn't sent again, a failed channel is
+tried again on the next write.
 """
 import base64
 import contextlib
 import datetime
+import glob
 import html
 import importlib.machinery
 import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -200,6 +210,11 @@ CONFIDENCE_LEVEL = re.compile(r"[*_]*(high|medium|low)\b[*_]*[ \t]*(?:[—–:,;
 HYPOTHESIS_PART = re.compile(r"(?:[-*+][ \t]+)?[*_]*(For|Against)[*_]*:[*_]*[ \t]*(.*)", re.I)
 UNBLOCKS = re.compile(r"[*_]*Unblocks[*_]*:[*_]*[ \t]*(.*)", re.I)
 DOES_NOT_APPLY = "PR, CI, verify, review stamp, validate stamp, checks guide and ship steps"
+NOTICE_TIMEOUT = 10  # seconds per channel
+CI_NOTICES = {"PASS": ("passed", "CI passed"), "FAIL": ("failed", "CI failed"), "no CI": ("none", "No CI in this repository"),
+              "CI phase off": ("off", "CI phase switched off")}  # the CI words a decision waits for: the notice's `ci` and its text
+DESKTOP_NOTICE = ("-e", "on run argv", "-e", "display notification (item 2 of argv) with title (item 1 of argv)", "-e", "end run", "--")
+PROFILES = os.environ.get("AGENTS_PROFILES_DIR") or os.path.expanduser("~/.agents/profiles")
 
 
 def esc(text):
@@ -3020,7 +3035,7 @@ def build(page_path, evidence):
     for kind in kinds:
         texts[kind], whys[kind] = read_report(paths[kind])
     if texts["decision-notes"] is not None and review_stamp.is_investigation(texts["decision-notes"]):
-        return build_investigation(page_path, page, off, phases_error, paths, texts, whys)
+        return build_investigation(page_path, page, off, phases_error, paths, texts, whys), None
     c = read_change(page, page_path, evidence, off, phases_error, paths, texts, whys)
     c.changed = changed_files(c.base)
 
@@ -3045,7 +3060,7 @@ def build(page_path, evidence):
     title = c.notes_title or (c.pr["title"] if c.pr else None) or (c.spec_title.group(1) if c.spec_title else c.branch)
     change = f'<section class="sec"><h2>The change</h2><div class="ps">{problem}{fix}</div>{drawn}</section>'
     main = hero(c, title, stops, calls, notes) + change + testing + review + limits + decide
-    return change_document(title, main, change_footer(c), c.page.scene_style())
+    return change_document(title, main, change_footer(c), c.page.scene_style()), notice_event(c, verdict_of_change(stops, calls))
 
 
 def page_head(title, style):
@@ -3603,6 +3618,71 @@ def write_atomically(path, text):
             os.remove(temporary)
 
 
+def notice_event(c, verdict):
+    """(what the owner is told, the event it is sent once for), or None while the decision isn't ready or isn't theirs."""
+    if not c.pr or c.pr.get("state") != "OPEN" or c.ci_word not in CI_NOTICES:
+        return None
+    ci, message = CI_NOTICES[c.ci_word]
+    repo = review_stamp.repo_name()
+    event = {"title": f"{repo} #{c.pr['number']}: {verdict}", "message": message, "url": c.pr.get("url") or "", "repo": repo,
+             "pr": c.pr["number"], "verdict": verdict, "ci": ci}
+    return event, {"pr": c.pr["number"], "head": c.pr["headRefOid"], "verdict": verdict, "ci": ci}
+
+
+def channel_failure(command, label, stdin, stderr):
+    """Why one channel failed, or None. A profile's stderr is dropped unread (it may hold its service's token), osascript's names the error."""
+    try:
+        out = subprocess.run(command, input=stdin, stdout=subprocess.DEVNULL, stderr=stderr, timeout=NOTICE_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return f"{label} timed out after {NOTICE_TIMEOUT} s"
+    except OSError as error:
+        return f"{label}: {error}"
+    if not out.returncode:
+        return None
+    said = (out.stderr or b"").decode(errors="replace").strip().splitlines()
+    return f"{label} exited {out.returncode}" + (f": {said[-1]}" if said else "")
+
+
+def send_notice(page, event, sent_once):
+    """Tells the owner through the desktop and each profile's notify, one stderr line per channel that failed. Only the
+    last event is kept, so a return to an earlier state sends again; a failed channel is tried again on the next write."""
+    record = os.path.splitext(page)[0] + ".notice.json"
+    reached = []
+    try:
+        with open(record, encoding="utf-8") as fh:
+            saved = json.load(fh)
+        if saved["event"] == sent_once:
+            reached = list(saved["reached"])
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        print(f"decision-report: couldn't read {record}: {error}; sending the notice as new", file=sys.stderr)
+    osascript = shutil.which("osascript")
+    notifies = sorted(glob.glob(os.path.join(PROFILES, "*", "notify")))
+    channels = [("the desktop", None)] + [(f"profile {os.path.basename(os.path.dirname(script))}", script) for script in notifies]
+    pending = [(name, script) for name, script in channels if name not in reached]
+    if not pending:
+        return
+    if not osascript and not notifies:
+        print("decision-report: no notice sent: no osascript on PATH and no profile notify", file=sys.stderr)
+        return
+    for name, script in pending:
+        if script:
+            why = channel_failure([script], "notify", json.dumps(event).encode(), subprocess.DEVNULL)
+        elif osascript:
+            why = channel_failure([osascript, *DESKTOP_NOTICE, event["title"], event["message"]], "osascript", b"", subprocess.PIPE)
+        else:
+            why = "osascript is not on PATH"
+        if why:
+            print(f"decision-report: notice not sent to {name}: {why}", file=sys.stderr)
+        else:
+            reached.append(name)
+    try:
+        write_atomically(record, json.dumps({"event": sent_once, "reached": reached}))
+    except OSError as error:
+        print(f"decision-report: couldn't save {record}: {error}; the next page write sends the notice again", file=sys.stderr)
+
+
 def main():
     if len(sys.argv) != 3:
         sys.exit("usage: decision-report <page> <evidence dir>")
@@ -3611,13 +3691,16 @@ def main():
         with contextlib.suppress(FileNotFoundError):
             os.remove(page)  # even a kill mid-build leaves no older page
         os.chdir(review_stamp.git("rev-parse", "--show-toplevel"))
-        write_atomically(page, build(page, evidence))
+        document, notice = build(page, evidence)
+        write_atomically(page, document)
     except BaseException as error:  # no page beats an older one taken for the current one
         with contextlib.suppress(FileNotFoundError):
             os.remove(page)
         if not isinstance(error, Exception):
             raise
         sys.exit(f"decision-report: no page written, {page} removed: {type(error).__name__}: {error}")
+    if notice:
+        send_notice(page, *notice)
     print(page)
 
 
