@@ -5651,6 +5651,17 @@ def a_damaged_record_costs_no_page_and_sends_the_notice_as_new(base):
         out = notice_run(repo, here, gh)
         page_written(repo, out)
         assert out.stderr == "" and len(desktop_calls(here)) == 1, (name, out.stderr, "the record wasn't replaced by a good one")
+    here = in_dir(base, "reached-not-a-list")
+    repo, _, gh = ready_branch(here)
+    add_profile(here, "alpha")
+    page_written(repo, notice_run(repo, here, gh))
+    with open(record_of(repo), encoding="utf-8") as fh:
+        saved = json.load(fh)
+    put(record_of(repo), json.dumps({**saved, "reached": dict.fromkeys(saved["reached"], False)}))
+    out = notice_run(repo, here, gh)
+    page_written(repo, out)
+    assert out.stderr.startswith(f"decision-report: couldn't read {record_of(repo)}: ") and out.stderr.count("\n") == 1, out.stderr[-600:]
+    assert len(desktop_calls(here)) == 2 and profile_calls(here, "alpha") == [EVENT, EVENT], desktop_calls(here)
 
 
 def the_sample_profile_notify_logs_the_event(base):

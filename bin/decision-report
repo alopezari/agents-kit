@@ -3661,7 +3661,9 @@ def send_notice(page, payload, event):
         with open(record, encoding="utf-8") as fh:
             saved = json.load(fh)
         if saved["event"] == event:
-            reached = list(saved["reached"])
+            if not isinstance(saved["reached"], list):
+                raise TypeError("its reached channels are not a list")
+            reached = saved["reached"]
     except FileNotFoundError:
         pass
     except (OSError, ValueError, KeyError, TypeError, RecursionError) as error:
