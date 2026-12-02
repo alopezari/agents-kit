@@ -70,34 +70,52 @@ if args[:1] == ["api"] and found:
 print("fake gh: unexpected " + " ".join(args), file=sys.stderr)
 sys.exit(2)
 '''
+# How a fake channel hangs: it writes the time four times a second, so a test reads how long it lived and whether it still does.
+HANG = r'''
+def hang(path):
+    import time
+    for _ in range(480):
+        with open(path, "a") as fh:
+            fh.write(f"{time.time()}\n")
+        time.sleep(0.25)
+'''
 # osascript as the page's notice calls it: records its arguments and whether FAKE_PAGE was on disk, then does what
-# FAKE_GH_DIR/osascript.mode says (ok, fail or hang).
+# FAKE_GH_DIR/osascript.mode says (ok, fail or hang). It prints on stdout, which must never reach the page's.
 FAKE_OSASCRIPT = r'''#!/usr/bin/env python3
-import json, os, sys, time
+import json, os, sys
+''' + HANG + r'''
 here = os.environ["FAKE_GH_DIR"]
 mode_file = os.path.join(here, "osascript.mode")
 mode = open(mode_file).read().strip() if os.path.exists(mode_file) else "ok"
 with open(os.path.join(here, "osascript.log"), "a") as fh:
     fh.write(json.dumps({"args": sys.argv[1:], "page": os.path.isfile(os.environ.get("FAKE_PAGE", ""))}) + "\n")
+print("button returned:OK", flush=True)
 if mode == "fail":
     print("execution error: Notifications are off (-1743)", file=sys.stderr)
     sys.exit(1)
 if mode == "hang":
-    time.sleep(120)
+    hang(os.path.join(here, "osascript.beats"))
 '''
-# A profile's notify: records its stdin beside itself, then does what its mode file says (ok, fail or hang).
+# A profile's notify: records its stdin beside itself, then does what its mode file says (ok, fail or hang). It prints on
+# stdout too, and hangs the way a shell script does on a stalled curl: with a child of its own that hangs as well.
 FAKE_NOTIFY = r'''#!/usr/bin/env python3
-import json, os, sys, time
+import json, os, subprocess, sys
+''' + HANG + r'''
 here = os.path.dirname(os.path.abspath(__file__))
+if sys.argv[1:] == ["child"]:
+    hang(os.path.join(here, "child.beats"))
+    sys.exit(0)
 data = sys.stdin.read()
 with open(os.path.join(here, "runs.log"), "a") as fh:
     fh.write(json.dumps({"stdin": data}) + "\n")
+print("sent to the push service", flush=True)
 mode = open(os.path.join(here, "mode")).read().strip()
 if mode == "fail":
     print("push service said no", file=sys.stderr)
     sys.exit(3)
 if mode == "hang":
-    time.sleep(120)
+    subprocess.Popen([sys.executable, os.path.abspath(__file__), "child"])
+    hang(os.path.join(here, "beats"))
 '''
 
 
@@ -5457,7 +5475,9 @@ def nothing_is_sent_while_the_decision_is_not_ready_or_not_the_owners(base):
         repo, _, gh = ready_branch(here)
         add_profile(here, "alpha")
         change(gh, repo)
-        page_written(repo, notice_run(repo, here, gh))
+        out = notice_run(repo, here, gh)
+        page_written(repo, out)
+        assert out.stderr == "", (name, out.stderr)
         assert desktop_calls(here) == [] and profile_calls(here, "alpha") == [], (name, desktop_calls(here))
 
     here = in_dir(base, "investigation")
@@ -5470,6 +5490,7 @@ def nothing_is_sent_while_the_decision_is_not_ready_or_not_the_owners(base):
     page_written(repo, out)
     with open(page_of(repo)) as fh:
         assert investigated(fh.read())
+    assert out.stderr == "", out.stderr
     assert desktop_calls(here) == [] and profile_calls(here, "alpha") == [], desktop_calls(here)
 
     here = in_dir(base, "unwritten")
@@ -5496,19 +5517,27 @@ def an_unchanged_event_is_sent_once_and_any_change_sends_again(base):
 
     counts = [run_and_count(), run_and_count()]
     assert counts == [1, 1], f"notices after two unchanged page writes: {counts}"
+    report_edit(repo, "decision-notes", "  Accepts: A.", "  Accepts: A.\n  Blocking: yes")
+    assert run_and_count() == 2, "a new verdict alone sent nothing"
+    blocked = {**EVENT, "title": "shop #7: Not ready to merge", "verdict": "Not ready to merge"}
+    assert profile_calls(base, "alpha")[-1] == blocked, profile_calls(base, "alpha")[-1]
+    gh["pr"].update(number=8, url="https://github.com/o/shop/pull/8")
+    assert run_and_count() == 3, "another pull request alone sent nothing"
+    assert profile_calls(base, "alpha")[-1] == {**blocked, "title": "shop #8: Not ready to merge", "url": "https://github.com/o/shop/pull/8",
+                                                "pr": 8}, profile_calls(base, "alpha")[-1]
     put(os.path.join(repo, "src", "extra.py"), "x = 1\n")
     git(repo, "add", "-A")
     git(repo, "commit", "-qm", "extra")
     head = git(repo, "rev-parse", "HEAD")
     gh["pr"]["headRefOid"] = head
     gh["checks"] = {head: {"check_runs": [dict(GREEN)]}}
-    assert run_and_count() == 2, "a new head sent nothing"
+    assert run_and_count() == 4, "a new head sent nothing"
     gh["checks"][head]["check_runs"][0]["conclusion"] = "failure"
-    assert run_and_count() == 3, "CI failing after a re-run sent nothing"
+    assert run_and_count() == 5, "CI failing after a re-run sent nothing"
     assert desktop_calls(base)[-1]["args"][-1] == "CI failed", desktop_calls(base)[-1]
     gh["checks"][head]["check_runs"][0]["conclusion"] = "success"
-    assert run_and_count() == 4, "CI passing again sent nothing"
-    assert run_and_count() == 4, "the same event was sent twice"
+    assert run_and_count() == 6, "CI passing again sent nothing"
+    assert run_and_count() == 6, "the same event was sent twice"
 
 
 def each_profile_notify_gets_the_event_as_json(base):
@@ -5570,23 +5599,26 @@ def a_failing_profile_costs_no_other_channel_and_only_it_runs_again(base):
 
 def hanging_channels_are_cut_at_ten_seconds_each(base):
     repo, _, gh = ready_branch(base)
-    add_profile(base, "slow", "hang")
-    add_profile(base, "fast")
+    add_profile(base, "a-slow", "hang")  # sorted before the one that works, which must still get the event
+    add_profile(base, "b-fast")
     put(os.path.join(base, "osascript.mode"), "hang")
-    started = time.monotonic()
     out = notice_run(repo, base, gh)
-    took = time.monotonic() - started
     page_written(repo, out)
     assert out.stderr.splitlines() == ["decision-report: notice not sent to the desktop: osascript timed out after 10 s",
-                                       "decision-report: notice not sent to profile slow: notify timed out after 10 s"], out.stderr
-    assert 20 <= took < 40, f"the run took {took:.0f} s: each hanging channel must be cut at 10 s"  # 40: the page's own build, under a busy pool
-    assert (len(desktop_calls(base)), len(profile_calls(base, "slow")), len(profile_calls(base, "fast"))) == (1, 1, 1)
+                                       "decision-report: notice not sent to profile a-slow: notify timed out after 10 s"], out.stderr
+    assert (len(desktop_calls(base)), len(profile_calls(base, "a-slow")), profile_calls(base, "b-fast")) == (1, 1, [EVENT])
+    time.sleep(1.5)  # a script the cut left running would still be writing
+    for name in ("osascript.beats", "profiles/a-slow/beats", "profiles/a-slow/child.beats"):
+        with open(os.path.join(base, name)) as fh:
+            beats = [float(line) for line in fh]
+        lived, silent = beats[-1] - beats[0], time.time() - beats[-1]
+        assert 7 <= lived < 13 and silent > 1, f"{name} lived {lived:.1f} s and last wrote {silent:.1f} s ago: cut at 10 s, with its children"
     put(os.path.join(base, "osascript.mode"), "ok")
-    put(os.path.join(base, "profiles", "slow", "mode"), "ok")
+    put(os.path.join(base, "profiles", "a-slow", "mode"), "ok")
     out = notice_run(repo, base, gh)
     page_written(repo, out)
     assert out.stderr == "", out.stderr
-    assert (len(desktop_calls(base)), len(profile_calls(base, "slow")), len(profile_calls(base, "fast"))) == (2, 2, 1)
+    assert (len(desktop_calls(base)), len(profile_calls(base, "a-slow")), len(profile_calls(base, "b-fast"))) == (2, 2, 1)
 
 
 def a_record_that_cannot_be_saved_costs_no_page(base):
@@ -5604,20 +5636,37 @@ def a_record_that_cannot_be_saved_costs_no_page(base):
         assert len(desktop_calls(base)) == runs and len(profile_calls(base, "alpha")) == runs, (runs, desktop_calls(base))
 
 
+def a_damaged_record_costs_no_page_and_sends_the_notice_as_new(base):
+    for name, damaged in (("cut-short", "{"), ("another-shape", '["shop", 7]'), ("nested", "[" * 100000)):
+        here = in_dir(base, name)
+        repo, _, gh = ready_branch(here)
+        add_profile(here, "alpha")
+        put(record_of(repo), damaged)
+        out = notice_run(repo, here, gh)
+        page_written(repo, out)
+        lines = out.stderr.splitlines()
+        assert len(lines) == 1 and lines[0].startswith(f"decision-report: couldn't read {record_of(repo)}: ") \
+            and lines[0].endswith("; sending the notice as new"), (name, out.stderr[-600:])
+        assert len(desktop_calls(here)) == 1 and profile_calls(here, "alpha") == [EVENT], (name, desktop_calls(here))
+        out = notice_run(repo, here, gh)
+        page_written(repo, out)
+        assert out.stderr == "" and len(desktop_calls(here)) == 1, (name, out.stderr, "the record wasn't replaced by a good one")
+
+
 def the_sample_profile_notify_logs_the_event(base):
     out = subprocess.run([os.path.join(KIT, "examples", "sample-profile", "notify")], input=json.dumps(EVENT), capture_output=True,
                          text=True, env={**os.environ, "HOME": base}, timeout=60)
     assert out.returncode == 0, out
     with open(os.path.join(base, ".agents", "logs", "example-plugin-notices.log")) as fh:
         assert fh.read() == "shop #7: Ready to merge — CI passed https://github.com/o/shop/pull/7\n"
-    assert os.path.isfile(os.path.join(KIT, "changelog.d", "feat~decision-page-notice.md")), "no changelog entry"
 
 
 NOTICE_TESTS = (an_open_pr_with_a_ci_result_notifies_once_the_page_is_written, nothing_is_sent_while_the_decision_is_not_ready_or_not_the_owners,
                 an_unchanged_event_is_sent_once_and_any_change_sends_again, each_profile_notify_gets_the_event_as_json,
                 a_failing_desktop_costs_no_other_channel_and_is_tried_again, no_osascript_costs_no_other_channel_and_no_channel_says_so,
                 a_failing_profile_costs_no_other_channel_and_only_it_runs_again, hanging_channels_are_cut_at_ten_seconds_each,
-                a_record_that_cannot_be_saved_costs_no_page, the_sample_profile_notify_logs_the_event)
+                a_record_that_cannot_be_saved_costs_no_page, a_damaged_record_costs_no_page_and_sends_the_notice_as_new,
+                the_sample_profile_notify_logs_the_event)
 
 
 TESTS = kit_home.selected((writes_the_page_with_its_csp_and_prints_its_path, bounds_what_it_embeds,

@@ -71,6 +71,8 @@ def kit_files(main, key, guide=None):
             open(paths[-1], "w").write(guide if guide is not None and kind == "checks-guide" else f"# {kind}\n")
         paths.append(os.path.join(where, f"decision-shop-{key}.html"))
         open(paths[-1], "w").write("<!doctype html>\n")
+        paths.append(os.path.join(where, f"decision-shop-{key}.notice.json"))
+        open(paths[-1], "w").write("{}\n")
         paths.append(os.path.join(where, f"browser-ab-spec-shop-{key}.json"))
         open(paths[-1], "w").write("{}\n")
         paths.append(os.path.join(where, f"evidence-shop-{key}"))

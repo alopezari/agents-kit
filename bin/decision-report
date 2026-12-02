@@ -38,8 +38,8 @@ off), it tells the owner: a desktop notification through osascript, and each pro
 (profiles/*/notify under AGENTS_PROFILES_DIR or ~/.agents/profiles), which gets one JSON object on stdin (title,
 message, url, repo, pr, verdict, ci). Each channel is cut at 10 seconds and its failure is one line on stderr; the page,
 its printed path and the exit code don't depend on them. The last event (PR, head, verdict, CI) and the channels it
-reached are kept beside the page, in <page>.notice.json: an unchanged event isn't sent again, a failed channel is
-tried again on the next write.
+reached are kept beside the page, under its name with .notice.json for .html: an unchanged event isn't sent again, a
+failed channel is tried again on the next write.
 """
 import base64
 import contextlib
@@ -52,6 +52,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -3619,31 +3620,39 @@ def write_atomically(path, text):
 
 
 def notice_event(c, verdict):
-    """(what the owner is told, the event it is sent once for), or None while the decision isn't ready or isn't theirs."""
+    """(what each channel gets, the event it is sent once for), or None while the decision isn't ready or isn't theirs."""
     if not c.pr or c.pr.get("state") != "OPEN" or c.ci_word not in CI_NOTICES:
         return None
     ci, message = CI_NOTICES[c.ci_word]
     repo = review_stamp.repo_name()
-    event = {"title": f"{repo} #{c.pr['number']}: {verdict}", "message": message, "url": c.pr.get("url") or "", "repo": repo,
-             "pr": c.pr["number"], "verdict": verdict, "ci": ci}
-    return event, {"pr": c.pr["number"], "head": c.pr["headRefOid"], "verdict": verdict, "ci": ci}
+    payload = {"title": f"{repo} #{c.pr['number']}: {verdict}", "message": message, "url": c.pr.get("url") or "", "repo": repo,
+               "pr": c.pr["number"], "verdict": verdict, "ci": ci}
+    return payload, {"pr": c.pr["number"], "head": c.pr["headRefOid"], "verdict": verdict, "ci": ci}
 
 
 def channel_failure(command, label, stdin, stderr):
     """Why one channel failed, or None. A profile's stderr is dropped unread (it may hold its service's token), osascript's names the error."""
     try:
-        out = subprocess.run(command, input=stdin, stdout=subprocess.DEVNULL, stderr=stderr, timeout=NOTICE_TIMEOUT)
-    except subprocess.TimeoutExpired:
-        return f"{label} timed out after {NOTICE_TIMEOUT} s"
+        # Its own session, so the cut reaches what it started: a curl left running would deliver a notice recorded as failed, and the retry a second one.
+        proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=stderr, start_new_session=True)
     except OSError as error:
         return f"{label}: {error}"
-    if not out.returncode:
+    with proc:
+        try:
+            said = proc.communicate(stdin, timeout=NOTICE_TIMEOUT)[1]
+        except subprocess.TimeoutExpired:
+            return f"{label} timed out after {NOTICE_TIMEOUT} s"
+        finally:
+            if proc.returncode is None:  # cut, or the page write was interrupted
+                with contextlib.suppress(ProcessLookupError, PermissionError):  # macOS answers EPERM for a group left with only its unreaped leader
+                    os.killpg(proc.pid, signal.SIGKILL)
+    if not proc.returncode:
         return None
-    said = (out.stderr or b"").decode(errors="replace").strip().splitlines()
-    return f"{label} exited {out.returncode}" + (f": {said[-1]}" if said else "")
+    said = (said or b"").decode(errors="replace").strip().splitlines()
+    return f"{label} exited {proc.returncode}" + (f": {said[-1]}" if said else "")
 
 
-def send_notice(page, event, sent_once):
+def send_notice(page, payload, event):
     """Tells the owner through the desktop and each profile's notify, one stderr line per channel that failed. Only the
     last event is kept, so a return to an earlier state sends again; a failed channel is tried again on the next write."""
     record = os.path.splitext(page)[0] + ".notice.json"
@@ -3651,11 +3660,11 @@ def send_notice(page, event, sent_once):
     try:
         with open(record, encoding="utf-8") as fh:
             saved = json.load(fh)
-        if saved["event"] == sent_once:
+        if saved["event"] == event:
             reached = list(saved["reached"])
     except FileNotFoundError:
         pass
-    except (OSError, ValueError, KeyError, TypeError) as error:
+    except (OSError, ValueError, KeyError, TypeError, RecursionError) as error:
         print(f"decision-report: couldn't read {record}: {error}; sending the notice as new", file=sys.stderr)
     osascript = shutil.which("osascript")
     notifies = sorted(glob.glob(os.path.join(PROFILES, "*", "notify")))
@@ -3668,9 +3677,9 @@ def send_notice(page, event, sent_once):
         return
     for name, script in pending:
         if script:
-            why = channel_failure([script], "notify", json.dumps(event).encode(), subprocess.DEVNULL)
+            why = channel_failure([script], "notify", json.dumps(payload).encode(), subprocess.DEVNULL)
         elif osascript:
-            why = channel_failure([osascript, *DESKTOP_NOTICE, event["title"], event["message"]], "osascript", b"", subprocess.PIPE)
+            why = channel_failure([osascript, *DESKTOP_NOTICE, payload["title"], payload["message"]], "osascript", b"", subprocess.PIPE)
         else:
             why = "osascript is not on PATH"
         if why:
@@ -3678,7 +3687,7 @@ def send_notice(page, event, sent_once):
         else:
             reached.append(name)
     try:
-        write_atomically(record, json.dumps({"event": sent_once, "reached": reached}))
+        write_atomically(record, json.dumps({"event": event, "reached": reached}))
     except OSError as error:
         print(f"decision-report: couldn't save {record}: {error}; the next page write sends the notice again", file=sys.stderr)
 

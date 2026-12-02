@@ -479,7 +479,7 @@ def render():
       "head's CI has a result (passed, failed, no CI, or the `ci` phase off), beside the desktop notification it sends through "
       "`osascript`. It gets one JSON object on stdin (`title`, `message`, `url`, `repo`, `pr`, `verdict`, `ci`), is waited for "
       "up to 10 seconds, and its output is discarded. The same event (pull request, head commit, verdict, CI) is sent once; "
-      "a notify that fails or times out is one line on the page's stderr and runs again on the next page write |\n")
+      "a notify that fails or times out is one line on `reports html`'s stderr and runs again on the next page write |\n")
 
     w("## What the agents are told\n")
     w("`AGENTS.md` sections, in order:\n")
