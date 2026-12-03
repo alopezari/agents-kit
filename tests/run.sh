@@ -6,7 +6,8 @@
 #   ~/.agents/tests/run.sh --only a,b phase       only the tests named a or b in those sections; a name none of them ran
 #                                                 fails the run. Files whose checks aren't named functions (test_docs,
 #                                                 test_triage, the .sh tests...) run whole
-# Sections run concurrently, after the doctor on its own; each prints as one block, in this order, once it and every section above it have finished.
+# The doctor and the mod's tests run first, each alone; then the sections run concurrently, as many as the machine's cores
+# allow (a pooled section counts its pool). Each prints as one block, in this order, once it and every section above it have finished.
 cd "$(dirname "$0")" || exit 2
 export PYTHONDONTWRITEBYTECODE=1  # the tests import hooks and tools: no __pycache__ left in the checkout
 unset AGENTS_SUITE_ONLY  # the tests --only names (kit_home.selected); a run without --only runs every test
@@ -56,6 +57,7 @@ sections=("hooks|hooks" "generic-verify|generic verify" "gh-wrapper|gh proxy wra
   "docs|framework reference" "site|site build" "version|version" "install|install on a new machine"
   "doctor|install doctor" "kit-home|every test refuses another checkout" "run-sh|tests/run.sh --only")
 names=("${sections[@]%%|*}")
+pooled_sections="hooks decision-report phase"  # their tests run in a pool of up to 8 workers
 
 section_hooks() { local f=0; python3 test_hooks.py || f=1; python3 test_private_terms.py || f=1; return $f; }
 section_generic_verify() { python3 test_verify_auto.py; }
@@ -215,7 +217,7 @@ end_tree() {
   for child in $(pgrep -P "$1"); do end_tree "$child"; done
   kill -TERM "$1" 2>/dev/null; kill -CONT "$1" 2>/dev/null
 }
-interrupted() { for pid in "${pids[@]}"; do end_tree "$pid"; done; wait; exit "$1"; }
+interrupted() { for pid in $(jobs -pr); do end_tree "$pid"; done; wait; exit "$1"; }  # running ones only: a finished one's pid may be reused
 trap 'interrupted 129' HUP
 trap 'interrupted 130' INT
 trap 'interrupted 143' TERM
@@ -227,17 +229,45 @@ for n in "${!picked[@]}"; do
   i=${picked[$n]}
   case ${names[$i]} in doctor|mods) "section_${names[$i]}" >"$out/$i" 2>&1; alone[$n]=$? ;; esac
 done
+# The rest start in the listed order, each as soon as the workers running leave room for it under the core count; one
+# always starts when nothing else runs. A section's status goes to a file, not to `wait`: bash 3.2 has answered 127 for
+# a section that had ended before the runner waited for it, and a pass read as a failure.
+cores=$(getconf _NPROCESSORS_ONLN 2>/dev/null)
+[[ $cores =~ ^[1-9][0-9]*$ ]] || cores=1
+pending=() workers=()
 for n in "${!picked[@]}"; do
   i=${picked[$n]}
   [ -n "${alone[$n]:-}" ] && continue
-  "section_${names[$i]//-/_}" >"$out/$i" 2>&1 &
-  pids[$n]=$!
+  pending+=("$n")
+  case " $pooled_sections " in *" ${names[$i]} "*) workers[$n]=$(( cores < 8 ? cores : 8 )) ;; *) workers[$n]=1 ;; esac
+done
+while [ ${#pending[@]} -gt 0 ]; do
+  running=" $(jobs -pr | tr '\n' ' ')" used=0
+  for n in "${!pids[@]}"; do
+    case $running in *" ${pids[$n]} "*) used=$((used + workers[n])) ;; esac
+  done
+  waiting=()
+  for n in "${pending[@]}"; do
+    i=${picked[$n]}
+    if [ $((used + workers[n])) -le "$cores" ] || [ $used = 0 ]; then
+      ( "section_${names[$i]//-/_}" >"$out/$i" 2>&1; echo $? >"$out/$i.status" ) &
+      pids[$n]=$!
+      used=$((used + workers[n]))
+    else
+      waiting+=("$n")
+    fi
+  done
+  pending=("${waiting[@]}")
+  [ ${#pending[@]} -gt 0 ] && sleep 0.2
 done
 fail=0
 for n in "${!picked[@]}"; do
   i=${picked[$n]}
-  if [ -n "${alone[$n]:-}" ]; then status=${alone[$n]}; else wait "${pids[$n]}"; status=$?; fi
-  unset "pids[$n]"  # reaped: an interrupt must not signal a pid the system may have reused
+  if [ -n "${alone[$n]:-}" ]; then status=${alone[$n]}
+  else
+    wait "${pids[$n]}"; status=$?
+    [ -f "$out/$i.status" ] && status=$(<"$out/$i.status")
+  fi
   [ "$status" = 0 ] || fail=1
   printf '\n== %s\n' "${sections[$i]#*|}"
   cat "$out/$i"
