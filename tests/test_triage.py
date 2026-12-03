@@ -497,8 +497,11 @@ ok = (all(word in item1 for word in ("Reviewed with no findings: the re-check's 
                                      "no row and no log line",
                                      "`Not run:` reads `re-check round <n>: skipped, nothing was fixed since the previous pass`",
                                      "Failed (no answer, or one with neither findings nor a statement that there are none)",
-                                     "the row holds what it found", "`Not run:` names the reviewer and why"))
-      and "Skipped with item 1 when nothing was fixed" in item2)
+                                     "the row holds what it found",
+                                     "`Not run:` reads `re-check round <n>, <reviewer>: failed, <why>`"))
+      and "Skipped with item 1 when nothing was fixed" in item2
+      and "a first-pass reviewer that failed or was skipped keeps its row" in skill
+      and "a re-check is recorded as step 4's item 1 says" in skill)
 fail |= not ok
 print(f"{'ok  ' if ok else 'FAIL'} step 4 tells the three outcomes of a re-check apart and says how the report records each")
 ok = ("the last commit before" in step4 and "the pushed head serves" in step4
@@ -526,13 +529,14 @@ for name, start, also in (("kit-follow-pr", "3. The kit-review skill's same-mode
     fail |= not ok
     print(f"{'ok  ' if ok else 'FAIL'} {name} sends a fix through step 4's re-check and names the last commit before the fix: {passage[:100]!r}")
 validate = fix_passages["kit-validate"]
-commit_rule = "commit what is there before fixing: step 5's re-check of the fix reads from that commit"
-record = validate.find("Record the validation.")
-ok = (commit_rule in validate and 0 <= validate.find(commit_rule) < record
-      and validate.find("## 4. Run the local checks") < validate.find(commit_rule) < validate.find("## 5. Report and clean up")
+commit_rule = ("Before the first code fix this skill leads to, at any step (a red verify, a suite failure, a failed check), "
+               "commit what is there: step 5's re-check reads every fix made while validating from that commit.")
+record = validate[validate.find("Record the validation."):]
+ok = (0 <= validate.find(commit_rule) < validate.find("## 0. Start from a green verify")
+      and "the one made before the first of them, as the top of this skill asks" in record[:record.find("\n")]
       and "commit what is there, then fix it" in validate[validate.find("## 6. Checks guide"):])
 fail |= not ok
-print(f"{'ok  ' if ok else 'FAIL'} kit-validate says to commit before fixing where the checks run, before the fix exists, and again for a failed guide step")
+print(f"{'ok  ' if ok else 'FAIL'} kit-validate says to commit before the first fix of any step, ahead of every step, and again for a failed guide step")
 
 # The spec's Risk line is a prediction made before the code: triage takes the higher of it and the diff's tier.
 SPEC_TEXT = "# Round prices\n\nGoal: totals match.\n\n{risk}\n## Acceptance criteria\n1. x — verify: tests/test_x.py\n{extra}"
