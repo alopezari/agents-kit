@@ -188,6 +188,7 @@ def scores_only_what_comes_before_the_suspected_heading(base):
     env, repo, commits, answers = setup(base)
     add_bug(env, repo, commits["hit"], commits["base"], 47)
     add_bug(env, repo, commits["miss"], commits["hit"], 96)
+    add_bug(env, repo, commits["miss"], commits["hit"], 20)
     evals(env, "add", "--checkout", repo, "--sha", commits["clean"], "--base", commits["miss"], "--lens", "Correctness",
           "--goal", "Clean change", "--clean")
     answer(answers, commits["hit"], "- Nit: naming — cart.py:130\n\n## `Suspected, not traced`\n"
@@ -198,7 +199,7 @@ def scores_only_what_comes_before_the_suspected_heading(base):
                                       "- Important: d — cart.py:131\n- Important: e — cart.py:132")
     out = evals(env, "run", "--model", "codex")
     assert out.returncode == 0, out
-    assert "- Correctness: recall 1/2, 1.0 Important per clean case, 0 errors, 0 skipped" in out.stdout, \
+    assert "- Correctness: recall 1/3, 1.0 Important per clean case, 0 errors, 0 skipped" in out.stdout, \
         (f"however the heading is decorated, a suspicion naming the bug's file is a miss and one naming Important is no alarm, "
          f"while a traced finding above it, after a subheading or a Nit, still counts:\n{out.stdout}")
 
