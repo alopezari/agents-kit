@@ -294,7 +294,7 @@ REPORT_KINDS = ("spec", "verify", "review", "validation", "checks-guide", "stagi
 
 def branch_file_names(repo, key):
     return [f"{kind}-{repo}-{key}.md" for kind in REPORT_KINDS] + [f"browser-ab-spec-{repo}-{key}.json", f"evidence-{repo}-{key}",
-                                                                  f"decision-{repo}-{key}.html"]
+                                                                  f"decision-{repo}-{key}.html", f"decision-{repo}-{key}.notice.json"]
 
 
 def renamed_from(branch):

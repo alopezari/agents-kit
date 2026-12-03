@@ -348,6 +348,8 @@ def spec_reports_and_stamps_follow_branch_renames(base):
     open(os.path.join(evidence, "a1.txt"), "w").write("$ true\n")
     validation = spec.replace("spec-shop-", "validation-shop-")
     open(validation, "w").write(f"| A1 | x | + | PASS | [out]({os.path.basename(evidence)}/a1.txt) |\n")
+    notice = spec.replace("spec-shop-", "decision-shop-")[:-len(".md")] + ".notice.json"
+    open(notice, "w").write('{"event": {"pr": 7}, "reached": ["the desktop"]}\n')
     open(os.path.join(repo, "app.py"), "a").write("y = 2\n")
     stamp(repo, "verify")
 
@@ -361,6 +363,8 @@ def spec_reports_and_stamps_follow_branch_renames(base):
     assert open(body.replace("session~wary-falcon", "shop-1~final")).read() == "Shop totals round once.\n", \
         "so does the PR description"
     assert not os.path.exists(body)
+    assert open(notice.replace("session~wary-falcon", "shop-1~final")).read() == '{"event": {"pr": 7}, "reached": ["the desktop"]}\n', \
+        "what the page's notice already sent moves too, or the renamed branch notifies again"
     assert open(os.path.join(evidence.replace("session~wary-falcon", "shop-1~final"), "a1.txt")).read() == "$ true\n", \
         "the evidence moves with its report"
     moved_validation = validation.replace("session~wary-falcon", "shop-1~final")

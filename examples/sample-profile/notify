@@ -1,0 +1,7 @@
+#!/bin/bash
+# Runs once the decision page of an open pull request whose CI has a result is written, with the event's JSON on
+# stdin (title, message, url, repo, pr, verdict, ci). It is waited for up to 10 seconds and its output is discarded;
+# a non-zero exit is reported and retried on the next page write. A real one would send a phone push or a chat
+# message; this one only logs the line it would send.
+mkdir -p "$HOME/.agents/logs"
+jq -r '"\(.title) — \(.message) \(.url)"' >> "$HOME/.agents/logs/example-plugin-notices.log"
