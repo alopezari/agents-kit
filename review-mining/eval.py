@@ -8,8 +8,9 @@
 A bug case is a commit that held the bug, the base it was reviewed against and where the bug was. `run` reviews the
 newest N bug and N clean cases as a cross-model first pass does (bundle.sh piped to the model, in a detached worktree
 of the commit): a bug case is a hit when the review's `## Found` names its file within 15 lines of the bug, a match on
-place, not on reason; a clean case counts the Found lines that say Important. Cases and results hold repo paths and
-bug summaries, so they stay in review-mining/evals/, which git ignores.
+place, not on reason; a clean case counts the Found lines that say Important. Only what comes before the `Suspected,
+not traced` heading is scored: a suspicion the reviewer could not trace is neither a hit nor an alarm. Cases and
+results hold repo paths and bug summaries, so they stay in review-mining/evals/, which git ignores.
 """
 import argparse
 import collections
@@ -184,6 +185,7 @@ def review(case, model):
 
 
 def score(case, found):
+    found = re.split(r"^[ \t#*-]*Suspected, not traced\b", found, maxsplit=1, flags=re.M)[0]
     important = len(re.findall(r"^.*\bImportant\b.*$", found, re.M))
     if case["kind"] == "clean":
         return "clean", important

@@ -387,19 +387,40 @@ with tempfile.TemporaryDirectory(prefix="agents-test-bundle-") as home, \
         return subprocess.run([os.path.join(home, ".agents", "skills", "kit-review", "bundle.sh"), "main", "Correctness",
                                "Double x", *extra], cwd=repo, capture_output=True, text=True, env=env)
     plain = bundle()
-    rules = ("Important", "Nit", "Pre-existing", "at most three", "every other place")
+    rules = ("Important", "Nit", "Pre-existing", "at most three", "every other place", "Suspected, not traced")
     ok = plain.returncode == 0 and all(r in plain.stdout for r in rules) and "+x = 2" in plain.stdout
     ok = ok and "review guide" not in plain.stdout and "already decided" not in plain.stdout
     fail |= not ok
-    print(f"{'ok  ' if ok else 'FAIL'} bundle.sh asks for the three severities, the nit cap and every instance, "
+    print(f"{'ok  ' if ok else 'FAIL'} bundle.sh asks for the three severities, the nit and suspicion caps and every instance, "
           f"and with no guide or decided file mentions neither: exit {plain.returncode} {plain.stderr.strip()[-200:]}")
     with open(os.path.join(kit, "skills", "kit-review", "SKILL.md")) as f:
         skill = f.read()
-    shared = re.search(r"Severity is one of: .*? under that one finding\.", skill)
+    with open(os.path.join(kit, "skills", "kit-review", "bundle.sh")) as f:
+        bundle_source = f.read()
+    shared = re.search(r"Report only findings you traced\..*? under that one finding\.", skill)
     ok = shared is not None and shared.group(0) in plain.stdout
     fail |= not ok
-    print(f"{'ok  ' if ok else 'FAIL'} SKILL.md gives same-model reviewers the severities, nit cap and bug-class rule "
-          f"bundle.sh gives cross-model ones, word for word: {shared and shared.group(0)[:80]}")
+    print(f"{'ok  ' if ok else 'FAIL'} SKILL.md gives same-model reviewers the instruction bundle.sh gives cross-model "
+          f"ones, word for word, from its first word to the bug-class rule: {shared and shared.group(0)[:80]}")
+    instruction = shared.group(0) if shared else ""
+    consequences = ("a wrong result", "lost or exposed data", "a crash or hang", "a check or test that passes when it should fail",
+                    "text that states something false about the behavior", "style, naming, a wording preference", "an input no caller sends")
+    ok = (instruction.count("at most three") == 2 and all(c in instruction for c in consequences)
+          and "file:line" in instruction and "the trace that reaches it" in instruction
+          and "Suspected, not traced" in instruction and "what would settle it" in instruction
+          and "Important if true" in instruction and "confidence" not in instruction)
+    fail |= not ok
+    print(f"{'ok  ' if ok else 'FAIL'} the shared instruction asks for traced findings, caps Nits and suspicions at three, "
+          f"names what makes a finding Important and asks for no confidence level")
+    ok = not any(phrase in text for text in (skill, bundle_source) for phrase in ("low-confidence", "every issue you suspect"))
+    fail |= not ok
+    print(f"{'ok  ' if ok else 'FAIL'} neither SKILL.md nor bundle.sh invites low-confidence findings or every issue suspected")
+    found_ask = plain.stdout[plain.stdout.find("End with a final line"):plain.stdout.find("```diff")]
+    order = [found_ask.find(word) for word in ('"## Found"', "findings", "Nits", "Suspected, not traced")]
+    ok = all(i >= 0 for i in order) and order == sorted(order)
+    fail |= not ok
+    print(f"{'ok  ' if ok else 'FAIL'} bundle.sh still ends by asking for a last ## Found section: findings, then the Nits, "
+          f"then Suspected, not traced: {found_ask[:300]!r}")
     os.makedirs(guide_dir)
     with open(os.path.join(guide_dir, "review.md"), "w") as f:
         f.write("A wrong total on an invoice is the failure that matters here. Skip vendor/.\n")
@@ -433,6 +454,49 @@ with tempfile.TemporaryDirectory(prefix="agents-test-bundle-") as home, \
     fail |= not ok
     print(f"{'ok  ' if ok else 'FAIL'} bundle.sh fails on a review guide it can't read: exit {unreadable.returncode} "
           f"{unreadable.stderr.strip()[-200:]}")
+
+# kit-review's steps 2 to 4 and the skills that send a fix back through the re-check: it reads only the fixes, from a commit.
+def between(text, start, end):
+    return text[text.index(start):text.index(end, text.index(start))]
+step2 = between(skill, "## 2. Run the lenses", "### Cross-model reviewer")
+cross_model_section = between(skill, "### Cross-model reviewer", "## 3. Verify every finding")
+step3 = between(skill, "## 3. Verify every finding", "## 4. Re-check and report")
+step4 = between(skill, "## 4. Re-check and report", "The stop hook re-runs")
+ok = "Commit the change before the first reviewer" in step2 and "Commit the change first" not in cross_model_section
+fail |= not ok
+print(f"{'ok  ' if ok else 'FAIL'} the commit rule is in step 2 outside the cross-model section, so it holds without a cross-model pass")
+ok = all(word in step3 for word in ("Suspected, not traced", "`Rejected:`", "uncertain", "counts as a finding"))
+fail |= not ok
+print(f"{'ok  ' if ok else 'FAIL'} step 3 says how a suspected, not traced line is verified and logged")
+item1 = between(step4, "1. **Same model", "2. **Cross-model") if "1. **Same model" in step4 else ""
+item2 = between(step4, "2. **Cross-model", "3. **No round") if "2. **Cross-model" in step4 else ""
+ok = ("Same model, the fixes only" in item1 and "Cross-model, the fixes only" in item2 and "fresh context" in item1
+      and "kit:review-correctness" in item1 and "the lens text" in item1 and "Low tier" in item1
+      and "only for what the fixes touch" in item1 and "an unchanged caller counts" in item1
+      and "at the same time" in step4)
+fail |= not ok
+print(f"{'ok  ' if ok else 'FAIL'} step 4 scopes both re-checks to the fixes and gives the same-model one to a fresh-context Correctness reviewer")
+ok = all(word in item1 for word in ("reviewed with no findings", "skipped, because nothing was fixed since the previous pass",
+                                    "failed", "neither findings nor a statement that there are none", "`Not run:`"))
+fail |= not ok
+print(f"{'ok  ' if ok else 'FAIL'} step 4 tells the three outcomes of the same-model re-check apart")
+ok = ("the last commit before" in step4 and "the pushed head serves" in step4 and "after the last round" in step4
+      and "the whole change and say so in the report" in step4)
+fail |= not ok
+print(f"{'ok  ' if ok else 'FAIL'} step 4 names the base of a later fix on an open PR or while validating, and its fallback")
+old_phrases = re.compile(r"lens yourself on the whole change|Same model, whole change", re.I)
+holders = [os.path.join(root, name) for root, _, names in os.walk(os.path.join(kit, "skills")) for name in names if name.endswith(".md")]
+described = [path for path in holders if old_phrases.search(open(path).read())]
+ok = bool(holders) and not described
+fail |= not ok
+print(f"{'ok  ' if ok else 'FAIL'} no skill describes the re-check as covering the whole change: {[os.path.relpath(p, kit) for p in described]}")
+for name, start in (("kit-follow-pr", "3. The kit-review skill's same-model re-check"), ("kit-validate", "Record the validation.")):
+    with open(os.path.join(kit, "skills", name, "SKILL.md")) as f:
+        text = f.read()
+    passage = text[text.index(start):text.index("\n", text.index(start))] if start in text else ""
+    ok = bool(passage) and "step 4" in passage and "the last commit before the fix" in passage
+    fail |= not ok
+    print(f"{'ok  ' if ok else 'FAIL'} {name} sends a fix through step 4's re-check and names the last commit before the fix: {passage[:100]!r}")
 
 # The spec's Risk line is a prediction made before the code: triage takes the higher of it and the diff's tier.
 SPEC_TEXT = "# Round prices\n\nGoal: totals match.\n\n{risk}\n## Acceptance criteria\n1. x — verify: tests/test_x.py\n{extra}"
