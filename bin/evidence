@@ -7,6 +7,8 @@
 # the evidence couldn't be saved, whatever the command returned.
 # EVIDENCE_DIR saves there instead, from any directory: a checks guide's steps run outside the repository. Without it,
 # a detached HEAD has no evidence directory, so it exits 74.
+# A hook the command runs logs into a directory of this run's own (AGENTS_LOG_DIR, removed at exit) and not into the
+# real log (~/.agents/logs/hooks.jsonl): a check provokes denies on purpose. An AGENTS_LOG_DIR already set is kept.
 set -uo pipefail
 if [ $# -lt 2 ]; then
   echo "usage: evidence <id> <command> [args...]" >&2
@@ -24,6 +26,12 @@ fi
 dir="${EVIDENCE_DIR:-$("$HOME/.agents/bin/reports" path evidence)}" \
   || { echo "evidence: \`reports path evidence\` gave no directory; EVIDENCE_DIR names one to save into" >&2; exit 74; }
 output="$(mktemp)" || exit 74
+if [ -z "${AGENTS_LOG_DIR:-}" ]; then
+  own_log_dir=$(mktemp -d) || { echo "evidence: couldn't make a log directory for the check's hooks" >&2; rm -f "$output"; exit 74; }
+  export AGENTS_LOG_DIR=$own_log_dir
+  # EXIT also runs when SIGTERM (the recorder's cap) ends this shell, and leaves its exit code alone.
+  trap 'rm -rf "$own_log_dir"' EXIT
+fi
 # Captured before the command, which may commit: the working tree's content, untracked files included, as a tree
 # written through a copy of the index, which the validate stamp compares. A plain `git status` would rewrite the real one.
 state=", commit none"

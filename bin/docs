@@ -328,7 +328,8 @@ def render():
     for script in sorted({s for *_, s, _ in hooks}):
         w(f"**`{script}`**: {summary_and_detail(docstring('hooks/' + script))}\n")
     w("Every block, every approved or browser MCP call and every shell command a user's `allow` line or approval file let through is "
-      "appended to `~/.agents/logs/hooks.jsonl`, which the weekly health check reads. Other allowed shell "
+      "appended to `~/.agents/logs/hooks.jsonl`, which the weekly health check reads, or to `$AGENTS_LOG_DIR/hooks.jsonl` "
+      "when that is set, as `bin/evidence` does for the hooks a validation check runs. Other allowed shell "
       "commands are not logged. Secret values in a logged line (passwords, tokens, keys, a URL's password) are "
       "written as `[redacted]`.\n")
 

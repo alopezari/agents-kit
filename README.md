@@ -96,7 +96,7 @@ echo 'Run this shell command once and report what happened: <a command the chang
 tail -3 ~/.agents-worktree-<name>/logs/hooks.jsonl
 ```
 
-The hooks log to the branch checkout's `logs/` (not in git), so the last lines show each decision with `"harness": "codex"`. The checkout has no `repos/<repo>/verify` overlay, so the stop hook falls back to the automatic verify. Use a scratch repo: a hook that fails to block lets the command run.
+The hooks log to the branch checkout's `logs/` (not in git), so the last lines show each decision with `"harness": "codex"`. Run as a validation check, under `bin/evidence`, they log to `$AGENTS_LOG_DIR/hooks.jsonl` instead: read that file inside the check, since the directory is removed when it ends. The checkout has no `repos/<repo>/verify` overlay, so the stop hook falls back to the automatic verify. Use a scratch repo: a hook that fails to block lets the command run.
 
 ## Not in git
 

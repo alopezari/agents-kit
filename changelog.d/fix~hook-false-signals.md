@@ -1,0 +1,2 @@
+- The hook log no longer fills with the denies a validation check provokes on purpose: `bin/evidence` runs each check with its own `AGENTS_LOG_DIR`, removed when the check ends. A check that reads the hook log reads `$AGENTS_LOG_DIR/hooks.jsonl`; set `AGENTS_LOG_DIR` to a place to keep it. A guard's failure message names the log it really wrote to.
+- The stop hook no longer asks you to add a package's `__init__.py` to the spec's Change map when it holds nothing but a docstring.
