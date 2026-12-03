@@ -4442,6 +4442,34 @@ def a_failed_verify_is_not_ready_and_one_that_checked_nothing_is_your_call(base)
     assert_verdict(generate(repo, base, gh)[1], "Your call", "checked nothing")
 
 
+def a_verify_that_left_a_run_out_is_your_call_until_a_green_suite_run_stands_in(base):
+    repo, evidence, gh = ready_branch(base)
+    left_out = "tests/run.sh cart (stopped after 520 s: run it yourself)"
+    write(repo, "verify", f"# Verify: PASS, but not every check ran\n\n```\nran: syntax of 1 changed file\nnot run: {left_out}\n```\n")
+    markup = generate(repo, base, gh)[1]
+    assert_verdict(markup, "Your call", "verify left checks out", left_out)
+    assert re.search(r'<li><a href="#footer"[^>]*>[^<]*verify left checks out', markup), verdict_items(markup, "calls")
+    assert "left checks out" in text(re.search(r'id="verdict-why".*?<p class="src">(.*?)</p>', markup, re.S).group(1)), "the rule names it"
+    fingerprint = sh(repo, "python3", "-c", f"import sys; sys.path.insert(0, {os.path.join(KIT, 'hooks')!r}); "
+                                            "import review_stamp as r; print(r.fingerprint())").stdout.strip()
+    assert re.fullmatch(r"[0-9a-f]{64}", fingerprint), fingerprint
+
+    def suite_run(exit_code, recorded):
+        put(os.path.join(evidence, "S1.txt"), f"# in {repo}, 2026-10-26 10:00:00 +0000, exit {exit_code}, commit {'a' * 40}, tree {'b' * 40}\n"
+                                              f"# fingerprint {recorded}\n$ tests/run.sh\n\nall passed\n")
+        return generate(repo, base, gh)[1]
+
+    put(os.path.expanduser("~/.agents/repos/shop/suite"), "tests/run.sh\n")
+    assert_verdict(suite_run(0, "cd" * 32), "Your call", "verify left checks out")  # a suite run on other code
+    assert_verdict(suite_run(1, fingerprint), "Your call", "verify left checks out")  # one that failed
+    markup = suite_run(0, fingerprint)
+    assert_verdict(markup, "Ready")
+    note = [n for n in verdict_items(markup, "notes") if "verify left checks out" in n]
+    assert note and left_out in note[0] and "S1.txt" in note[0] and "tests/run.sh" in note[0], verdict_items(markup, "notes")
+    write(repo, "verify", "# Verify: PASS, but nothing was checked\n\n```\nran: nothing to check: no changed files\n```\n")
+    assert_verdict(generate(repo, base, gh)[1], "Your call", "checked nothing")
+
+
 def each_missing_impact_field_is_your_call(base):
     for n, (kind, field) in enumerate((("review", " — If it goes wrong: a shopper sees the wrong currency"), ("review", " — Worst case: a wrong total on a mixed cart"),
                                        ("review", " — Can wait because: the shop sells in one currency today"),
@@ -4962,7 +4990,7 @@ def the_player_names_its_controls_for_any_state(base):
     assert 'role="group"' in player
 
 
-GUARD_TESTS = (no_ci_and_the_ci_phase_off_are_not_stops, a_failed_verify_is_not_ready_and_one_that_checked_nothing_is_your_call, each_missing_impact_field_is_your_call, every_old_way_of_naming_a_gap_is_listed, a_real_gap_starting_with_none_or_nothing_is_kept, the_sentinels_still_mean_nothing_to_say, every_way_of_writing_blocking_blocks, blocking_no_does_not_block, a_decision_starting_with_merge_keeps_its_blocking_mark, a_second_decisions_heading_adds_to_the_first, an_unreadable_report_is_your_call, evidence_on_another_commit_is_your_call, evidence_that_names_no_commit_is_your_call, a_check_whose_only_evidence_is_a_video_is_not_flagged_for_freshness, a_lens_that_failed_is_your_call_unless_switched_off, a_report_with_no_lenses_table_does_not_say_every_lens_ran, a_test_type_marked_not_run_is_your_call, a_merged_or_closed_pr_is_not_ready, evidence_outside_the_directory_is_your_call, criteria_no_check_names_are_your_call, the_rule_on_the_page_says_what_the_code_does, the_rail_and_cards_come_from_their_sources, the_rail_turns_on_a_failure_and_on_missing_sources, a_not_run_check_is_not_counted_as_run, a_panel_row_holds_no_nested_link, a_funnel_with_no_counts_shows_no_zeros, a_caught_planted_bug_and_a_survivor_look_different, an_output_that_cannot_be_read_is_your_call, a_huge_svg_costs_no_time, a_check_naming_no_file_is_your_call, a_screenshot_is_not_claimed_to_cover_a_commit, a_full_gap_named_with_an_old_label_counts_once, the_same_old_gap_in_a_section_and_on_a_line_counts_once, a_wrapped_open_line_keeps_its_blocking_mark, a_reviewer_that_failed_on_a_not_run_line_is_your_call, a_re_check_round_skipped_for_no_fixes_stays_ready, a_re_check_whose_reviewer_failed_is_your_call, a_rail_step_is_not_passed_when_it_holds_the_verdicts_reason, no_decisions_needed_is_no_decision, a_result_the_page_cannot_read_is_your_call, a_huge_count_costs_no_time_and_breaks_nothing, animated_svg_stays_still_however_it_is_written, a_figure_past_its_limit_never_links_to_a_page, a_deeply_nested_scene_costs_only_itself, refused_scenes_share_the_embed_budget, only_the_first_scenes_start_playing_and_a_page_holds_a_bounded_number, a_mismatched_fence_forges_no_heading, the_phone_rule_for_commands_is_on_every_page, every_disclosure_shows_it_opens, the_player_names_its_controls_for_any_state)
+GUARD_TESTS = (no_ci_and_the_ci_phase_off_are_not_stops, a_failed_verify_is_not_ready_and_one_that_checked_nothing_is_your_call, a_verify_that_left_a_run_out_is_your_call_until_a_green_suite_run_stands_in, each_missing_impact_field_is_your_call, every_old_way_of_naming_a_gap_is_listed, a_real_gap_starting_with_none_or_nothing_is_kept, the_sentinels_still_mean_nothing_to_say, every_way_of_writing_blocking_blocks, blocking_no_does_not_block, a_decision_starting_with_merge_keeps_its_blocking_mark, a_second_decisions_heading_adds_to_the_first, an_unreadable_report_is_your_call, evidence_on_another_commit_is_your_call, evidence_that_names_no_commit_is_your_call, a_check_whose_only_evidence_is_a_video_is_not_flagged_for_freshness, a_lens_that_failed_is_your_call_unless_switched_off, a_report_with_no_lenses_table_does_not_say_every_lens_ran, a_test_type_marked_not_run_is_your_call, a_merged_or_closed_pr_is_not_ready, evidence_outside_the_directory_is_your_call, criteria_no_check_names_are_your_call, the_rule_on_the_page_says_what_the_code_does, the_rail_and_cards_come_from_their_sources, the_rail_turns_on_a_failure_and_on_missing_sources, a_not_run_check_is_not_counted_as_run, a_panel_row_holds_no_nested_link, a_funnel_with_no_counts_shows_no_zeros, a_caught_planted_bug_and_a_survivor_look_different, an_output_that_cannot_be_read_is_your_call, a_huge_svg_costs_no_time, a_check_naming_no_file_is_your_call, a_screenshot_is_not_claimed_to_cover_a_commit, a_full_gap_named_with_an_old_label_counts_once, the_same_old_gap_in_a_section_and_on_a_line_counts_once, a_wrapped_open_line_keeps_its_blocking_mark, a_reviewer_that_failed_on_a_not_run_line_is_your_call, a_re_check_round_skipped_for_no_fixes_stays_ready, a_re_check_whose_reviewer_failed_is_your_call, a_rail_step_is_not_passed_when_it_holds_the_verdicts_reason, no_decisions_needed_is_no_decision, a_result_the_page_cannot_read_is_your_call, a_huge_count_costs_no_time_and_breaks_nothing, animated_svg_stays_still_however_it_is_written, a_figure_past_its_limit_never_links_to_a_page, a_deeply_nested_scene_costs_only_itself, refused_scenes_share_the_embed_budget, only_the_first_scenes_start_playing_and_a_page_holds_a_bounded_number, a_mismatched_fence_forges_no_heading, the_phone_rule_for_commands_is_on_every_page, every_disclosure_shows_it_opens, the_player_names_its_controls_for_any_state)
 
 
 REDESIGN_TESTS = (the_page_holds_its_parts_in_order, a_branch_with_nothing_still_has_its_parts_in_order, a_clean_branch_reads_ready, a_failed_ci_is_not_ready,

@@ -30,7 +30,7 @@ Each line must hold, or the listed step runs first:
 
 | Check | Command | If it fails |
 |---|---|---|
-| Verify passed on this change | `python3 ~/.agents/hooks/review_stamp.py check --kind verify` | Let the stop hook run verify (or run `python3 ~/.agents/hooks/stop_checks.py verify`), fix what it finds. If only `--kind verify-empty` passes, verify checked nothing: the evidence is the tests you ran instead, named in the description, never "verify passed" |
+| Verify passed on this change | `python3 ~/.agents/hooks/review_stamp.py check --kind verify` | Let the stop hook run verify (or run `python3 ~/.agents/hooks/stop_checks.py verify`), fix what it finds. If only `--kind verify-empty` passes, verify checked nothing: the evidence is the tests you ran instead, named in the description, never "verify passed". If only `--kind verify-partial` passes, verify left the test runs its report lists as `not run:` without a verdict: run them yourself, or the full suite, and name that evidence in the description, never "verify passed" |
 | Review covers this change | `python3 ~/.agents/hooks/review_stamp.py check` | Run the `kit-review` skill |
 | Validated, for behavior changes | `python3 ~/.agents/hooks/review_stamp.py needs-validate && python3 ~/.agents/hooks/review_stamp.py check --kind validate` | Run the `kit-validate` skill |
 
@@ -212,7 +212,7 @@ Lead with the outcome and the user's next step, in a few plain sentences, not a 
 - The pull request's URL; when it was already open, how many commits you pushed and whether you refreshed its description.
 - CI: passed; failed, naming the checks (kit-follow-pr can take it); still running; no checks; GitHub unreadable; no CI; or not waited because `ci` is switched off.
 - The branch: the `cd <main checkout> && git switch <branch>` command when you freed it, or why it is still held.
-- The evidence, only when it isn't the expected case: verify checked nothing (and the tests you ran instead), or the validation wasn't needed because only tests or docs changed.
+- The evidence, only when it isn't the expected case: verify checked nothing (and the tests you ran instead), verify left checks out (and the test runs or the suite you ran instead), or the validation wasn't needed because only tests or docs changed.
 - The decision page, linked by its absolute path; don't repeat its tables, counts or guide steps. When it wasn't written: the error `reports html` printed, each verdict and its counts in a sentence, and no older file linked as current.
 
 ## Part 2. After the merge

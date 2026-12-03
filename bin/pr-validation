@@ -45,6 +45,7 @@ def verify_line(text):
     line = f"- Verify: {verdict.group(1).rstrip('.') if verdict else 'no verdict'}"
     line += f", {len(checks)} check{'s' * (len(checks) != 1)}: {', '.join(checks)}" if checks else ""
     line += f" (also under Python {', '.join(pythons)})" if pythons else ""
+    line += "".join(f"; not run: {run}" for run in dict.fromkeys(re.findall(r"^not run: (.+)$", text, re.M)))
     return [public(line) + "."]
 
 

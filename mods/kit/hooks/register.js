@@ -11,7 +11,7 @@ const SWITCH_REFUSED = 3
 const CI_TIMEOUT_MS = 90_000
 const STAMPS = [['verify', 'verify'], ['review', 'review'], ['validate', 'validate']]
 const CI_OUTCOMES = { 0: 'passed', 1: 'failed', 2: 'running', 3: 'no checks', 4: 'unreadable', 5: 'none in this repo' }
-const REPORT_LINE = /^(ran|skipped|warning|error):/
+const REPORT_LINE = /^(ran|not run|skipped|warning|error):/
 const VERIFY_TAIL_LINES = 8
 // Claude Code refuses a Text string over 10,000 characters; a verify line can be any length.
 const LINE_CHARS = 500
@@ -19,6 +19,8 @@ const LINE_CHARS = 500
 const VERIFY_DEADLINE_MS = 660_000
 // What `stop_checks.py verify` prints when the run passed without checking anything.
 const CHECKED_NOTHING = 'verify passed, but it checked nothing'
+// What it prints when the run passed but left a test run without a verdict.
+const LEFT_OUT = 'verify passed, but not every check ran'
 // A gathering whose branch or HEAD moved while it ran is gathered again, this many times in all.
 const GATHER_ATTEMPTS = 2
 const NEEDS_ATTENTION = /couldn't read|^Couldn't|^CI: failed|^Run verify.* failed/
@@ -75,6 +77,9 @@ async function stampLine($, kit, root, label, kind) {
     const empty = await check('verify-empty')
     if (empty.exitCode === 0) return label + ': current, but it checked nothing'
     if (empty.exitCode !== 1) return label + ": couldn't read: " + failureOf(empty)
+    const partial = await check('verify-partial')
+    if (partial.exitCode === 0) return label + ': current, but not every check ran'
+    if (partial.exitCode !== 1) return label + ": couldn't read: " + failureOf(partial)
   }
   return label + ': not current'
 }
@@ -271,9 +276,11 @@ async function verifyHere($) {
   const tail = []
   const partial = { stdout: '', stderr: '' }
   let checkedNothing = false
+  let leftOut = false
   // The marker is stop_checks.py's own, on stderr; the repo's verify output reaches stdout.
   const keep = (line, stream) => {
     if (stream === 'stderr' && line.startsWith(CHECKED_NOTHING)) checkedNothing = true
+    if (stream === 'stderr' && line.startsWith(LEFT_OUT)) leftOut = true
     if (!line.trim()) return
     tail.push(line)
     if (tail.length > VERIFY_TAIL_LINES) tail.shift()
@@ -300,7 +307,7 @@ async function verifyHere($) {
         keep(partial.stderr, 'stderr')
         const { code, signal } = step.value
         if (code !== 0) return named('failed (' + (signal ? 'killed by ' + signal : 'exit ' + code) + ')')
-        return named(checkedNothing ? 'passed, but it checked nothing' : 'passed')
+        return named(checkedNothing ? 'passed, but it checked nothing' : leftOut ? 'passed, but not every check ran' : 'passed')
       }
       const stream = step.value.stream === 'stderr' ? 'stderr' : 'stdout'
       const lines = (partial[stream] + step.value.text).split('\n')

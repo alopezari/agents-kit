@@ -140,11 +140,11 @@ exit 1
     assert args[:2] == ["related", "--run"] and "src/sum.js" in args, args
 
 
-def vitest_dependency_not_installed_is_skipped(base):
+def vitest_dependency_not_installed_is_not_run(base):
     repo = new_repo(base, {"package.json": '{"devDependencies": {"vitest": "^2"}}\n', "src/sum.js": "a;\n"})
     write(repo, "src/sum.js", "b;\n")
     code, out = verify(repo, MINIMAL_PATH)
-    assert code == 0 and "skipped: vitest related tests (vitest not installed in node_modules/.bin)" in out, out
+    assert code == 0 and "not run: vitest related tests (vitest not installed in node_modules/.bin)" in out, out
 
 
 def ruff_reports_only_changed_lines(base):
@@ -226,14 +226,14 @@ exit 1
     assert open(os.path.join(repo, "vendor/bin/args")).read().split()[:2] == ["--filter", "/(FooTest)/"]
 
 
-def phpunit_that_cannot_start_is_skipped(base):
+def phpunit_that_cannot_start_is_not_run(base):
     repo = new_repo(base, {"src/Foo.php": "<?php\n", "tests/FooTest.php": "<?php\n"})
     write(repo, "src/Foo.php", "<?php\n$a = 1;\n")
     write(repo, "vendor/bin/phpunit", "#!/bin/sh\necho 'Error establishing a database connection'\nexit 1\n",
           executable=True)
     code, out = verify(repo)
     assert code == 0, out
-    assert "skipped: phpunit (no JUnit report, PHPUnit did not start" in out and "database connection" in out, out
+    assert "not run: phpunit (no JUnit report, PHPUnit did not start" in out and "database connection" in out, out
 
 
 def shell_and_go_without_tools_are_skipped(base):
@@ -244,6 +244,72 @@ def shell_and_go_without_tools_are_skipped(base):
     assert code == 0, out
     assert "skipped: shellcheck (shellcheck not installed in PATH)" in out, out
     assert "skipped: go (no go.mod at the repo root)" in out, out
+
+
+def related_runs_without_a_verdict_are_not_run(base):
+    def case(why, files, edits, fakes, path=MINIMAL_PATH, timeouts=None):
+        repo = os.path.join(base, why.replace(" ", "-"))
+        shutil.move(new_repo(base, files), repo)
+        for rel, text in edits.items():
+            write(repo, rel, text)
+        for rel, text in fakes.items():
+            write(base if rel.startswith("bin/") else repo, rel, text, executable=True)
+        return verify(repo, path, timeouts=timeouts)
+
+    hang = "#!/bin/sh\nsleep 30 & wait\n"
+    vitest = {"package.json": '{"devDependencies": {"vitest": "^2"}}\n', "src/sum.js": "a;\n"}
+    for why, fake, timeouts, reason in (("a vitest that can't start", "#!/no/such/interpreter\n", None, "not found"),
+                                        ("a vitest that hangs", hang, {"TEST_TIMEOUT": 1}, "timed out after 1s")):
+        code, out = case(why, vitest, {"src/sum.js": "b;\n"}, {"node_modules/.bin/vitest": fake}, timeouts=timeouts)
+        assert code == 0 and [l for l in lines(out, "not run: vitest related tests (") if reason in l], f"{why}:\n{out}"
+        assert not lines(out, "ran: vitest"), f"{why}:\n{out}"
+    code, out = case("a vitest that finds no tests", vitest, {"src/sum.js": "b;\n"},
+                     {"node_modules/.bin/vitest": "#!/bin/sh\necho 'No test files found, exiting with code 0'\n"})
+    assert code == 0 and "ran: vitest tests related to 1 changed files: exit 0" in out and "not run:" not in out, out
+
+    php = {"src/Foo.php": "<?php\n", "tests/FooTest.php": "<?php\n"}
+    php_edit = {"src/Foo.php": "<?php\n$a = 1;\n"}
+    junit = ('while [ $# -gt 0 ]; do [ "$1" = "--log-junit" ] && junit="$2"; shift; done\n'
+             """echo '<testsuites><testsuite><testcase class="FooTest" name="test_a"><failure>boom</failure></testcase>"""
+             """</testsuite></testsuites>' > "$junit"\n""")
+    code, out = case("no phpunit", php, php_edit, {})
+    assert code == 0 and "not run: phpunit (phpunit not installed in vendor/bin)" in out, out
+    code, out = case("a phpunit that hangs", php, php_edit, {"vendor/bin/phpunit": hang}, timeouts={"TEST_TIMEOUT": 1})
+    assert code == 0 and [l for l in lines(out, "not run: phpunit (") if "timed out after 1s" in l], out
+    code, out = case("a phpunit that hangs after its report", php, php_edit,
+                     {"vendor/bin/phpunit": "#!/bin/sh\n" + junit + "sleep 30 & wait\n"}, timeouts={"TEST_TIMEOUT": 1})
+    assert [l for l in lines(out, "not run: phpunit (") if "timed out after 1s" in l], out
+    assert code == 1 and "error: [phpunit] FooTest::test_a fails" in out, "the report's failures still count:\n" + out
+    assert not lines(out, "ran: phpunit"), out
+    code, out = case("no related php test", {"src/Foo.php": "<?php\n"}, php_edit, {})
+    assert code == 0 and "skipped: phpunit (no related FooTest.php" in out and "not run:" not in out, out
+
+    py = {"pkg/mod.py": "a = 1\n", "tests/test_mod.py": "def test_a(): pass\n"}
+    py_edit = {"pkg/mod.py": "a = 2\n"}
+    code, out = case("no pytest", py, py_edit, {})
+    assert code == 0 and "not run: pytest (pytest not installed in .venv/bin or venv/bin or PATH)" in out, out
+    for status in (3, 4):  # an internal error, a usage error
+        code, out = case(f"pytest exit {status}", py, py_edit, {".venv/bin/pytest": f"#!/bin/sh\necho 'INTERNALERROR'\nexit {status}\n"})
+        assert code == 0 and [l for l in lines(out, f"not run: pytest (exit {status}") if "INTERNALERROR" in l], out
+        assert not lines(out, "ran: pytest"), out
+    code, out = case("no related python test", {"pkg/mod.py": "a = 1\n"}, py_edit, {})
+    assert code == 0 and "skipped: pytest (no related test_<module>.py" in out and "not run:" not in out, out
+
+    go = {"go.mod": "module example.com/m\n", "main.go": "package main\n"}
+    go_edit = {"main.go": "package main\n\nfunc main() {}\n"}
+    code, out = case("no go with a test file", {**go, "main_test.go": "package main\n"}, go_edit, {})
+    assert code == 0 and "not run: go test (go not installed in PATH)" in out, out
+    assert "skipped: go vet (go not installed in PATH)" in out, out
+    code, out = case("no go and no test file", go, go_edit, {})
+    assert code == 0 and "skipped: go vet / go test (go not installed in PATH)" in out and "not run:" not in out, out
+    fake_go = '#!/bin/sh\ncase "$1" in vet) exit 0;; test) {test};; esac\n'
+    code, out = case("a go test that hangs", go, go_edit, {"bin/go": fake_go.format(test="sleep 30 & wait")},
+                     path=f"{base}/bin:{MINIMAL_PATH}", timeouts={"TEST_TIMEOUT": 1})
+    assert code == 0 and [l for l in lines(out, "not run: go test (") if "timed out after 1s" in l], out
+    assert lines(out, "ran: go vet"), out
+    code, out = case("a go test with no test files", go, go_edit,
+                     {"bin/go": fake_go.format(test="echo '?   example.com/m [no test files]'")}, path=f"{base}/bin:{MINIMAL_PATH}")
+    assert code == 0 and "ran: go test ./.: exit 0" in out and "not run:" not in out, out
 
 
 # --- red check: the changed tests run on a pristine merge-base copy, where at least one must fail ----------------
@@ -700,7 +766,7 @@ def phpunit_red_check_skips_an_inconclusive_working_tree_run(base):
         os.remove(os.path.join(base, "phpunit-calls"))
     repo = php_change(base, body='echo "Error establishing a database connection"; exit 1')
     code, out = verify(repo, MINIMAL_PATH)
-    assert code == 0 and "skipped: phpunit (no JUnit report" in out, out
+    assert code == 0 and "not run: phpunit (no JUnit report" in out, out
     assert [l for l in lines(out, "skipped: red check (phpunit: ") if "working tree" in l], out
 
 
@@ -973,7 +1039,7 @@ def diff_coverage_skips_say_why(base):
         assert code == 0, f"{why}:\n{out}"
         runs = read_lines(os.path.join(repo, ".venv/bin/args"))
         if "TEST_TIMEOUT" in timeouts:
-            assert [l for l in lines(out, "skipped: pytest (exit 124") if "timed out" in l], f"{why}:\n{out}"
+            assert [l for l in lines(out, "not run: pytest (exit 124") if "timed out" in l], f"{why}:\n{out}"
             assert runs == [], f"{why}: pytest ran again after the timeout"
         else:
             assert runs == ["-q tests/test_mod.py"], f"{why}: pytest ran {len(runs)} times"
@@ -1366,7 +1432,7 @@ def phpunit_reruns_share_the_test_timeout(base):
     started = time.monotonic()
     code, out = verify(repo, path, timeouts={"TEST_TIMEOUT": 6})
     assert time.monotonic() - started < 9, "the rerun got a TEST_TIMEOUT of its own"
-    assert code == 0 and [l for l in lines(out, "skipped: phpunit (")
+    assert code == 0 and [l for l in lines(out, "not run: phpunit (")
                           if "timed out after" in l and "did not start" not in l], out
     assert len(phpunit_calls(base)) == 2, phpunit_calls(base)
 
@@ -1382,10 +1448,10 @@ def phpunit_that_rejects_the_coverage_flags_runs_again_without_them(base):
 
 
 for t in kit_home.selected([no_changes_is_nothing_to_check, unsupported_files_only, eslint_reports_only_changed_lines,
-                            eslint_missing_is_skipped, vitest_failure_is_error, vitest_dependency_not_installed_is_skipped,
+                            eslint_missing_is_skipped, vitest_failure_is_error, vitest_dependency_not_installed_is_not_run,
                             ruff_reports_only_changed_lines, committed_branch_work_is_checked, pytest_runs_related_tests, php_lint_catches_syntax_error,
-                            phpunit_runs_related_test_and_reports_failures, phpunit_that_cannot_start_is_skipped,
-                            shell_and_go_without_tools_are_skipped,
+                            phpunit_runs_related_test_and_reports_failures, phpunit_that_cannot_start_is_not_run,
+                            shell_and_go_without_tools_are_skipped, related_runs_without_a_verdict_are_not_run,
                             npm_test_red_check_runs_changed_tests_on_the_base, npm_test_red_check_errors_when_tests_pass_on_the_base,
                             npm_test_red_check_without_failure_summary_is_skipped, npm_placeholder_or_missing_test_script_is_skipped,
                             npm_test_red_check_hanging_runner_is_skipped, npm_test_red_check_skips_workspace_links,

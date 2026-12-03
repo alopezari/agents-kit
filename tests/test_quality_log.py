@@ -390,6 +390,9 @@ def records_the_verify_signals(base):
     assert signals(verify_report("FAIL (exit 1)", not_run)) == ("fail", "not_run", None)
     assert signals(verify_report("PASS, but nothing was checked", "ran: nothing to check: no changed files")) == \
         ("empty", None, None)
+    assert signals(verify_report("PASS, but not every check ran", "ran: syntax of 5 changed files",
+                                 "not run: pytest (exit 3: INTERNALERROR)")) == ("partial", None, None), \
+        "a verify that left a test run out is no plain pass"
     assert signals(verify_report(
         "PASS", "ran: pytest tests/test_app.py",
         "ran: diff coverage (coverage.py): 8 of 10 changed lines covered by the related tests (80%); uncovered: app.py:3-4",
@@ -404,6 +407,9 @@ def records_the_verify_signals(base):
     open(os.path.join(stamps, "verify.stamp"), "w").write(fingerprint)
     assert log_pr(home, repo, "7").returncode == 0
     assert entries(home)[-1]["verify_current"] is True, entries(home)[-1]
+    os.rename(os.path.join(stamps, "verify.stamp"), os.path.join(stamps, "verify-partial.stamp"))
+    assert log_pr(home, repo, "7").returncode == 0
+    assert entries(home)[-1]["verify_current"] is True, "a verify that left a run out still covers the change"
     open(os.path.join(repo, "app.py"), "a").write("# edited after verify\n")
     subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", repo, "commit", "-qam", "edit"], check=True)
     assert log_pr(home, repo, "7").returncode == 0

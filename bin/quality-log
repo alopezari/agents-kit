@@ -18,7 +18,7 @@ before the merge describes what merged; review-mining/outcomes.py joins it to th
 (from the PR's URL as gh gives it, else from the origin URL) and number, and the decision page shows the branch's
 last one. A PR whose head is another branch is refused. Every value is computed, never passed: the size against `review_stamp.py base`
 (added, deleted, files, test_files added or modified, tests_deleted), the verify report's verdict (pass, fail, empty,
-none) and whether its stamp covers the change now, its red check (failed, passed, skipped, not_run) and summed diff
+partial, none) and whether its stamp covers the change now, its red check (failed, passed, skipped, not_run) and summed diff
 coverage, the assertions the branch weakens, and its structure (`structure-facts --json`: the cognitive complexity it
 adds and removes and the new clones it brings, a part it didn't measure null, within STRUCTURE_TIMEOUT). A value it
 can't compute is null; the line is still written. Sizes count what was committed; with uncommitted or untracked
@@ -48,7 +48,8 @@ CONFIRMED_OUTCOMES = ("fixed", "minor", "pre-existing", "open")
 # The origin URL's host and owner/repo: git@host:o/r.git, ssh://git@host:22/o/r.git, https://host/o/r.
 ORIGIN = re.compile(r"^(?:[a-z+]+://)?(?:[^@/]+@)?(?P<host>[^/:]+)(?::\d+)?[:/](?P<remote>[^/]+/[^/]+?)(?:\.git)?/?$")
 PR_URL = re.compile(r"^https?://(?P<host>[^/]+)/(?P<remote>[^/]+/[^/]+)/pull/\d+$")
-VERIFY_VERDICTS = (("PASS, but nothing was checked", "empty"), ("PASS", "pass"), ("FAIL", "fail"))
+VERIFY_VERDICTS = (("PASS, but nothing was checked", "empty"), ("PASS, but not every check ran", "partial"),
+                   ("PASS", "pass"), ("FAIL", "fail"))
 TS_FORMAT = "%Y-%m-%dT%H:%M:%S%z"
 TAMPER_KINDS = ("removed", "loosened", "changed", "skipped_or_focused")
 # Matched at a line's start: the report keeps verify's last 6,000 characters, so its first line can be a fragment.

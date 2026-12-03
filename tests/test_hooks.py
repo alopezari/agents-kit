@@ -1991,7 +1991,7 @@ def pr_gate_review_and_validation(base):
         write_stamp(repo, kind)
     git(repo, "mv", "app.py", "CHANGELOG.txt")
     assert guard("gh pr create --fill", repo) == "deny", "code renamed to a changelog name is still code removed"
-    for kind in ("verify", "verify-empty"):
+    for kind in ("verify", "verify-empty", "verify-partial"):
         done = subprocess.run(["python3", H + "review_stamp.py", "write", "--kind", kind], cwd=repo, capture_output=True, text=True)
         checked = subprocess.run(["python3", H + "review_stamp.py", "check", "--kind", kind], cwd=repo)
         assert done.returncode != 0 and "stop_checks.py verify" in done.stderr and checked.returncode == 1, (kind, done)
@@ -4422,6 +4422,63 @@ def verify_stamp_and_effort_nudge(base):
         shutil.rmtree(vdir, ignore_errors=True)
 
 
+def a_verify_that_left_a_run_out_is_not_a_plain_pass(base):
+    repo = new_repo(base, "zz-agents-partial")
+    vdir = os.path.expanduser("~/.agents/repos/zz-agents-partial")
+    os.makedirs(vdir, exist_ok=True)
+    try:
+        def stamped(kind):
+            return subprocess.run(["python3", H + "review_stamp.py", "check", "--kind", kind], cwd=repo).returncode == 0
+        current = lambda: [kind for kind in ("verify", "verify-empty", "verify-partial") if stamped(kind)]
+        report = subprocess.run([os.path.expanduser("~/.agents/bin/reports"), "path", "verify"], cwd=repo,
+                                capture_output=True, text=True).stdout.strip()
+
+        def turn(script, n):
+            with open(os.path.join(vdir, "verify"), "w") as fh:
+                fh.write("#!/bin/sh\n" + script)
+            os.chmod(os.path.join(vdir, "verify"), 0o755)
+            with open(os.path.join(repo, "app.py"), "a") as fh:
+                fh.write(f"v{n} = {n}\n")
+            out = stop(f"{RUN}p{n}", repo, [os.path.join(repo, "app.py")])
+            assert out.get("decision") != "block", ("a verify that passed doesn't block the turn", out)
+            with open(report) as fh:
+                return fh.read()
+
+        not_run = "not run: tests/run.sh hooks (stopped after 520 s: run it yourself)"
+        saved = turn(f"echo 'ran: syntax of 5 changed files'; echo '{not_run}'; echo 'skipped: a linter (not installed)'\n", 1)
+        assert saved.startswith("# Verify: PASS, but not every check ran\n") and not_run in saved, saved
+        assert current() == ["verify-partial"], current()
+        # The report keeps only the output's tail: every not-run line must still be in it.
+        saved = turn(f"echo '{not_run}'; echo 'ran: syntax of 5 changed files'\n"
+                     "i=0; while [ $i -lt 300 ]; do echo 'skipped: a tool that is not installed here'; i=$((i+1)); done\n", 2)
+        assert saved.startswith("# Verify: PASS, but not every check ran\n") and not_run in saved, saved
+        assert current() == ["verify-partial"], current()
+        saved = turn(f"echo '{not_run}'; echo 'ran: nothing to check: no changed files'\n", 3)
+        assert saved.startswith("# Verify: PASS, but nothing was checked\n") and current() == ["verify-empty"], (saved, current())
+        saved = turn("echo 'ran: syntax of 5 changed files'\n", 4)
+        assert saved.startswith("# Verify: PASS\n") and current() == ["verify"], (saved, current())
+        turn(f"echo 'ran: syntax of 5 changed files'; echo '{not_run}'\n", 5)
+        assert current() == ["verify-partial"], "a partial run replaces the earlier pass: " + str(current())
+        with open(os.path.join(vdir, "verify"), "w") as fh:
+            fh.write(f"#!/bin/sh\necho 'ran: syntax of 5 changed files'; echo '{not_run}'; exit 1\n")
+        with open(os.path.join(repo, "app.py"), "a") as fh:
+            fh.write("v6 = 6\n")
+        out = stop(RUN + "p6", repo, [os.path.join(repo, "app.py")])
+        with open(report) as fh:
+            assert fh.read().startswith("# Verify: FAIL (exit 1)") and current() == [], current()
+        assert out.get("decision") == "block", out
+        with open(os.path.join(vdir, "verify"), "w") as fh:
+            fh.write(f"#!/bin/sh\necho 'ran: syntax of 5 changed files'; echo '{not_run}'\n")
+        done = subprocess.run(["python3", H + "stop_checks.py", "verify"], cwd=repo, capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL, env={**os.environ, "AGENTS_TEST": "1", "AGENTS_STATE_DIR": STATE})
+        assert done.returncode == 0 and current() == ["verify-partial"], done.stdout + done.stderr
+        assert "verify passed, but not every check ran: tests/run.sh hooks (stopped after 520 s: run it yourself)" in done.stderr, \
+            done.stderr
+        assert "checked nothing" not in done.stderr, done.stderr
+    finally:
+        shutil.rmtree(vdir, ignore_errors=True)
+
+
 def stop_asks_once_about_files_outside_the_change_map(base):
     repo = new_repo(base, "zz-agents-drift")
     for path in ("old.py", "lib/café.py"):
@@ -6513,6 +6570,7 @@ TESTS = [a_stacked_branch_is_measured_against_its_parent, a_phase_line_switches_
           stop_falls_back_to_auto_verify, stop_continues_only_once, the_stop_message_forbids_working_around_a_check_and_names_no_heading,
           stop_flags_secrets_redacted, stop_flags_marked_override_only,
           stop_finds_override_in_primary_checkout_and_health_finds_it_later, verify_stamp_and_effort_nudge,
+          a_verify_that_left_a_run_out_is_not_a_plain_pass,
           stop_asks_once_about_files_outside_the_change_map, stop_asks_about_removed_assertions,
           stop_asks_about_loosened_assertions, stop_asks_about_changed_expected_values_only_beside_code,
           stop_asks_about_each_weakened_test_once, stop_asks_about_assertions_their_rewrite_hides, stop_reads_every_hunk_of_the_branch, verify_by_hand_warns_about_weakened_tests, stop_follows_ci_after_a_push, stop_suggests_a_fresh_session_once_the_pr_is_open, stop_suggests_a_fresh_session_for_the_next_change, a_group_of_orphans_burning_cpu_gets_a_notice, an_idle_orphan_gets_no_notice, a_young_orphan_gets_no_notice, a_launchd_job_gets_no_notice, an_app_or_system_process_gets_no_notice, a_process_with_a_living_parent_gets_no_notice, a_pure_orphan_group_is_stopped_by_its_group_id, a_mixed_group_is_stopped_by_its_orphans_pids, the_notice_and_the_log_keep_a_command_line_out, a_group_is_reported_once_on_the_machine, a_reused_group_id_is_a_new_group, a_group_is_reported_again_once_its_earliest_member_exits, a_stop_killed_before_its_notice_reports_the_group_again, the_reported_groups_are_kept_in_the_state_directory, a_mark_that_cant_be_written_reports_the_group_again, the_orphan_notice_reaches_every_kind_of_stop, the_orphan_notice_sits_next_to_the_fresh_session_notices, a_ps_that_fails_leaves_the_stop_working, a_launchctl_that_fails_reports_nothing, a_group_id_of_one_or_less_is_never_killed_as_a_group,

@@ -182,7 +182,8 @@ MAX_DOTS = 200
 VERDICT_RULE = ("Not ready: CI failed, running, missing or unread; the local HEAD differs from the PR's; the PR is merged or closed; a check or verify failed; "
                 "a missing or stale review or validation; or an item marked as blocking. "
                 "Your call: a check or test type that did not run, a result the page can't count, a lens or reviewer that failed, an unreadable report, evidence that is missing, on another commit or names none, "
-                "a criterion with no check, an impact not recorded, missing decision notes, or verify missing or having checked nothing. "
+                "a criterion with no check, an impact not recorded, missing decision notes, or verify missing, having checked nothing, "
+                "or having left checks out with no green suite run on the current code to stand in. "
                 "Ready: none of these. Only recorded values count.")
 LEVELS = ("e2e", "integration", "unit", "mutation", "property", "regex", "design", "a11y", "query budget", "migration", "manual")
 # triage's and the quality log's names for a test type, as a Test types row or a Level cell may give them
@@ -1768,7 +1769,8 @@ def read_change(page, page_path, evidence, off, phases_error, paths, texts, whys
         verdict = re.search(r"^# Verify: (.+)$", texts["verify"], re.M)
         words = verdict.group(1).strip().rstrip(".,") if verdict else ""
         if words:
-            c.verify_word = "checked nothing" if words.startswith("PASS, but nothing") else words.split()[0].rstrip(",")
+            c.verify_word = ("checked nothing" if words.startswith("PASS, but nothing")
+                             else "left checks out" if words.startswith("PASS, but not every check ran") else words.split()[0].rstrip(","))
             c.verify_line = pr_validation.verify_line(texts["verify"])[0][len("- Verify: "):]
         else:
             whys["verify"] = f"{paths['verify']} has no `# Verify:` verdict"
@@ -2611,7 +2613,7 @@ def verdict_reasons(c):
     for step, info in c.guide.items():
         if info["result"] == "FAIL":
             stops.append((f"#guide-{step}", f"checks guide step {step} failed", esc(info["name"]), ("Failed", esc(info["name"]), step)))
-    if c.verify_word and c.verify_word not in ("PASS", "phase off", "checked nothing"):
+    if c.verify_word and c.verify_word not in ("PASS", "phase off", "checked nothing", "left checks out"):
         stops.append(("#footer", "verify failed", esc(c.verify_line or c.verify_word)))
     for phase, kind, name in (("review", "review", "review"), ("validate", "validation", "validation")):
         word = c.stamps[phase]
@@ -2707,6 +2709,18 @@ def verdict_reasons(c):
         c.verify_missing = ""
     if c.verify_word == "checked nothing":
         calls.append(("#footer", "verify checked nothing", f'{state("checked nothing", "need")} {esc(c.verify_line or "")}'))
+    if c.verify_word == "left checks out":
+        left_out = f'{state("left checks out", "need")} {esc(c.verify_line or "")}'
+        try:
+            stand_in = review_stamp.green_suite_run(c.evidence)[0]
+        except OSError:  # no evidence directory to look in
+            stand_in = None
+        if stand_in:
+            name, ran = stand_in
+            notes.append(("#footer", "verify left checks out", f"{left_out} {page.path(os.path.join(c.evidence, name), name)} ran "
+                                                               f"<code>{esc(ran)}</code>, the repo's suite, green on the code as it is now: it stands in for them."))
+        else:
+            calls.append(("#footer", "verify left checks out", left_out))
     if c.validation_ok and not c.pre_pr_a and not os.path.isfile(c.environment):
         notes.append(("#environment", "Environment", f'{state("missing", "need")} <code>{esc(c.environment)}</code>'))
     for warning in c.stale_warnings:

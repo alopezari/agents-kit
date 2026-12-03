@@ -314,8 +314,11 @@ def render():
       "stamp of the exact change in `.git/`; editing anything afterwards but the changelog (CHANGELOG.md or `changelog.d/`) invalidates it. Merging "
       "the default branch keeps the review and validate stamps when the branch's own diff is unchanged, "
       "and invalidates verify's: the tests run again on the merged code. Only "
-      "running verify (the stop hook, or `stop_checks.py verify`) writes its stamp. A green verify that ran no "
-      "check (no `ran:` line) leaves a separate stamp, and the status line says \"verify checked nothing\".\n")
+      "running verify (the stop hook, or `stop_checks.py verify`) writes its stamp. A green verify passes in one of "
+      "three ways, each with its own stamp: a plain pass; one that ran no check (no `ran:` line), where the status "
+      "line says \"verify checked nothing\"; and one that left a test run without a verdict (a `not run:` line), where "
+      "it says \"verify left checks out\" and the decision page asks for your call unless a green run of the repo's "
+      "suite on the current code stands in.\n")
     w("Nothing waits for the checks guide: the PR description lists each of its steps with who runs it, or with its "
       "result once one is recorded, and you decide whether to run the optional ones before the merge. When you run a step and say so, the agent reads its evidence "
       "and adds the result to the guide, so the PR description shows it.\n")

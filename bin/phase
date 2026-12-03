@@ -101,20 +101,23 @@ def compute(previous):
     # The spec is a step, not a gate: a branch without one still has its real phase, flagged.
     flag = "" if has_spec or "spec" in off else " (no spec)"
     current = {kind: review_stamp.fingerprint_for(kind) for kind in ("verify", "review")}
-    current.update({"verify-empty": current["verify"], "validate": current["review"]})
+    current.update({"verify-empty": current["verify"], "verify-partial": current["verify"], "validate": current["review"]})
     needs_validate = any(not review_stamp.NOT_BEHAVIOR.search(p) for p in changed)
     steps = [("build", "verify"), ("review", "review")] + ([("validate", "validate")] if needs_validate else [])
     steps = [(step, kind) for step, kind in steps if (kind if step == "build" else step) not in off]
-    checked_nothing = (not review_stamp.stamp_matches("verify", current["verify"])
-                       and review_stamp.stamp_matches("verify-empty", current["verify-empty"]))
-    done = [review_stamp.stamp_matches(kind, current[kind]) or (kind == "verify" and checked_nothing) for _, kind in steps]
+    plain_pass = review_stamp.stamp_matches("verify", current["verify"])
+    checked_nothing = not plain_pass and review_stamp.stamp_matches("verify-empty", current["verify-empty"])
+    left_out = not plain_pass and review_stamp.stamp_matches("verify-partial", current["verify-partial"])
+    done = [review_stamp.stamp_matches(kind, current[kind]) or (kind == "verify" and (checked_nothing or left_out))
+            for _, kind in steps]
     # The phase is the step after the furthest one done for this exact change; an earlier check that
     # went stale (a red verify, an edit after the review) is listed, not shown as the phase.
     reached = max((i + 1 for i, ok in enumerate(done) if ok), default=0)
     # On an open PR every check should cover what is pushed, so each one that doesn't is listed.
     checked = steps if pr else steps[:reached]
     redo = [("verify" if kind == "verify" else step) for (step, kind), ok in zip(checked, done) if not ok]
-    note = " · verify checked nothing" if checked_nothing and "verify" not in off else ""
+    note = ("" if "verify" in off else " · verify checked nothing" if checked_nothing
+            else " · verify left checks out" if left_out else "")
     if pr:
         return pr + (f" · redo {', '.join(redo)}" if redo else "") + note + switched, extra
     label = steps[reached][0] if reached < len(steps) else "ship"

@@ -74,7 +74,7 @@ flowchart TD
   M -.->|only when you ask| SH[kit-ship skill, after the merge: ship.md's steps as your deploy + verification guide, or the agent's for a repo installed here; rollback ready, close the loop]
 ```
 
-The stop hook asks the agent to continue at most once per turn, so the agent reports a check it cannot satisfy honestly to the user, with what it tried, instead of looping. Review, validate and a green verify each leave a stamp of the exact change in `.git/`; editing anything afterwards but the changelog (CHANGELOG.md or `changelog.d/`) invalidates it. Merging the default branch keeps the review and validate stamps when the branch's own diff is unchanged, and invalidates verify's: the tests run again on the merged code. Only running verify (the stop hook, or `stop_checks.py verify`) writes its stamp. A green verify that ran no check (no `ran:` line) leaves a separate stamp, and the status line says "verify checked nothing".
+The stop hook asks the agent to continue at most once per turn, so the agent reports a check it cannot satisfy honestly to the user, with what it tried, instead of looping. Review, validate and a green verify each leave a stamp of the exact change in `.git/`; editing anything afterwards but the changelog (CHANGELOG.md or `changelog.d/`) invalidates it. Merging the default branch keeps the review and validate stamps when the branch's own diff is unchanged, and invalidates verify's: the tests run again on the merged code. Only running verify (the stop hook, or `stop_checks.py verify`) writes its stamp. A green verify passes in one of three ways, each with its own stamp: a plain pass; one that ran no check (no `ran:` line), where the status line says "verify checked nothing"; and one that left a test run without a verdict (a `not run:` line), where it says "verify left checks out" and the decision page asks for your call unless a green run of the repo's suite on the current code stands in.
 
 Nothing waits for the checks guide: the PR description lists each of its steps with who runs it, or with its result once one is recorded, and you decide whether to run the optional ones before the merge. When you run a step and say so, the agent reads its evidence and adds the result to the guide, so the PR description shows it.
 
@@ -218,8 +218,8 @@ Claude Code also loads the kit as a plugin (`mods/kit/`), whose mod draws in Cla
 |  | `/flow off\|on <phase> [--repo\|--global]`, typed at the prompt, switches a phase for the branch, the repo or every repo | a message whose first line is `phase off\|on <phase> [branch\|repo\|global]` |
 |  | `/flow review-rounds <0-9> [--repo\|--global]`, typed at the prompt, sets how many re-checks the review runs after its first pass (1 when unset) | a message whose first line is `review-rounds <0-9> [branch\|repo\|global]`; `bin/phase review-rounds` reads it |
 |  | Follows the branch into the main checkout once kit-ship detaches the session's own | the commands of this list, run from the main checkout |
-|  | Stamps (verify, review, validate), current or not, and a verify that checked nothing | `python3 ~/.agents/hooks/review_stamp.py check --kind <kind>` |
-|  | The last verify report's ran/skipped/warning/error lines | `cat "$(~/.agents/bin/reports path verify)"` |
+|  | Stamps (verify, review, validate), current or not, and a verify that checked nothing or left a test run out | `python3 ~/.agents/hooks/review_stamp.py check --kind <kind>` |
+|  | The last verify report's ran/not run/skipped/warning/error lines | `cat "$(~/.agents/bin/reports path verify)"` |
 |  | CI of the pushed HEAD | `bin/ci-wait --once --no-log` |
 |  | Context use | nothing (Codex shows its own) |
 |  | Run verify button, without a turn, on the checkout the pane shows | `python3 ~/.agents/hooks/stop_checks.py verify` in a terminal |

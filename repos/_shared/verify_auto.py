@@ -4,9 +4,10 @@
 Runs from the repo root at the end of every agent turn, so it only looks at changed files
 and only runs tests related to them, never full suites. Output follows verify_changed.py:
 `ran: ` (what executed), `warning: `, `error: `, plus `skipped: <check> (<reason>)` for
-checks that don't apply or whose tool is missing. Exit 1 only for findings on changed
-lines, failing related tests, or changed tests that pass without the change; a skipped
-check never fails the run.
+checks that don't apply or whose tool is missing, and `not run: <check> (<reason>)` for a
+related test run that gave no verdict (its runner is missing, it did not start, it timed
+out). Exit 1 only for findings on changed lines, failing related tests, or changed tests
+that pass without the change; a skipped or not-run check never fails the run.
 
 The red check: when a change edits both tests and code of a stack (pytest, PHPUnit, or the
 package.json `test` script), the changed tests also run on a pristine copy of the
@@ -63,7 +64,7 @@ SHEBANG_PYTHON = re.compile(r"python\d*(\.\d+)?")
 
 class Report:
     def __init__(self):
-        self.ran, self.warnings, self.errors, self.skipped = [], [], [], []
+        self.ran, self.warnings, self.errors, self.skipped, self.not_run = [], [], [], [], []
 
     def add(self, errors=(), warnings=()):
         self.errors += list(errors)[:MAX_PER_CHECK]
@@ -72,8 +73,11 @@ class Report:
     def skip(self, check, reason):
         self.skipped.append(f"{check} ({reason})")
 
+    def did_not_run(self, check, reason):
+        self.not_run.append(f"{check} ({reason})")
+
     def print(self):
-        for prefix, items in (("ran", self.ran), ("skipped", self.skipped),
+        for prefix, items in (("ran", self.ran), ("not run", self.not_run), ("skipped", self.skipped),
                               ("warning", self.warnings), ("error", self.errors)):
             for item in items:
                 print(f"{prefix}: {item}")
@@ -246,11 +250,11 @@ def check_js(root, changes, files, report):
     name, args = runners[0]
     runner = os.path.join(root, "node_modules/.bin", name)
     if not os.access(runner, os.X_OK):
-        report.skip(f"{name} related tests", f"{name} not installed in node_modules/.bin")
+        report.did_not_run(f"{name} related tests", f"{name} not installed in node_modules/.bin")
         return
     proc = execute([runner, *args], root, TEST_TIMEOUT)
     if proc.returncode in NOT_STARTED:
-        report.skip(f"{name} related tests", tail(proc, 300))
+        report.did_not_run(f"{name} related tests", tail(proc, 300))
         return
     report.ran.append(f"{name} tests related to {len(files)} changed files: exit {proc.returncode}")
     if proc.returncode:
@@ -430,26 +434,28 @@ def check_php(root, changes, files, report):
         report.skip("diff coverage", "no related PHPUnit run in the working tree")
         return
     if not os.access(phpunit, os.X_OK):
-        report.skip("phpunit", "phpunit not installed in vendor/bin")
+        report.did_not_run("phpunit", "phpunit not installed in vendor/bin")
         report.skip("diff coverage", "no related PHPUnit run in the working tree")
         if scope:
             report.skip("red check", "phpunit: not installed in vendor/bin")
         return
     proc, cases = run_phpunit(root, changes, php, phpunit, phpunit_filter(classes),
                               coverage_candidates(files, TEST_FILE, "PHP", report), report)
-    if cases is None and proc.returncode == 124:
-        report.skip("phpunit", tail(proc, 300))
+    timed_out = proc.returncode == 124
+    if timed_out:
+        report.did_not_run("phpunit", tail(proc, 300))
     elif cases is None:
         # Suites that need a database or WordPress often can't start here; that's setup, not a failure.
-        report.skip("phpunit", f"no JUnit report, PHPUnit did not start (exit {proc.returncode}): {tail(proc, 300)}")
+        report.did_not_run("phpunit", f"no JUnit report, PHPUnit did not start (exit {proc.returncode}): {tail(proc, 300)}")
     if cases is None:
         if scope:
             report.skip("red check", "phpunit: the related run in the working tree gave no JUnit report")
         return
     failed = [f"{c.get('class') or c.get('classname')}::{c.get('name')}" for c in cases if failed_case(c)]
-    report.ran.append(f"phpunit --filter {', '.join(classes)}: {len(cases)} tests, {len(failed)} failing")
+    if not timed_out:
+        report.ran.append(f"phpunit --filter {', '.join(classes)}: {len(cases)} tests, {len(failed)} failing")
     report.add([f"[phpunit] {t} fails" for t in failed])
-    if scope and (failed or all(c.find("skipped") is not None for c in cases)):
+    if scope and (timed_out or failed or all(c.find("skipped") is not None for c in cases)):
         report.skip("red check", f"phpunit: the related run in the working tree didn't pass conclusively "
                                  f"({len(cases)} tests, {len(failed)} failing)")
     elif scope:
@@ -839,7 +845,7 @@ def check_python(root, changes, files, report):
         return
     pytest, why = find_tool(root, "pytest", VENV_DIRS)
     if not pytest:
-        report.skip("pytest", why)
+        report.did_not_run("pytest", why)
         report.skip("diff coverage", "no related pytest run in the working tree")
         if scope:
             report.skip("red check", why)
@@ -854,7 +860,7 @@ def check_python(root, changes, files, report):
             failed = [l.strip() for l in proc.stdout.splitlines() if l.startswith(("FAILED ", "ERROR "))]
             report.add([f"[pytest] {f}" for f in failed] or [f"[pytest] related tests failed:\n{tail(proc)}"])
     else:
-        report.skip("pytest", f"exit {proc.returncode}: {tail(proc, 300)}")
+        report.did_not_run("pytest", f"exit {proc.returncode}: {tail(proc, 300)}")
     if scope and proc.returncode:
         report.skip("red check", f"pytest: the related run in the working tree didn't pass (exit {proc.returncode})")
     elif scope:
@@ -920,10 +926,15 @@ def check_go(root, changes, files, report):
             report.ran.append(f"gofmt -l on {len(files)} changed files")
 
     go, why = find_tool(root, "go", ())
+    packages = sorted({"./" + (os.path.dirname(f) or ".") for f in files})
+    if not go and any(name.endswith("_test.go") for package in packages
+                      for name in os.listdir(os.path.join(root, package))):
+        report.skip("go vet", why)
+        report.did_not_run("go test", why)
+        return
     if not go:
         report.skip("go vet / go test", why)
         return
-    packages = sorted({"./" + (os.path.dirname(f) or ".") for f in files})
     proc = execute([go, "vet", *packages], root, LINT_TIMEOUT)
     if proc.returncode in NOT_STARTED:
         report.skip("go vet", tail(proc, 300))
@@ -942,7 +953,7 @@ def check_go(root, changes, files, report):
         report.ran.append(f"go vet {' '.join(packages)}: exit {proc.returncode}")
     proc = execute([go, "test", *packages], root, TEST_TIMEOUT)
     if proc.returncode in NOT_STARTED:
-        report.skip("go test", tail(proc, 300))
+        report.did_not_run("go test", tail(proc, 300))
         return
     report.ran.append(f"go test {' '.join(packages)}: exit {proc.returncode}")
     if proc.returncode:
