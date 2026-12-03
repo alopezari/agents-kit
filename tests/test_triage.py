@@ -415,6 +415,10 @@ with tempfile.TemporaryDirectory(prefix="agents-test-bundle-") as home, \
     ok = not any(phrase in text for text in (skill, bundle_source) for phrase in ("low-confidence", "every issue you suspect"))
     fail |= not ok
     print(f"{'ok  ' if ok else 'FAIL'} neither SKILL.md nor bundle.sh invites low-confidence findings or every issue suspected")
+    asked = plain.stdout[plain.stdout.find("Report only findings you traced"):plain.stdout.find("```diff")]
+    ok = "Report only findings you traced" in asked and "confidence" not in asked
+    fail |= not ok
+    print(f"{'ok  ' if ok else 'FAIL'} nothing bundle.sh asks of the reviewer, the ## Found section included, mentions a confidence level")
     found_ask = plain.stdout[plain.stdout.find("End with a final line"):plain.stdout.find("```diff")]
     order = [found_ask.find(word) for word in ('"## Found"', "findings", "Nits", "Suspected, not traced")]
     ok = all(i >= 0 for i in order) and order == sorted(order)
@@ -465,9 +469,15 @@ step4 = between(skill, "## 4. Re-check and report", "The stop hook re-runs")
 ok = "Commit the change before the first reviewer" in step2 and "Commit the change first" not in cross_model_section
 fail |= not ok
 print(f"{'ok  ' if ok else 'FAIL'} the commit rule is in step 2 outside the cross-model section, so it holds without a cross-model pass")
-ok = all(word in step3 for word in ("Suspected, not traced", "`Rejected:`", "uncertain", "counts as a finding"))
+suspected_start, suspected_end = "A line under `Suspected, not traced`", "Findings reported by two"
+suspected = between(step3, suspected_start, suspected_end) if suspected_start in step3 and suspected_end in step3 else ""
+ok = all(word in suspected for word in ("Important, Nit or Pre-existing", "`Rejected:`", "an uncertain finding",
+                                        "not dropped in silence", "counts as a finding"))
 fail |= not ok
-print(f"{'ok  ' if ok else 'FAIL'} step 3 says how a suspected, not traced line is verified and logged")
+print(f"{'ok  ' if ok else 'FAIL'} step 3 says how a suspected, not traced line is verified, rated and logged")
+ok = "its tables, findings, Nits and suspicions" in cross_model_section
+fail |= not ok
+print(f"{'ok  ' if ok else 'FAIL'} the cross-model section says the `## Found` section holds the Nits and suspicions too")
 item1 = between(step4, "1. **Same model", "2. **Cross-model") if "1. **Same model" in step4 else ""
 item2 = between(step4, "2. **Cross-model", "3. **No round") if "2. **Cross-model" in step4 else ""
 ok = ("Same model, the fixes only" in item1 and "Cross-model, the fixes only" in item2 and "fresh context" in item1
@@ -476,27 +486,53 @@ ok = ("Same model, the fixes only" in item1 and "Cross-model, the fixes only" in
       and "at the same time" in step4)
 fail |= not ok
 print(f"{'ok  ' if ok else 'FAIL'} step 4 scopes both re-checks to the fixes and gives the same-model one to a fresh-context Correctness reviewer")
-ok = all(word in item1 for word in ("reviewed with no findings", "skipped, because nothing was fixed since the previous pass",
-                                    "failed", "neither findings nor a statement that there are none", "`Not run:`"))
+ok = all(word in item1 for word in ("Review only the fixes: `git diff <the round's base>` plus the untracked files",
+                                    "whether or not the fixes are committed", "`<decided-findings file>` were already decided",
+                                    "only a new instance at another location or a regression a fix introduced",
+                                    "Say so when you have no findings"))
 fail |= not ok
-print(f"{'ok  ' if ok else 'FAIL'} step 4 tells the three outcomes of the same-model re-check apart")
-ok = ("the last commit before" in step4 and "the pushed head serves" in step4 and "after the last round" in step4
+print(f"{'ok  ' if ok else 'FAIL'} step 4 puts the fixes-only scope, uncommitted fixes included, and the decided findings in the reviewer's brief")
+ok = (all(word in item1 for word in ("Reviewed with no findings: the re-check's row in `## Lenses`, with 0 findings",
+                                     "Skipped, because nothing was fixed since the previous pass: the round runs neither re-check",
+                                     "no row and no log line",
+                                     "`Not run:` reads `re-check round <n>: skipped, nothing was fixed since the previous pass`",
+                                     "Failed (no answer, or one with neither findings nor a statement that there are none)",
+                                     "the row holds what it found", "`Not run:` names the reviewer and why"))
+      and "Skipped with item 1 when nothing was fixed" in item2)
+fail |= not ok
+print(f"{'ok  ' if ok else 'FAIL'} step 4 tells the three outcomes of a re-check apart and says how the report records each")
+ok = ("the last commit before" in step4 and "the pushed head serves" in step4
+      and "Round 1's base is the commit the first pass read" in step4
+      and "does not read the last round's own fixes again" in step4
       and "the whole change and say so in the report" in step4)
 fail |= not ok
 print(f"{'ok  ' if ok else 'FAIL'} step 4 names the base of a later fix on an open PR or while validating, and its fallback")
-old_phrases = re.compile(r"lens yourself on the whole change|Same model, whole change", re.I)
+old_phrases = re.compile(r"lens yourself on the whole change|Same model, whole change|re-reads the whole change", re.I)
 holders = [os.path.join(root, name) for root, _, names in os.walk(os.path.join(kit, "skills")) for name in names if name.endswith(".md")]
-described = [path for path in holders if old_phrases.search(open(path).read())]
-ok = bool(holders) and not described
+unreleased = [os.path.join(kit, "changelog.d", name) for name in os.listdir(os.path.join(kit, "changelog.d")) if name.endswith(".md")]
+described = [path for path in holders + unreleased if old_phrases.search(open(path).read())]
+ok = bool(holders) and bool(unreleased) and not described
 fail |= not ok
-print(f"{'ok  ' if ok else 'FAIL'} no skill describes the re-check as covering the whole change: {[os.path.relpath(p, kit) for p in described]}")
-for name, start in (("kit-follow-pr", "3. The kit-review skill's same-model re-check"), ("kit-validate", "Record the validation.")):
+print(f"{'ok  ' if ok else 'FAIL'} no skill or unreleased changelog entry describes the re-check as covering the whole change: "
+      f"{[os.path.relpath(p, kit) for p in described]}")
+fix_passages = {}
+for name, start, also in (("kit-follow-pr", "3. The kit-review skill's same-model re-check",
+                           ("`~/.agents/bin/reports path review`", "the tier its first line names")),
+                          ("kit-validate", "Record the validation.", ())):
     with open(os.path.join(kit, "skills", name, "SKILL.md")) as f:
-        text = f.read()
+        fix_passages[name] = text = f.read()
     passage = text[text.index(start):text.index("\n", text.index(start))] if start in text else ""
-    ok = bool(passage) and "step 4" in passage and "the last commit before the fix" in passage
+    ok = bool(passage) and "step 4" in passage and "the last commit before the fix" in passage and all(word in passage for word in also)
     fail |= not ok
     print(f"{'ok  ' if ok else 'FAIL'} {name} sends a fix through step 4's re-check and names the last commit before the fix: {passage[:100]!r}")
+validate = fix_passages["kit-validate"]
+commit_rule = "commit what is there before fixing: step 5's re-check of the fix reads from that commit"
+record = validate.find("Record the validation.")
+ok = (commit_rule in validate and 0 <= validate.find(commit_rule) < record
+      and validate.find("## 4. Run the local checks") < validate.find(commit_rule) < validate.find("## 5. Report and clean up")
+      and "commit what is there, then fix it" in validate[validate.find("## 6. Checks guide"):])
+fail |= not ok
+print(f"{'ok  ' if ok else 'FAIL'} kit-validate says to commit before fixing where the checks run, before the fix exists, and again for a failed guide step")
 
 # The spec's Risk line is a prediction made before the code: triage takes the higher of it and the diff's tier.
 SPEC_TEXT = "# Round prices\n\nGoal: totals match.\n\n{risk}\n## Acceptance criteria\n1. x — verify: tests/test_x.py\n{extra}"

@@ -185,7 +185,7 @@ def review(case, model):
 
 
 def score(case, found):
-    found = re.split(r"^[ \t#*-]*Suspected, not traced\b", found, maxsplit=1, flags=re.M)[0]
+    found = re.split(r"^[^A-Za-z\n]*Suspected, not traced(?![A-Za-z])", found, maxsplit=1, flags=re.M | re.I)[0]
     important = len(re.findall(r"^.*\bImportant\b.*$", found, re.M))
     if case["kind"] == "clean":
         return "clean", important

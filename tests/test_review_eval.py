@@ -190,16 +190,17 @@ def scores_only_what_comes_before_the_suspected_heading(base):
     add_bug(env, repo, commits["miss"], commits["hit"], 96)
     evals(env, "add", "--checkout", repo, "--sha", commits["clean"], "--base", commits["miss"], "--lens", "Correctness",
           "--goal", "Clean change", "--clean")
-    answer(answers, commits["hit"], "- Nit: naming — cart.py:130\n\n### Suspected, not traced\n"
+    answer(answers, commits["hit"], "- Nit: naming — cart.py:130\n\n## `Suspected, not traced`\n"
                                     "- Important: total off by one — cart.py:45 — would settle it: a test")
-    answer(answers, commits["miss"], "- Important: wrong total — cart.py:96 — traced\n- Nit: a — cart.py:100\n"
-                                     "Suspected, not traced\n- Important: b — cart.py:20 — would settle it: a run")
-    answer(answers, commits["clean"], "- Nit: c — cart.py:131\n## Suspected, not traced\n"
+    answer(answers, commits["miss"], "### Findings\n- Important: wrong total — cart.py:96 — traced\n- Nit: a — cart.py:100\n"
+                                     "3. suspected, not traced\n- Important: b — cart.py:20 — would settle it: a run")
+    answer(answers, commits["clean"], "- Nit: c — cart.py:131\n- Important: f — cart.py:140 — traced\n**Suspected, not traced:**\n"
                                       "- Important: d — cart.py:131\n- Important: e — cart.py:132")
     out = evals(env, "run", "--model", "codex")
     assert out.returncode == 0, out
-    assert "- Correctness: recall 1/2, 0.0 Important per clean case, 0 errors, 0 skipped" in out.stdout, \
-        f"a suspicion naming the bug's file is a miss, one naming Important is no alarm, a traced hit above it still hits:\n{out.stdout}"
+    assert "- Correctness: recall 1/2, 1.0 Important per clean case, 0 errors, 0 skipped" in out.stdout, \
+        (f"however the heading is decorated, a suspicion naming the bug's file is a miss and one naming Important is no alarm, "
+         f"while a traced finding above it, after a subheading or a Nit, still counts:\n{out.stdout}")
 
 
 def cases_with_the_same_review_share_one_pass(base):
