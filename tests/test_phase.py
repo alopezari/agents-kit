@@ -152,7 +152,7 @@ def walks_the_flow(base):
     open(os.path.join(repo, "app.py"), "a").write("y = 2\n")
     assert phase(repo) == "build"
     stamp(repo, "verify-partial")
-    assert phase(repo) == "review · verify left checks out", "a verify that left a test run out moves on, flagged"
+    assert phase(repo) == "review · verify didn't run every check", "a verify that left a test run out moves on, flagged"
     stamp(repo, "verify-empty")
     assert phase(repo) == "review · verify checked nothing", "a verify that checked nothing moves on, flagged"
     stamp(repo, "verify")

@@ -6,8 +6,10 @@ and only runs tests related to them, never full suites. Output follows verify_ch
 `ran: ` (what executed), `warning: `, `error: `, plus `skipped: <check> (<reason>)` for
 checks that don't apply or whose tool is missing, and `not run: <check> (<reason>)` for a
 related test run that gave no verdict (its runner is missing, it did not start, it timed
-out). Exit 1 only for findings on changed lines, failing related tests, or changed tests
-that pass without the change; a skipped or not-run check never fails the run.
+out), with what the tool printed indented below it. Exit 1 only for findings on changed
+lines, failing related tests, or changed tests that pass without the change; a skipped or
+not-run check never fails the run, and the stop hook reads a `not run:` line as a pass in
+which not every check ran.
 
 The red check: when a change edits both tests and code of a stack (pytest, PHPUnit, or the
 package.json `test` script), the changed tests also run on a pristine copy of the
@@ -73,8 +75,10 @@ class Report:
     def skip(self, check, reason):
         self.skipped.append(f"{check} ({reason})")
 
-    def did_not_run(self, check, reason):
-        self.not_run.append(f"{check} ({reason})")
+    def did_not_run(self, check, reason, output=""):
+        # The reason is the kit's own words on one line: the stamp, the pull request text and the decision page
+        # take that line whole. What the tool printed goes below it, indented, where none of them reads it.
+        self.not_run.append("\n".join([f"{check} ({reason})", *("    " + l for l in output.splitlines() if l.strip())]))
 
     def print(self):
         for prefix, items in (("ran", self.ran), ("not run", self.not_run), ("skipped", self.skipped),
@@ -95,6 +99,11 @@ def find_tool(root, name, local_dirs):
 
 def tail(proc, chars=600):
     return (proc.stdout + proc.stderr).strip()[-chars:]
+
+
+def no_verdict(proc):
+    """Why a run gave no verdict, and what it printed: the two arguments Report.did_not_run() takes after the check."""
+    return {124: "timed out", 127: "did not start"}.get(proc.returncode, f"exit {proc.returncode}"), tail(proc, 300)
 
 
 def repo_path(root, path):
@@ -254,7 +263,7 @@ def check_js(root, changes, files, report):
         return
     proc = execute([runner, *args], root, TEST_TIMEOUT)
     if proc.returncode in NOT_STARTED:
-        report.did_not_run(f"{name} related tests", tail(proc, 300))
+        report.did_not_run(f"{name} related tests", *no_verdict(proc))
         return
     report.ran.append(f"{name} tests related to {len(files)} changed files: exit {proc.returncode}")
     if proc.returncode:
@@ -443,10 +452,10 @@ def check_php(root, changes, files, report):
                               coverage_candidates(files, TEST_FILE, "PHP", report), report)
     timed_out = proc.returncode == 124
     if timed_out:
-        report.did_not_run("phpunit", tail(proc, 300))
+        report.did_not_run("phpunit", *no_verdict(proc))
     elif cases is None:
         # Suites that need a database or WordPress often can't start here; that's setup, not a failure.
-        report.did_not_run("phpunit", f"no JUnit report, PHPUnit did not start (exit {proc.returncode}): {tail(proc, 300)}")
+        report.did_not_run("phpunit", f"no JUnit report, PHPUnit did not start (exit {proc.returncode})", tail(proc, 300))
     if cases is None:
         if scope:
             report.skip("red check", "phpunit: the related run in the working tree gave no JUnit report")
@@ -860,7 +869,7 @@ def check_python(root, changes, files, report):
             failed = [l.strip() for l in proc.stdout.splitlines() if l.startswith(("FAILED ", "ERROR "))]
             report.add([f"[pytest] {f}" for f in failed] or [f"[pytest] related tests failed:\n{tail(proc)}"])
     else:
-        report.did_not_run("pytest", f"exit {proc.returncode}: {tail(proc, 300)}")
+        report.did_not_run("pytest", *no_verdict(proc))
     if scope and proc.returncode:
         report.skip("red check", f"pytest: the related run in the working tree didn't pass (exit {proc.returncode})")
     elif scope:
@@ -953,7 +962,7 @@ def check_go(root, changes, files, report):
         report.ran.append(f"go vet {' '.join(packages)}: exit {proc.returncode}")
     proc = execute([go, "test", *packages], root, TEST_TIMEOUT)
     if proc.returncode in NOT_STARTED:
-        report.did_not_run("go test", tail(proc, 300))
+        report.did_not_run("go test", *no_verdict(proc))
         return
     report.ran.append(f"go test {' '.join(packages)}: exit {proc.returncode}")
     if proc.returncode:
@@ -1044,7 +1053,7 @@ def main():
         files = [p for p in existing if p.endswith(extensions)]
         if files:
             check(root, changes, files, report)
-    if not report.ran and not report.skipped:
+    if not report.ran and not report.skipped and not report.not_run:
         report.ran.append(f"nothing to check: no supported file types among {len(existing)} changed files")
     report.print()
     return 1 if report.errors else 0

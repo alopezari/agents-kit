@@ -4447,9 +4447,12 @@ def a_verify_that_left_a_run_out_is_your_call_until_a_green_suite_run_stands_in(
     left_out = "tests/run.sh cart (stopped after 520 s: run it yourself)"
     write(repo, "verify", f"# Verify: PASS, but not every check ran\n\n```\nran: syntax of 1 changed file\nnot run: {left_out}\n```\n")
     markup = generate(repo, base, gh)[1]
-    assert_verdict(markup, "Your call", "verify left checks out", left_out)
-    assert re.search(r'<li><a href="#footer"[^>]*>[^<]*verify left checks out', markup), verdict_items(markup, "calls")
-    assert "left checks out" in text(re.search(r'id="verdict-why".*?<p class="src">(.*?)</p>', markup, re.S).group(1)), "the rule names it"
+    reason = "verify didn't run every check"
+    assert_verdict(markup, "Your call", reason, left_out)
+    assert re.search(r'<li><a href="#footer"[^>]*>verify didn&#x27;t run every check</a>: <[^>]*>not every check ran<', markup), verdict_items(markup, "calls")
+    assert "not having run every check" in text(re.search(r'id="verdict-why".*?<p class="src">(.*?)</p>', markup, re.S).group(1)), "the rule names it"
+    assert footer_value(markup, "Verify").startswith("not every check ran PASS, but not every check ran, 1 check"), footer_value(markup, "Verify")
+    assert "in their place" not in footer_value(markup, "Verify"), "no suite run is counted yet"
     fingerprint = sh(repo, "python3", "-c", f"import sys; sys.path.insert(0, {os.path.join(KIT, 'hooks')!r}); "
                                             "import review_stamp as r; print(r.fingerprint())").stdout.strip()
     assert re.fullmatch(r"[0-9a-f]{64}", fingerprint), fingerprint
@@ -4460,12 +4463,23 @@ def a_verify_that_left_a_run_out_is_your_call_until_a_green_suite_run_stands_in(
         return generate(repo, base, gh)[1]
 
     put(os.path.expanduser("~/.agents/repos/shop/suite"), "tests/run.sh\n")
-    assert_verdict(suite_run(0, "cd" * 32), "Your call", "verify left checks out")  # a suite run on other code
-    assert_verdict(suite_run(1, fingerprint), "Your call", "verify left checks out")  # one that failed
+    for markup in (suite_run(0, "cd" * 32), suite_run(1, fingerprint)):  # a suite run on other code, and one that failed
+        assert_verdict(markup, "Your call", reason)
+        assert "in their place" not in footer_value(markup, "Verify"), footer_value(markup, "Verify")
     markup = suite_run(0, fingerprint)
     assert_verdict(markup, "Ready")
-    note = [n for n in verdict_items(markup, "notes") if "verify left checks out" in n]
-    assert note and left_out in note[0] and "S1.txt" in note[0] and "tests/run.sh" in note[0], verdict_items(markup, "notes")
+    counted = re.compile(r"\. Counted in their place: S1\.txt ran tests/run\.sh ?, the repo's suite, green on the code as it is now\.")
+    note = [n for n in verdict_items(markup, "notes") if n.startswith("Verify didn't run every check")]
+    assert note and left_out in note[0] and counted.search(note[0]), verdict_items(markup, "notes")
+    # The Verify row is where the note's link lands: it says which run is counted too.
+    assert left_out in footer_value(markup, "Verify") and counted.search(footer_value(markup, "Verify")), footer_value(markup, "Verify")
+    # With no evidence directory there is no suite run to count: the owner's call, not a crash.
+    os.rename(evidence, evidence + ".away")
+    markup = generate(repo, base, gh)[1]
+    assert not verdict_of(markup).startswith("Ready"), verdict_of(markup)
+    assert any(c.startswith(reason) and left_out in c for c in verdict_items(markup, "calls")), verdict_items(markup, "calls")
+    assert "in their place" not in footer_value(markup, "Verify"), footer_value(markup, "Verify")
+    os.rename(evidence + ".away", evidence)
     write(repo, "verify", "# Verify: PASS, but nothing was checked\n\n```\nran: nothing to check: no changed files\n```\n")
     assert_verdict(generate(repo, base, gh)[1], "Your call", "checked nothing")
 

@@ -1085,14 +1085,15 @@ def run_verify(root):
         return finish([f"{verify} timed out after {VERIFY_TIMEOUT}s."], f"FAIL (timed out after {VERIFY_TIMEOUT}s)", output)
     except OSError as error:
         return finish([f"{verify} couldn't start: {error}"], f"FAIL (couldn't start: {error})")
-    output = result.stdout + result.stderr
+    # One text, read by lines from here on: a stdout that ends mid-line must not swallow stderr's first line.
+    output = result.stdout + "\n" * bool(result.stdout and not result.stdout.endswith("\n")) + result.stderr
     if result.returncode != 0:
         return finish([f"{verify} failed (exit {result.returncode}):\n{output.strip()[-3000:]}"],
                       f"FAIL (exit {result.returncode})", output)
-    checked = checked_something(result.stdout + "\n" + result.stderr)
+    checked = checked_something(output)
     # Lets the skills skip re-running verify on a change it already passed. A run that checked nothing, or left a
     # test run without a verdict, gets its own stamp, so the flow moves on without reporting it as a pass.
-    left_out = not_run_lines(result.stdout + "\n" + result.stderr)
+    left_out = not_run_lines(output)
     verdict, kind = (("PASS, but nothing was checked", "verify-empty") if not checked
                      else ("PASS, but not every check ran", "verify-partial") if left_out else ("PASS", "verify"))
     return finish([], verdict, output, checked, kind, checked_fingerprint)
@@ -1145,11 +1146,11 @@ def verify_here():
         tampered = [f"couldn't look for weakened tests: {error}"]
     for question in tampered:
         print(f"warning: {question}", file=sys.stderr)
+    left_out = [line[len("not run: "):] for line in not_run_lines(output)]
     if not failed and not checked:
         print("verify passed, but it checked nothing: no check printed a ran: line", file=sys.stderr)
-    elif not failed and not_run_lines(output):
-        print("verify passed, but not every check ran: "
-              + "; ".join(line[len("not run: "):] for line in not_run_lines(output)), file=sys.stderr)
+    elif not failed and left_out:
+        print("verify passed, but not every check ran: " + "; ".join(left_out), file=sys.stderr)
     return 1 if problems or stamp_error else 0
 
 

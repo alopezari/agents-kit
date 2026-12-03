@@ -4467,14 +4467,48 @@ def a_verify_that_left_a_run_out_is_not_a_plain_pass(base):
         with open(report) as fh:
             assert fh.read().startswith("# Verify: FAIL (exit 1)") and current() == [], current()
         assert out.get("decision") == "block", out
-        with open(os.path.join(vdir, "verify"), "w") as fh:
-            fh.write(f"#!/bin/sh\necho 'ran: syntax of 5 changed files'; echo '{not_run}'\n")
-        done = subprocess.run(["python3", H + "stop_checks.py", "verify"], cwd=repo, capture_output=True, text=True,
-                              stdin=subprocess.DEVNULL, env={**os.environ, "AGENTS_TEST": "1", "AGENTS_STATE_DIR": STATE})
+
+        def by_hand(script):
+            """`stop_checks.py verify` on the code as it stands, so only the verdict can move the stamps."""
+            with open(os.path.join(vdir, "verify"), "w") as fh:
+                fh.write("#!/bin/sh\n" + script)
+            done = subprocess.run(["python3", H + "stop_checks.py", "verify"], cwd=repo, capture_output=True, text=True,
+                                  stdin=subprocess.DEVNULL, env={**os.environ, "AGENTS_TEST": "1", "AGENTS_STATE_DIR": STATE})
+            with open(report) as fh:
+                return done, fh.read()
+
+        left_out = "verify passed, but not every check ran: "
+        partial = f"echo 'ran: syntax of 5 changed files'; echo '{not_run}'\n"
+        done, saved = by_hand(partial)
         assert done.returncode == 0 and current() == ["verify-partial"], done.stdout + done.stderr
-        assert "verify passed, but not every check ran: tests/run.sh hooks (stopped after 520 s: run it yourself)" in done.stderr, \
-            done.stderr
+        assert left_out + "tests/run.sh hooks (stopped after 520 s: run it yourself)" in done.stderr, done.stderr
         assert "checked nothing" not in done.stderr, done.stderr
+        # Each verdict removes the stamps of the other two, on code that never changes.
+        for script, verdict, kinds in (
+                ("echo 'ran: syntax of 5 changed files'\n", "PASS", ["verify"]),
+                (partial, "PASS, but not every check ran", ["verify-partial"]),
+                (f"echo '{not_run}'; echo 'skipped: a linter (not installed)'\n", "PASS, but nothing was checked", ["verify-empty"]),
+                (partial, "PASS, but not every check ran", ["verify-partial"]),
+                (partial + "exit 1\n", "FAIL (exit 1)", [])):
+            done, saved = by_hand(script)
+            assert saved.splitlines()[0] == f"# Verify: {verdict}" and current() == kinds, (script, saved, current())
+            assert (done.returncode == 0) == bool(kinds) and (left_out in done.stderr) == (kinds == ["verify-partial"]), done.stderr
+        # The two streams are read as one text: a `ran:` line with no newline must not swallow the line after it.
+        done, saved = by_hand(f"printf 'ran: syntax of 5 changed files'; echo '{not_run}' >&2\n")
+        assert saved.startswith("# Verify: PASS, but not every check ran\n") and not_run in saved.splitlines(), saved
+        assert current() == ["verify-partial"] and left_out + not_run[len("not run: "):] in done.stderr, (current(), done.stderr)
+        # Every run left out is named, whichever side of the report's cut it was printed on.
+        done, saved = by_hand("echo 'not run: first (a)'; echo 'not run: second (b)'; echo 'ran: syntax of 5 changed files'\n"
+                              "i=0; while [ $i -lt 300 ]; do echo 'skipped: a tool that is not installed here'; i=$((i+1)); done\n"
+                              "echo 'not run: third (c)'\n")
+        named = [line for line in saved.splitlines() if line.startswith("not run: ")]
+        assert named == ["not run: first (a)", "not run: second (b)", "not run: third (c)"], named
+        assert left_out + "first (a); second (b); third (c)\n" in done.stderr, done.stderr
+        # What a tool printed sits indented under its line: kept in the report, read as neither a check nor a run left out.
+        done, saved = by_hand("echo 'not run: pytest (exit 3)'; echo '    ran: every test'; echo '    not run: nothing'\n")
+        assert saved.startswith("# Verify: PASS, but nothing was checked\n") and "    not run: nothing\n" in saved, saved
+        done, saved = by_hand("echo 'ran: ruff check app.py'; echo 'not run: pytest (exit 3)'; echo '    not run: nothing'\n")
+        assert current() == ["verify-partial"] and left_out + "pytest (exit 3)\n" in done.stderr, (current(), done.stderr)
     finally:
         shutil.rmtree(vdir, ignore_errors=True)
 

@@ -42,4 +42,22 @@ finally:
     shutil.rmtree(docs.KIT)
     docs.KIT = kit
 print(f"FAIL a folder in bin/ breaks the tools table: {stray}" if stray else "ok   a folder in bin/ is not a tool")
-sys.exit(1 if split or cut or stray else 0)
+
+# A green verify leaves one of three stamps. A skill line that asks only for `--kind verify` runs verify again on a change
+# that already has its verdict, and never says which test runs the agent still owes.
+one_kind = []
+for skill in sorted(os.listdir(os.path.join(docs.KIT, "skills"))):
+    path = os.path.join(docs.KIT, "skills", skill, "SKILL.md")
+    if os.path.isfile(path):
+        with open(path) as fh:
+            one_kind += [f"skills/{skill}/SKILL.md:{n}" for n, line in enumerate(fh, 1) if "--kind verify`" in line
+                         and not ("--kind verify-empty`" in line and "--kind verify-partial`" in line and "`not run:`" in line)]
+print(("FAIL a skill checks the verify stamp without the stamps of a pass that checked nothing or didn't run every check, "
+       "or without naming the `not run:` lines:\n     " + "\n     ".join(one_kind)) if one_kind
+      else "ok   every skill that checks the verify stamp knows its three kinds")
+described = "\n".join(lines)
+unnamed = [said for said in ("`not run:` for a related test run that gave no verdict", "\"verify didn't run every check\"",
+                             "a missing test runner with related tests to run is reported as `not run:`") if said not in described]
+print(("FAIL docs/framework.md doesn't say:\n     " + "\n     ".join(unnamed)) if unnamed
+      else "ok   docs/framework.md names the `not run:` line and the pass that didn't run every check")
+sys.exit(1 if split or cut or stray or one_kind or unnamed else 0)

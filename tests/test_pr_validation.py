@@ -134,6 +134,12 @@ def names_each_test_run_that_did_not_run(base):
         "## Validation\n\n- Verify: PASS, but not every check ran, 1 check: ruff check app.py; "
         "not run: pytest (exit 3: INTERNALERROR); not run: phpunit (phpunit not installed in vendor/bin).\n"), \
         "each run named once, in the report's order"
+    # What the tool printed sits indented under its line, in the local report only: it can hold paths and anything else.
+    write(repo, "verify", "# Verify: PASS, but not every check ran\n\n```\nran: ruff check app.py\nnot run: pytest (exit 3)\n"
+                          f"    INTERNALERROR> {HOME}/shop/conftest.py\n    ran: every test\n    not run: nothing\n```\n")
+    out = sh(repo, PR_VALIDATION).stdout
+    assert out.startswith("## Validation\n\n- Verify: PASS, but not every check ran, 1 check: ruff check app.py; not run: pytest (exit 3).\n"), out
+    assert not any(printed in out for printed in ("INTERNALERROR", "conftest", "every test", "nothing")), out
 
 
 def keeps_qualified_verdicts_and_bounded_sections(base):

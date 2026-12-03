@@ -117,7 +117,7 @@ def compute(previous):
     checked = steps if pr else steps[:reached]
     redo = [("verify" if kind == "verify" else step) for (step, kind), ok in zip(checked, done) if not ok]
     note = ("" if "verify" in off else " · verify checked nothing" if checked_nothing
-            else " · verify left checks out" if left_out else "")
+            else " · verify didn't run every check" if left_out else "")
     if pr:
         return pr + (f" · redo {', '.join(redo)}" if redo else "") + note + switched, extra
     label = steps[reached][0] if reached < len(steps) else "ship"
