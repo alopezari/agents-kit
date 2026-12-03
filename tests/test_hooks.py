@@ -4509,6 +4509,13 @@ def a_verify_that_left_a_run_out_is_not_a_plain_pass(base):
         assert saved.startswith("# Verify: PASS, but nothing was checked\n") and "    not run: nothing\n" in saved, saved
         done, saved = by_hand("echo 'ran: ruff check app.py'; echo 'not run: pytest (exit 3)'; echo '    not run: nothing'\n")
         assert current() == ["verify-partial"] and left_out + "pytest (exit 3)\n" in done.stderr, (current(), done.stderr)
+        # The report's cut can land right after a tool line's indent: what is left of it is still not a protocol line.
+        for nested in ("not run: a tool's own words", "ran: every test"):
+            with open(os.path.join(vdir, "output"), "w") as fh:
+                fh.write("ran: ruff check app.py\nnot run: pytest (exit 3)\n    " + nested + "\n" + "x" * (5999 - len(nested)) + "\n")
+            done, saved = by_hand(f"cat '{vdir}/output'\n")
+            protocol = [line for line in saved.splitlines() if line.startswith(("ran: ", "not run: "))]
+            assert protocol == ["not run: pytest (exit 3)"], protocol
     finally:
         shutil.rmtree(vdir, ignore_errors=True)
 

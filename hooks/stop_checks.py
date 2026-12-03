@@ -928,7 +928,10 @@ def save_verify_report(root, verify, output, verdict):
     if not path:
         return (f"Couldn't save the verify report: `{reports} path verify` gave no path "
                 f"({' '.join(found.stderr.split())}); {stale}")
-    output, kept = output.strip(), output.strip()[-6000:]
+    output = output.strip()
+    kept = output[-6000:]
+    if len(output) > 6000 and output[-6001] != "\n":
+        kept = "… " + kept  # cut mid-line: what is left of that line must not start like a `ran:` or `not run:` line
     # The readers find what didn't run in the report: a not-run line the kept tail cut off goes ahead of it.
     cut = [line for line in not_run_lines(output) if line not in kept.splitlines()]
     output = "\n".join([*cut, "(earlier output cut)", kept] if cut else [kept]) or "(no output)"
