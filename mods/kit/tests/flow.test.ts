@@ -824,6 +824,10 @@ test('session start registers one builder per risk tier, on its model and effort
     expect(spec.prompt).toContain('Build test first')
     expect(spec.prompt).toContain('Report the files you changed, each test you ran with the failing output')
     expect(spec.prompt).toContain('every departure from the spec')
+    const handoff = spec.prompt.indexOf('`~/.agents/skills/kit-review/handoff-check.md`')
+    expect(handoff).toBeGreaterThan(spec.prompt.indexOf('Build test first'))
+    expect(handoff).toBeLessThan(spec.prompt.indexOf('Report the files you changed'))
+    expect(spec.prompt).toContain('one line per check')
     expect(spec.description).toContain("on triage's Spec: line, is " + spec.name.slice('build-'.length) + ',')
   }
 })
