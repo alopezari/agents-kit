@@ -2,12 +2,14 @@
 # Regression suite for the kit. Exit 0 only when everything passes.
 #   ~/.agents/tests/run.sh                        every section
 #   ~/.agents/tests/run.sh hooks install          only those sections
-#   ~/.agents/tests/run.sh --skip hooks install   all but those (CI's third job, so a new section lands there)
+#   ~/.agents/tests/run.sh --skip hooks install   all but those (CI's rest job skips the sections with a job of their
+#                                                 own, so a new section lands there)
 #   ~/.agents/tests/run.sh --only a,b phase       only the tests named a or b in those sections; a name none of them ran
 #                                                 fails the run. Files whose checks aren't named functions (test_docs,
 #                                                 test_triage, the .sh tests...) run whole
 # The doctor and the mod's tests run first, each alone; then the sections run concurrently, as many as the machine's cores
-# allow (a pooled section counts its pool). Each prints as one block, in this order, once it and every section above it have finished.
+# allow (a pooled section counts its pool). Each prints as one block, in this order, once it and every section above it have
+# finished; none prints before the last section has started.
 cd "$(dirname "$0")" || exit 2
 export PYTHONDONTWRITEBYTECODE=1  # the tests import hooks and tools: no __pycache__ left in the checkout
 unset AGENTS_SUITE_ONLY  # the tests --only names (kit_home.selected); a run without --only runs every test
