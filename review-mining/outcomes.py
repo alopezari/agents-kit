@@ -35,12 +35,14 @@ in this one; the summaries and the PR list keep to PRs merged since SINCE (windo
 
 The top-level "merge_shadow" block sets bin/decision-report's merge-shadow calls (logs/quality.jsonl, kind
 "merge-shadow": would a fixed auto-merge rule have merged the PR, and why not) against what happened: for PRs merged in
-signals_window from the merged PRs above, for the others with a line since its start from one batch of reads of at most
-SHADOW_READ_LIMIT PRs (the rest, and any GitHub didn't return, counted unread with an error). Per PR the call is the
-earliest would-merge line, else the last one, from lines logged at or before the merge. would_merge splits into merged
-at the recorded head (agreement, with its follow-ups: confirmed escape, fix or revert candidate, none, pending, unknown,
-and the PRs with an escape or candidate in flagged), merged at a later head, closed without a merge, open and unread;
-would_not adds missed (merged at the recorded head with no follow-up) and a count per reason.
+signals_window from the merged PRs above, for the others with a line since its start from reads of at most
+SHADOW_READ_LIMIT PRs, DETAIL_BATCH per query (the rest, and any GitHub didn't return, counted unread with an error);
+unmerged PRs whose lines all predate it are counted in before_window, not read. Per PR the call is the earliest
+would-merge line, else the last one, from lines logged at or before the merge, and lines counts those lines. would_merge
+splits into merged at the recorded head (agreement, with its follow-ups: confirmed escape logged after the call, fix or
+revert candidate, none, pending, unknown, and the PRs with an escape or candidate in flagged), merged at a later head,
+closed without a merge, open and unread; would_not adds missed (merged at the recorded head with no follow-up) and a
+count per reason.
 
 The baseline window (BASELINE_MONTHS before KIT_START) never changes once its follow-up windows have
 passed, so it is cached in baseline.json and fetched again only while any of its PRs is pending.
@@ -76,7 +78,7 @@ INCIDENTAL_FILE = re.compile(r"(^|/)(changelog[^/]*|readme[^/]*|package-lock\.js
                              r"|(^|/)changelog\.d/", re.I)
 
 SHADOW_READ_LIMIT = 100
-SHADOW_STATES = ("prs", "merged_at_recorded_head", "merged_at_later_head", "closed_without_merge", "open", "unread")
+SHADOW_COUNTS = ("prs", "merged_at_recorded_head", "merged_at_later_head", "closed_without_merge", "open", "unread")
 SHADOW_FOLLOW_UPS = ("confirmed_escape", "fix_or_revert_candidate", "none", "pending", "unknown")
 GITHUB_NAME = re.compile(r"[\w.-]+")
 
@@ -268,22 +270,47 @@ def attach_escapes(prs, local):
         mine = [e for e in entries if e.get("repo") in repos and e.get("branch") in names]
         lenses_run = {e["name"] for e in mine if e.get("kind") == "lens"}
         pr["escapes"] = [{"source": e["name"], "category": e.get("category"), "verdict": e.get("verdict"),
-                          "lens": e.get("lens"), "lens_ran": e.get("lens") in lenses_run, "pr": e.get("pr")}
+                          "lens": e.get("lens"), "lens_ran": e.get("lens") in lenses_run, "pr": e.get("pr"), "ts": e.get("ts")}
                          for e in mine if e.get("kind") == "escape"]
 
 
-def attach_signals(prs):
-    """Each PR's latest "pr" line logged before its merge, by host, owner/repo and number: never by branch, which a later
-    PR can reuse and whose checkout name (.agents) differs from the repository's."""
+def log_time(value):
+    # strptime, not fromisoformat: Python 3.9's rejects the log's +0200 offsets
+    return datetime.strptime(value, "%Y-%m-%dT%H:%M:%S%z")
+
+
+def confirmed_escape(pr, after=None):
+    """Whether follow-pr logged a confirmed escape for this PR's number, after `after` when given. Escapes are joined by
+    branch, which a later PR can reuse: only this PR's number counts. One with no readable time counts."""
+    def logged_after(escape):
+        try:
+            return log_time(escape["ts"]) > after
+        except (KeyError, TypeError, ValueError):
+            return True
+    return any(e["verdict"] == "confirmed" and e.get("pr") == pr["number"] and (after is None or logged_after(e))
+               for e in pr.get("escapes", []))
+
+
+def log_lines_by_pr(kind, valid=lambda e: True):
+    """Each PR's quality-log lines of one kind, by host, owner/repo and number, as ((ts, appended), line); a line with
+    no host, remote or readable ts is skipped. Never by branch, which a later PR can reuse and whose checkout name
+    (.agents) differs from the repository's."""
     lines = {}
     for appended, e in enumerate(quality_log()):
-        if e.get("kind") == "pr" and e.get("host") and e.get("remote"):
-            try:  # strptime, not fromisoformat: Python 3.9's rejects the log's +0200 offsets
-                logged = datetime.strptime(e["ts"], "%Y-%m-%dT%H:%M:%S%z")
-            except (KeyError, TypeError, ValueError):
-                continue
-            key = (e["host"].lower(), e["remote"].lower(), e.get("name"))
-            lines.setdefault(key, []).append(((logged, appended), e))  # two pushes in one second: the later append
+        if e.get("kind") != kind or not e.get("host") or not e.get("remote") or not valid(e):
+            continue
+        try:
+            logged = log_time(e["ts"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        key = (e["host"].lower(), e["remote"].lower(), e.get("name"))
+        lines.setdefault(key, []).append(((logged, appended), e))  # two lines in one second: the later append
+    return lines
+
+
+def attach_signals(prs):
+    """Each PR's latest "pr" line logged before its merge."""
+    lines = log_lines_by_pr("pr")
     for pr in prs:
         merged = parse_time(pr["merged"])
         before = [(logged, e) for logged, e in lines.get((pr["host"].lower(), pr["repo"].lower(), pr["number"]), [])
@@ -347,9 +374,7 @@ def summarize_signals(prs):
     def cell(group):
         outcome = {"fix": sum(any(f["kind"] == "fix" for f in p["follow_ups"]) for p in group),
                    "revert": sum(any(f["kind"] == "revert" for f in p["follow_ups"]) for p in group),
-                   # Escapes are joined by branch, which a later PR can reuse: only this PR's number counts here.
-                   "escape": sum(any(e["verdict"] == "confirmed" and e.get("pr") == p["number"]
-                                     for e in p.get("escapes", [])) for p in group)}
+                   "escape": sum(confirmed_escape(p) for p in group)}
         result = {"prs": len(group)}
         for key, count in outcome.items():
             result.update({key: count, f"{key}_rate": round(count / len(group), 2) if group else None})
@@ -370,46 +395,43 @@ def summarize_signals(prs):
                         for band in SIGNAL_SPLITS["size"]}}
 
 
-def merge_shadow_lines():
-    """Each PR's merge-shadow lines (bin/decision-report), by host, owner/repo and number, as ((ts, appended), line)."""
-    lines = {}
-    for appended, e in enumerate(quality_log()):
-        if e.get("kind") != "merge-shadow" or not all(isinstance(e.get(k), t) for k, t in (
-                ("host", str), ("remote", str), ("name", int), ("head", str), ("would_merge", bool), ("reasons", list))):
-            continue
-        try:
-            logged = datetime.strptime(e["ts"], "%Y-%m-%dT%H:%M:%S%z")
-        except (KeyError, TypeError, ValueError):
-            continue
-        lines.setdefault((e["host"].lower(), e["remote"].lower(), e["name"]), []).append(((logged, appended), e))
-    return lines
+SHADOW_FIELDS = (("host", str), ("remote", str), ("name", int), ("head", str), ("would_merge", bool), ("reasons", list))
 
 
 def read_unmerged_states(keys, errors):
-    """{key: pullRequest {state headRefOid mergedAt}} for the first SHADOW_READ_LIMIT keys, one GraphQL query per host.
-    A PR past the limit, failing or not returned is left out, so the caller counts it unread."""
+    """{key: pullRequest {state headRefOid mergedAt}} for the first SHADOW_READ_LIMIT keys, DETAIL_BATCH PRs per GraphQL
+    query. A PR past the limit, named unlike a GitHub repository, in a failing batch or not returned is left out with
+    an error, so the caller counts it unread."""
     if len(keys) > SHADOW_READ_LIMIT:
         errors.append(f"merge shadow: {len(keys) - SHADOW_READ_LIMIT} recorded PRs over the {SHADOW_READ_LIMIT}-PR read "
                       "limit are counted unread")
     by_host = {}
     for key in keys[:SHADOW_READ_LIMIT]:
-        if all(map(GITHUB_NAME.fullmatch, key[1].split("/", 1))) and key[1].count("/") == 1:
+        if key[1].count("/") == 1 and all(map(GITHUB_NAME.fullmatch, key[1].split("/"))):
             by_host.setdefault(key[0], []).append(key)
+        else:
+            errors.append(f"{key[0]} merge shadow: {key[1]}#{key[2]} is not a GitHub repository, counted unread")
     states = {}
-    for host, batch in by_host.items():
-        parts = [f'm{j}: repository(owner: "{remote.split("/")[0]}", name: "{remote.split("/")[1]}") '
-                 f"{{ pullRequest(number: {number}) {{ state headRefOid mergedAt }} }}" for j, (_, remote, number) in enumerate(batch)]
-        data, batch_errors = graphql(host, "{ " + "\n".join(parts) + " }")
-        errors += [f"{host} merge shadow: {e}" for e in batch_errors]
-        for j, key in enumerate(batch):
-            node = (data.get(f"m{j}") or {}).get("pullRequest")
-            if node:
-                states[key] = node
+    for host, on_host in by_host.items():
+        for i in range(0, len(on_host), DETAIL_BATCH):
+            batch = on_host[i:i + DETAIL_BATCH]
+            parts = [f'm{j}: repository(owner: "{remote.split("/")[0]}", name: "{remote.split("/")[1]}") '
+                     f"{{ pullRequest(number: {number}) {{ state headRefOid mergedAt }} }}"
+                     for j, (_, remote, number) in enumerate(batch)]
+            data, batch_errors = graphql(host, "{ " + "\n".join(parts) + " }")
+            errors += [f"{host} merge shadow: {e}" for e in batch_errors]
+            for j, key in enumerate(batch):
+                node = ((data or {}).get(f"m{j}") or {}).get("pullRequest")
+                if node:
+                    states[key] = node
+                elif not batch_errors:
+                    errors.append(f"{host} merge shadow: {key[1]}#{key[2]} not returned, counted unread")
     return states
 
 
-def shadow_follow_up(pr):
-    if any(e["verdict"] == "confirmed" and e.get("pr") == pr["number"] for e in pr.get("escapes", [])):
+def shadow_follow_up(pr, call_logged):
+    """A PR merged at the recorded head: what followed. An escape logged before the call was in the code the call saw."""
+    if confirmed_escape(pr, after=call_logged):
         return "confirmed escape"
     if pr["follow_ups"] in ("pending", "unknown"):
         return pr["follow_ups"]
@@ -418,26 +440,28 @@ def shadow_follow_up(pr):
 
 def summarize_merge_shadow(merged_prs, since, errors):
     """The merge-shadow calls set against what happened to each recorded PR. Recorded: a PR merged in the window, or
-    one with a line since `since` (older unmerged ones would fill the read limit month after month). The call is the
-    earliest would-merge line, the head a real auto-merge would have merged, else the last line, both from lines at or
-    before the merge. A PR GitHub didn't answer for counts unread, never as agreement or a clean outcome."""
+    one with a line since `since` (older unmerged ones would fill the read limit month after month, and are counted in
+    before_window). The call is the earliest would-merge line, the head a real auto-merge would have merged, else the
+    last line, both from lines at or before the merge. A PR GitHub didn't answer for counts unread, never as agreement
+    or a clean outcome."""
     merged = {(p["host"].lower(), p["repo"].lower(), p["number"]): p for p in merged_prs}
-    recorded = {key: sorted(found, key=lambda pair: pair[0]) for key, found in merge_shadow_lines().items()
+    logged_lines = log_lines_by_pr("merge-shadow", lambda e: all(isinstance(e.get(k), t) for k, t in SHADOW_FIELDS))
+    recorded = {key: sorted(found, key=lambda pair: pair[0]) for key, found in logged_lines.items()
                 if key in merged or max(logged for logged, _ in found)[0] >= since}
     unmerged = sorted(set(recorded) - set(merged), key=lambda key: recorded[key][-1][0], reverse=True)
     states = read_unmerged_states(unmerged, errors)
-    would = {**dict.fromkeys(SHADOW_STATES, 0), "follow_ups": dict.fromkeys(SHADOW_FOLLOW_UPS, 0), "flagged": []}
-    wont = {**dict.fromkeys(SHADOW_STATES, 0), "missed": 0, "reasons": {}}
+    would = {**dict.fromkeys(SHADOW_COUNTS, 0), "follow_ups": dict.fromkeys(SHADOW_FOLLOW_UPS, 0), "flagged": []}
+    wont = {**dict.fromkeys(SHADOW_COUNTS, 0), "missed": 0, "reasons": {}}
     counted_prs = counted_lines = 0
     for key, found in recorded.items():
         pr = merged.get(key)
         state = {"state": "MERGED", "headRefOid": pr["head"], "mergedAt": pr["merged"]} if pr else states.get(key)
         merged_at = parse_time(state["mergedAt"]) if state and state.get("mergedAt") else None
-        calls = [e for logged, e in found if merged_at is None or logged[0] <= merged_at]
+        calls = [(logged[0], e) for logged, e in found if merged_at is None or logged[0] <= merged_at]
         if not calls:
             continue
-        counted_prs, counted_lines = counted_prs + 1, counted_lines + len(found)
-        call = next((e for e in calls if e["would_merge"]), calls[-1])
+        counted_prs, counted_lines = counted_prs + 1, counted_lines + len(calls)
+        call_logged, call = next(((t, e) for t, e in calls if e["would_merge"]), calls[-1])
         bucket = would if call["would_merge"] else wont
         bucket["prs"] += 1
         for reason in call["reasons"] if bucket is wont else []:
@@ -453,14 +477,15 @@ def summarize_merge_shadow(merged_prs, since, errors):
             bucket["merged_at_later_head"] += 1
         else:
             bucket["merged_at_recorded_head"] += 1
-            outcome = shadow_follow_up(pr) if pr else "unknown"
+            outcome = shadow_follow_up(pr, call_logged) if pr else "unknown"
             if bucket is wont:
                 wont["missed"] += outcome == "none"
                 continue
             would["follow_ups"][outcome.replace(" ", "_")] += 1
             if outcome in ("confirmed escape", "fix or revert candidate"):
                 would["flagged"].append({"repo": key[1], "number": key[2], "url": pr["url"], "head": call["head"], "outcome": outcome})
-    return {"recorded_prs": counted_prs, "lines": counted_lines, "would_merge": would, "would_not": wont}
+    return {"recorded_prs": counted_prs, "lines": counted_lines, "before_window": len(logged_lines) - len(recorded),
+            "would_merge": would, "would_not": wont}
 
 
 def attach_sessions(prs, sessions):

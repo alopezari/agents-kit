@@ -5858,6 +5858,7 @@ def the_merge_shadow_rule_names_each_failing_condition(base):
         "validation off": ({"stamps": stamps(validate="phase off")}, None, ["validation: phase off"]),
         "validation missing": ({"stamps": stamps(validate="missing")}, None, ["validation: missing"]),
         "not proven": ({"not_proven": [("a gap", {}, "a gap")] * 2}, None, ["not proven: 2"]),
+        "uncommitted edits": ({"tree": "t2"}, None, ["working tree differs from the PR head"]),
         "a decision": ({"decisions": [{"raw": "Keep it", "title": "Keep it"}]}, None, ["decisions: 1"]),
         "open findings": ({"open_items": [(1, "a finding", {}, [], "a finding")] * 3}, None, ["open findings: 3"]),
         "standard tier": ({"tier": "standard"}, "standard", ["tier: standard"]),
@@ -5883,10 +5884,11 @@ def the_merge_shadow_rule_names_each_failing_condition(base):
 
         module.personal_owners, module.triage_tier = personal_owners, triage_tier
         c = types.SimpleNamespace(**{"pr": {"number": 7, "url": "https://github.com/o/shop/pull/7"}, "ci_word": "PASS", "verify_word": "PASS",
-                                     "stamps": stamps(), "not_proven": [], "decisions": [], "open_items": [], **change})
+                                     "stamps": stamps(), "not_proven": [], "decisions": [], "open_items": [], "tree": "t1", "pr_tree": "t1",
+                                     **change})
         said = io.StringIO()
         with contextlib.redirect_stderr(said):
-            got = module.merge_shadow_call(c, verdict)
+            got = module.merge_shadow_call(c, verdict, module.quality_log_cli.PR_URL.match(c.pr["url"]))
         assert got == (tier, reasons), (name, got)
         assert asked == ([name] if all(reason.startswith("tier: ") for reason in reasons) else []), (name, asked)
         assert len(said.getvalue().splitlines()) == (1 if name == "triage fails" else 0), (name, said.getvalue())

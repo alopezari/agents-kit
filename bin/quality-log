@@ -27,7 +27,8 @@ describe a change that wasn't pushed.
 
 Refuses malformed input (exit 2) without writing: a flag left without its value once took the next flag as one.
 Appends to logs/quality.jsonl in the kit's main checkout with the repo, branch and the triage tier. hooks/review_stamp.py appends
-"rename" lines there too, so review-mining/outcomes.py can join lens runs to a branch renamed after them.
+"rename" lines there too, so review-mining/outcomes.py can join lens runs to a branch renamed after them, and
+bin/decision-report "merge-shadow" lines.
 """
 import argparse
 import importlib.machinery
@@ -51,6 +52,7 @@ PR_URL = re.compile(r"^https?://(?P<host>[^/]+)/(?P<remote>[^/]+/[^/]+)/pull/\d+
 VERIFY_VERDICTS = (("PASS, but nothing was checked", "empty"), ("PASS, but not every check ran", "partial"),
                    ("PASS", "pass"), ("FAIL", "fail"))
 TS_FORMAT = "%Y-%m-%dT%H:%M:%S%z"
+TRIAGE_TIMEOUT = 60
 TAMPER_KINDS = ("removed", "loosened", "changed", "skipped_or_focused")
 # Matched at a line's start: the report keeps verify's last 6,000 characters, so its first line can be a fragment.
 RED_CHECK_FAILED = re.compile(r"^error: \[red check\] The changed tests .* all pass without your change", re.M)
@@ -313,6 +315,21 @@ def pr_signals(number, dirty):
             "structure": None if dirty else structure_signals()}
 
 
+def triage_json():
+    """What `triage --json` prints for the checkout. Raises RuntimeError when triage fails to run or answer."""
+    try:
+        out = subprocess.run([os.path.expanduser("~/.agents/bin/triage"), "--json"], capture_output=True, text=True, timeout=TRIAGE_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise RuntimeError(f"triage didn't run: {error}") from None
+    if out.returncode:
+        said = out.stderr.strip().splitlines()
+        raise RuntimeError(f"triage exited {out.returncode}" + (f": {said[-1]}" if said else ""))
+    try:
+        return json.loads(out.stdout)
+    except ValueError:
+        raise RuntimeError("triage printed no JSON") from None
+
+
 def tree_dirty():
     """Whether the checkout has uncommitted or untracked changes; a status that fails can't say the tree is clean."""
     status = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"], capture_output=True)
@@ -326,10 +343,9 @@ def main():
         dirty = tree_dirty()
         fields = pr_signals(name, dirty)
     try:
-        triage = json.loads(subprocess.run([os.path.expanduser("~/.agents/bin/triage"), "--json"],
-                                           capture_output=True, text=True, timeout=60).stdout)
+        triage = triage_json()
         tiers = {key: triage[key] for key in ("tier", "spec_tier", "diff_tier")}
-    except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
+    except (RuntimeError, KeyError, TypeError):
         tiers = {"tier": None, "spec_tier": None, "diff_tier": None}
     if kind == "pr" and (dirty or tree_dirty()):
         tiers = dict.fromkeys(tiers)

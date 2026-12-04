@@ -455,6 +455,7 @@ def merge_shadow_compares_each_call_with_what_happened(base):
               shadow_line(12, "2026-10-01T09:00:00+0000", "a" * 40),
               shadow_line(13, "2026-10-01T09:00:00+0000", "a" * 40, ("ci: no CI",)),
               shadow_line(14, "2026-09-01T09:00:00+0000", "a" * 40),  # before the window: an old PR is not read again
+              shadow_line(16, "2026-10-01T09:00:00+0000", "a" * 40),
               {"kind": "pr", "ts": "2026-10-01T09:00:00+0000", "host": "github.com", "remote": "o/shop", "name": 15}]
     open(outcomes.QUALITY_LOG, "w").write("".join(json.dumps(e) + "\n" for e in lines))
 
@@ -467,19 +468,21 @@ def merge_shadow_compares_each_call_with_what_happened(base):
            merged(2, [{"kind": "fix", "url": "u", "title": "Fix cart", "shared_files": ["src/cart.php"]}]),
            merged(3, [], escapes=[{**confirmed, "pr": 3}]), merged(4, "pending"), merged(5, "unknown"),
            merged(6, [], head="b" * 40), merged(7, []), merged(8, [{"kind": "revert", "url": "u", "title": "Revert", "shared_files": []}]),
-           merged(9, []), merged(15, [])]
+           merged(9, []), merged(15, []),
+           merged(16, [], escapes=[{**confirmed, "pr": 16, "ts": "2026-10-01T08:00:00+0000"}])]  # fixed before the call
     queries, errors = [], []
     outcomes.graphql = fake_states({10: {"state": "CLOSED", "headRefOid": "a" * 40, "mergedAt": None},
                                     11: {"state": "OPEN", "headRefOid": "a" * 40, "mergedAt": None},
                                     13: {"state": "OPEN", "headRefOid": "c" * 40, "mergedAt": None}}, queries)
     block = outcomes.summarize_merge_shadow(prs, SINCE, errors)
     assert [sorted(int(n) for *_, n in SHADOW_ALIAS.findall(query)) for _, query in queries] == [[10, 11, 12, 13]], queries
-    assert errors == [], errors
-    assert (block["recorded_prs"], block["lines"]) == (13, 15), block
+    assert len(errors) == 1 and "o/shop#12 not returned" in errors[0], errors
+    # PR 9's line after its merge is no call, so it is not one of the lines either.
+    assert (block["recorded_prs"], block["lines"], block["before_window"]) == (14, 15, 1), block
     would = block["would_merge"]
     assert {key: would[key] for key in ("prs", "merged_at_recorded_head", "merged_at_later_head", "closed_without_merge", "open", "unread")} == \
-        {"prs": 9, "merged_at_recorded_head": 5, "merged_at_later_head": 1, "closed_without_merge": 1, "open": 1, "unread": 1}, would
-    assert would["follow_ups"] == {"confirmed_escape": 1, "fix_or_revert_candidate": 1, "none": 1, "pending": 1, "unknown": 1}, would
+        {"prs": 10, "merged_at_recorded_head": 6, "merged_at_later_head": 1, "closed_without_merge": 1, "open": 1, "unread": 1}, would
+    assert would["follow_ups"] == {"confirmed_escape": 1, "fix_or_revert_candidate": 1, "none": 2, "pending": 1, "unknown": 1}, would
     assert sorted((p["number"], p["outcome"]) for p in would["flagged"]) == [(2, "fix or revert candidate"), (3, "confirmed escape")], would
     wont = block["would_not"]
     assert {key: wont[key] for key in ("prs", "merged_at_recorded_head", "missed", "merged_at_later_head", "closed_without_merge", "open", "unread")} == \
@@ -493,7 +496,7 @@ def merge_shadow_reads_a_bounded_batch_and_never_counts_unread_as_clean(base):
     queries, errors = [], []
     outcomes.graphql = fake_states({n: {"state": "OPEN", "headRefOid": "a" * 40, "mergedAt": None} for n in range(1, 104)}, queries)
     would = outcomes.summarize_merge_shadow([], SINCE, errors)["would_merge"]
-    assert len(queries) == 1 and len(SHADOW_ALIAS.findall(queries[0][1])) == 100, [len(SHADOW_ALIAS.findall(q)) for _, q in queries]
+    assert [len(SHADOW_ALIAS.findall(q)) for _, q in queries] == [10] * 10, [len(SHADOW_ALIAS.findall(q)) for _, q in queries]
     assert (would["prs"], would["open"], would["unread"]) == (103, 100, 3), would
     assert len(errors) == 1 and "3" in errors[0], errors
 
@@ -503,11 +506,16 @@ def merge_shadow_reads_a_bounded_batch_and_never_counts_unread_as_clean(base):
     assert (block["would_merge"]["unread"], block["would_merge"]["open"], block["would_merge"]["closed_without_merge"]) == (103, 0, 0), block
     assert any("502" in error for error in errors), errors
 
+    errors.clear()
+    open(outcomes.QUALITY_LOG, "w").write(json.dumps(shadow_line(1, "2026-10-01T09:00:00+0000", "a" * 40, remote="o/shop x")) + "\n")
+    block = outcomes.summarize_merge_shadow([], SINCE, errors)
+    assert block["would_merge"]["unread"] == 1 and any("o/shop x#1" in error for error in errors), (block, errors)
+
     open(outcomes.QUALITY_LOG, "w").write("")
     block = outcomes.summarize_merge_shadow([{"host": "github.com", "repo": "o/shop", "number": 1, "merged": "2026-10-01T10:00:00Z",
                                               "head": "a" * 40, "follow_ups": []}], SINCE, [])
     zeros = dict.fromkeys(("prs", "merged_at_recorded_head", "merged_at_later_head", "closed_without_merge", "open", "unread"), 0)
-    assert block == {"recorded_prs": 0, "lines": 0,
+    assert block == {"recorded_prs": 0, "lines": 0, "before_window": 0,
                      "would_merge": {**zeros, "follow_ups": dict.fromkeys(("confirmed_escape", "fix_or_revert_candidate", "none", "pending", "unknown"), 0),
                                      "flagged": []},
                      "would_not": {**zeros, "missed": 0, "reasons": {}}}, block

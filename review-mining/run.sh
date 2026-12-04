@@ -156,8 +156,10 @@ Steps:
      beat it by excluding hard ones.
    Add a "Merge shadow" section from merge_shadow in outcomes.json: whether a fixed auto-merge rule would have merged
    each PR without me, set against what happened. Report coverage first (recorded_prs and lines, how many would and
-   would not merge, and how many are unread: an unread PR is never agreement or a clean outcome). Then the agreement
-   (would merge and merged at the recorded head) and the disagreements: would merge but merged at a later head or
+   would not merge, how many are unread, and before_window, the older recorded PRs not read again: an unread PR is
+   never agreement or a clean outcome). Then the agreement (would merge and I merged at the recorded head), and apart
+   from it how many of those were clean (follow-ups none) and how many are still pending or unknown: agreeing on the
+   merge says nothing yet about whether it was safe. Then the disagreements: would merge but merged at a later head or
    closed without a merge, and would not merge but merged at the recorded head with no follow-up (missed), with the
    count per reason. List the would-merge PRs with a confirmed escape or a fix or revert candidate apart, by URL, judging
    each candidate as the Escapes section does, never folded into the agreement count. Say what the data supports and
