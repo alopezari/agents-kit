@@ -1274,33 +1274,41 @@ def quality_record(pr):
     url = quality_log_cli.PR_URL.match(pr.get("url") or "")
     if not url:
         return None, f'{state("unknown", "dim")} the PR URL {esc(pr.get("url") or "")} names no repository'
-    host, remote = url["host"].lower(), url["remote"].lower()
     try:
-        with open(review_stamp.quality_log(), "rb") as fh:
-            size = fh.seek(0, os.SEEK_END)
-            start = max(size - REPORT_LIMIT - 1, 0)  # one byte early: a window starting on a line's first byte keeps it
-            fh.seek(start)
-            window = fh.read(REPORT_LIMIT + 1)
+        window, cut = quality_log_window()
     except FileNotFoundError:
         return None, state("not recorded", "dim")
     except (OSError, RuntimeError) as error:  # RuntimeError: git timing out while quality_log() finds the main checkout
         return None, f'{state("unavailable", "need")} {esc(getattr(error, "strerror", None) or str(error))}'
-    if start:
-        window = window.partition(b"\n")[2]  # the window starts inside a line
-    found = None
+    found = last_line_for(window, "pr", pr["number"], url["host"], url["remote"])
+    if not found:
+        return None, state(f"not in the last {REPORT_LIMIT // 1024 // 1024} MB of the log" if cut else "not recorded", "dim")
+    return found, None
+
+
+def quality_log_window():
+    """The last REPORT_LIMIT of quality.jsonl from its first whole line, and whether older lines were left out."""
+    with open(review_stamp.quality_log(), "rb") as fh:
+        size = fh.seek(0, os.SEEK_END)
+        start = max(size - REPORT_LIMIT - 1, 0)  # one byte early: a window starting on a line's first byte keeps it
+        fh.seek(start)
+        window = fh.read(REPORT_LIMIT + 1)
+    return (window.partition(b"\n")[2], True) if start else (window, False)  # a cut window starts inside a line
+
+
+def last_line_for(window, kind, number, host, remote):
+    """The last usable line of `kind` a quality log window holds for PR `number` of host and owner/repo, or None."""
+    host, remote = host.lower(), remote.lower()
     for raw in reversed(window.split(b"\n")):
         try:
             line = json.loads(raw)
         except (ValueError, RecursionError):  # not JSON, not UTF-8, or a truncated last append
             continue
-        if (isinstance(line, dict) and line.get("kind") == "pr" and type(line.get("name")) is int
-                and line["name"] == pr["number"] and isinstance(line.get("host"), str) and isinstance(line.get("remote"), str)
+        if (isinstance(line, dict) and line.get("kind") == kind and type(line.get("name")) is int
+                and line["name"] == number and isinstance(line.get("host"), str) and isinstance(line.get("remote"), str)
                 and line["host"].lower() == host and line["remote"].lower() == remote):
-            found = line
-            break
-    if not found:
-        return None, state(f"not in the last {REPORT_LIMIT // 1024 // 1024} MB of the log" if start else "not recorded", "dim")
-    return found, None
+            return line
+    return None
 
 
 def coverage_words(found):
