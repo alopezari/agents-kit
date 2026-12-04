@@ -910,6 +910,11 @@ def checked_something(output):
                for line in output.splitlines())
 
 
+def not_run_lines(output):
+    """The `not run: <check> (<reason>)` lines of a verify: test runs that apply to the change and gave no verdict."""
+    return list(dict.fromkeys(line for line in output.splitlines() if line.startswith("not run: ")))
+
+
 def save_verify_report(root, verify, output, verdict):
     """Keep the last verify run as evidence for the end-of-run summary (`~/.agents/bin/reports`). Returns why it
     couldn't, or None: an earlier run's report left in place would read as this run's result, so it is removed."""
@@ -923,7 +928,13 @@ def save_verify_report(root, verify, output, verdict):
     if not path:
         return (f"Couldn't save the verify report: `{reports} path verify` gave no path "
                 f"({' '.join(found.stderr.split())}); {stale}")
-    output = output.strip()[-6000:] or "(no output)"
+    output = output.strip()
+    kept = output[-6000:]
+    if len(output) > 6000 and output[-6001] != "\n":
+        kept = "… " + kept  # cut mid-line: what is left of that line must not start like a `ran:` or `not run:` line
+    # The readers find what didn't run in the report: a not-run line the kept tail cut off goes ahead of it.
+    cut = [line for line in not_run_lines(output) if line not in kept.splitlines()]
+    output = "\n".join([*cut, "(earlier output cut)", kept] if cut else [kept]) or "(no output)"
     try:
         with open(path, "w") as report:
             report.write(f"# Verify: {verdict}\n\n{time.strftime('%Y-%m-%d %H:%M:%S')} · `{verify}` in `{root}`\n\n"
@@ -1046,7 +1057,7 @@ def run_verify(root):
         verify = AUTO_VERIFY
 
     def finish(problems, verdict, output="", checked=False, kind=None, checked_fingerprint=""):
-        """Every run leaves a report and a stamp; one that failed, or checked nothing, leaves no verify stamp."""
+        """Every run leaves a report and a stamp; one that failed, checked nothing or left a run out leaves no verify stamp."""
         report_error = save_verify_report(root, verify, output, verdict)
         failed = verdict.startswith("FAIL")
         return (problems + [report_error] * bool(report_error), failed, output, checked,
@@ -1077,15 +1088,18 @@ def run_verify(root):
         return finish([f"{verify} timed out after {VERIFY_TIMEOUT}s."], f"FAIL (timed out after {VERIFY_TIMEOUT}s)", output)
     except OSError as error:
         return finish([f"{verify} couldn't start: {error}"], f"FAIL (couldn't start: {error})")
-    output = result.stdout + result.stderr
+    # One text, read by lines from here on: a stdout that ends mid-line must not swallow stderr's first line.
+    output = result.stdout + "\n" * bool(result.stdout and not result.stdout.endswith("\n")) + result.stderr
     if result.returncode != 0:
         return finish([f"{verify} failed (exit {result.returncode}):\n{output.strip()[-3000:]}"],
                       f"FAIL (exit {result.returncode})", output)
-    checked = checked_something(result.stdout + "\n" + result.stderr)
-    # Lets the skills skip re-running verify on a change it already passed. A run that checked nothing
-    # gets its own stamp, so the flow moves on without reporting it as a pass.
-    return finish([], "PASS" if checked else "PASS, but nothing was checked", output, checked,
-                  "verify" if checked else "verify-empty", checked_fingerprint)
+    checked = checked_something(output)
+    # Lets the skills skip re-running verify on a change it already passed. A run that checked nothing, or left a
+    # test run without a verdict, gets its own stamp, so the flow moves on without reporting it as a pass.
+    left_out = not_run_lines(output)
+    verdict, kind = (("PASS, but nothing was checked", "verify-empty") if not checked
+                     else ("PASS, but not every check ran", "verify-partial") if left_out else ("PASS", "verify"))
+    return finish([], verdict, output, checked, kind, checked_fingerprint)
 
 
 def in_checkout(root, action, *args):
@@ -1135,8 +1149,11 @@ def verify_here():
         tampered = [f"couldn't look for weakened tests: {error}"]
     for question in tampered:
         print(f"warning: {question}", file=sys.stderr)
+    left_out = [line[len("not run: "):] for line in not_run_lines(output)]
     if not failed and not checked:
         print("verify passed, but it checked nothing: no check printed a ran: line", file=sys.stderr)
+    elif not failed and left_out:
+        print("verify passed, but not every check ran: " + "; ".join(left_out), file=sys.stderr)
     return 1 if problems or stamp_error else 0
 
 

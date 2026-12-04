@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Print a pull request's "## Validation" section from the branch's reports, so it states what they record.
 
-  pr-validation    verify's verdict and what it ran, the review's findings, each validation check with its
+  pr-validation    verify's verdict, what it ran and each test run it left without a verdict (the `not run:` lines,
+                   never the tool output below them), the review's findings, each validation check with its
                    result and what wasn't run, each step of the checks guide with its owner or its latest result,
                    and each phase the user switched off
 
@@ -45,6 +46,7 @@ def verify_line(text):
     line = f"- Verify: {verdict.group(1).rstrip('.') if verdict else 'no verdict'}"
     line += f", {len(checks)} check{'s' * (len(checks) != 1)}: {', '.join(checks)}" if checks else ""
     line += f" (also under Python {', '.join(pythons)})" if pythons else ""
+    line += "".join(f"; not run: {run}" for run in dict.fromkeys(re.findall(r"^not run: (.+)$", text, re.M)))
     return [public(line) + "."]
 
 

@@ -12,7 +12,7 @@
                                                    # exited 0, a Test types row for each type bin/triage selects, and,
                                                    # where ~/.agents/repos/<repo>/suite lists the full suite's commands,
                                                    # a green bin/evidence run of one on the code as it is now
-  review_stamp.py check [--kind review|validate|verify|verify-empty]   # exit 1 if the change differs from the stamped one
+  review_stamp.py check [--kind review|validate|verify|verify-empty|verify-partial]   # exit 1 if the change differs from the stamped one
   review_stamp.py needs-validate                   # exit 0 if the change touches behavior, not just tests/docs
   review_stamp.py fingerprint                      # the code's fingerprint, as verify's stamp holds it (bin/evidence records it)
   review_stamp.py follow-renames                   # move spec, reports and stamps from this branch's earlier names, and out of $TMPDIR
@@ -57,7 +57,7 @@ NEGATIVE_CASE = re.compile(r"[\u2212\u00b1]|(?<![\w-])-(?![\w-])")  # −, ± or
 MANUAL_VERIFY = re.compile(r"[\s*_]*(manual(ly)?|by hand)(?!\.?[\w/-])|.*\b(can[\u2019']t be automated|cannot be automated|not automatable)", re.I)
 # CI checks the changelog entry, and it is often written last: adding it re-runs nothing.
 NOT_STAMPED = re.compile(r"(^|/)CHANGELOG(\.(md|txt|rst))?\Z|(^|/)changelog\.d/[^/]+\.md\Z", re.I)
-VERIFY_KINDS = ("verify", "verify-empty")
+VERIFY_KINDS = ("verify", "verify-empty", "verify-partial")
 STAMP_KINDS = ("review", "validate", *VERIFY_KINDS)
 COMMANDS = ("check", "write", "base", "branch-key", "follow-renames", "needs-validate", "fingerprint")
 # Normal calls take milliseconds. A git that hangs (a stuck lock, a network filesystem) would hang every stop and PR
@@ -854,6 +854,11 @@ def suite_problems(evidence):
     """Why no file of the evidence directory shows a green run, from a checkout's root, of a command the repo's suite
     overlay lists on the code as it is now (the fingerprint verify's stamp holds, which bin/evidence records before the
     run). Empty without an overlay."""
+    return green_suite_run(evidence)[1]
+
+
+def green_suite_run(evidence):
+    """(file name, command) of the evidence file that shows such a run, or None, with suite_problems' reasons."""
     shown = f"~/.agents/repos/{repo_name()}/suite"
     overlay = os.path.expanduser(shown)
     try:
@@ -861,24 +866,24 @@ def suite_problems(evidence):
             lines = fh.read().splitlines()
     except FileNotFoundError:
         if not os.path.islink(overlay):
-            return []
-        return [f"The suite overlay {shown} is a link to {os.readlink(overlay)}, which doesn't exist: restore it or remove "
-                "the link."]
+            return None, []
+        return None, [f"The suite overlay {shown} is a link to {os.readlink(overlay)}, which doesn't exist: restore it "
+                      "or remove the link."]
     except (OSError, ValueError) as error:  # ValueError: not UTF-8
-        return [f"Can't read the suite overlay {shown}: {getattr(error, 'strerror', None) or error}."]
+        return None, [f"Can't read the suite overlay {shown}: {getattr(error, 'strerror', None) or error}."]
     commands = [line.strip() for line in lines if line.strip() and not line.lstrip().startswith("#")]
     if not commands:
-        return [f"The suite overlay {shown} holds no command: list the repo's full-suite commands in it, one per line, "
-                "or remove it."]
+        return None, [f"The suite overlay {shown} holds no command: list the repo's full-suite commands in it, one per "
+                      "line, or remove it."]
     unusable = [c for c in commands if suite_command(c) is None]
     if unusable:
-        return [f"The suite overlay {shown} has lines that aren't one plain command (no pipes, `&&`, `;`, redirects or "
-                "`VAR=` prefixes; a script can hold those):"] + [f"  {c}" for c in unusable]
+        return None, [f"The suite overlay {shown} has lines that aren't one plain command (no pipes, `&&`, `;`, "
+                      "redirects or `VAR=` prefixes; a script can hold those):"] + [f"  {c}" for c in unusable]
     names = sorted(os.listdir(evidence))
     try:
         current = fingerprint()
     except RuntimeError as error:
-        return [f"Can't compute the code's fingerprint to match the suite runs against: {error}"]
+        return None, [f"Can't compute the code's fingerprint to match the suite runs against: {error}"]
     wanted, reasons = {suite_command(c): c for c in commands}, []
     for name in names:
         header = evidence_header(os.path.join(evidence, name))
@@ -902,8 +907,8 @@ def suite_problems(evidence):
             reasons.append(f"{name} ran `{ran}` on different code: a file changed during or after the run (an untracked "
                            "file the suite left counts), or the branch moved onto a newer base. Run it again.")
         else:
-            return []
-    return ([f"The suite overlay {shown} asks for a green run of the repo's full suite on the code as it is now, and "
+            return (name, ran), []
+    return None, ([f"The suite overlay {shown} asks for a green run of the repo's full suite on the code as it is now, and "
              f"{evidence} holds none. Run one of its commands from the repo root:"]
             + [f"  ~/.agents/bin/evidence-video --replay --check 'the full unit suite' --case + --expected 'a green run' suite {c}"
                for c in commands] + reasons)

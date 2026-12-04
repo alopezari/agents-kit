@@ -117,6 +117,31 @@ def lists_pre_existing_findings_only_when_there_are_some(base):
                           "  - Pre-existing: the coupon total ignores tax.\n"), out.stdout
 
 
+def names_each_test_run_that_did_not_run(base):
+    repo = new_repo(base)
+    write(repo, "verify", "# Verify: PASS, but not every check ran\n\n```\nran: syntax of 5 changed files\n"
+                          "not run: tests/run.sh hooks (stopped after 520 s: run it yourself)\n```\n")
+    write(repo, "review", "Self-review (risk: low; lenses: correctness)\nFixed: none.\nOpen: none.\n")
+    out = sh(repo, PR_VALIDATION)
+    assert out.returncode == 0, out
+    assert out.stdout.startswith(
+        "## Validation\n\n- Verify: PASS, but not every check ran, 1 check: syntax of 5 changed files; "
+        "not run: tests/run.sh hooks (stopped after 520 s: run it yourself).\n"), out.stdout
+    write(repo, "verify", "# Verify: PASS, but not every check ran\n\n```\nnot run: pytest (exit 3: INTERNALERROR)\n"
+                          "(earlier output cut)\nran: ruff check app.py\nnot run: pytest (exit 3: INTERNALERROR)\n"
+                          "not run: phpunit (phpunit not installed in vendor/bin)\nskipped: eslint (not installed)\n```\n")
+    assert sh(repo, PR_VALIDATION).stdout.startswith(
+        "## Validation\n\n- Verify: PASS, but not every check ran, 1 check: ruff check app.py; "
+        "not run: pytest (exit 3: INTERNALERROR); not run: phpunit (phpunit not installed in vendor/bin).\n"), \
+        "each run named once, in the report's order"
+    # What the tool printed sits indented under its line, in the local report only: it can hold paths and anything else.
+    write(repo, "verify", "# Verify: PASS, but not every check ran\n\n```\nran: ruff check app.py\nnot run: pytest (exit 3)\n"
+                          f"    INTERNALERROR> {HOME}/shop/conftest.py\n    ran: every test\n    not run: nothing\n```\n")
+    out = sh(repo, PR_VALIDATION).stdout
+    assert out.startswith("## Validation\n\n- Verify: PASS, but not every check ran, 1 check: ruff check app.py; not run: pytest (exit 3).\n"), out
+    assert not any(printed in out for printed in ("INTERNALERROR", "conftest", "every test", "nothing")), out
+
+
 def keeps_qualified_verdicts_and_bounded_sections(base):
     repo = new_repo(base)
     write(repo, "verify", "# Verify: PASS, but nothing was checked\n\nran: nothing to check: no changed files\n")
@@ -302,6 +327,7 @@ def names_the_phases_the_user_switched_off(base):
 
 for test in kit_home.selected((names_the_phases_the_user_switched_off, builds_the_section_from_every_report, counts_open_findings_and_skips_absent_reports,
                                lists_pre_existing_findings_only_when_there_are_some,
+                               names_each_test_run_that_did_not_run,
                                keeps_qualified_verdicts_and_bounded_sections,
                                a_guide_with_only_steps_after_the_merge_lists_them, says_when_the_guide_has_no_steps_or_cannot_be_read,
                                counts_findings_listed_under_their_label, a_missing_verify_or_review_fails_naming_it, turns_tabs_into_spaces,

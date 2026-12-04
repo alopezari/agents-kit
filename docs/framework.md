@@ -74,7 +74,7 @@ flowchart TD
   M -.->|only when you ask| SH[kit-ship skill, after the merge: ship.md's steps as your deploy + verification guide, or the agent's for a repo installed here; rollback ready, close the loop]
 ```
 
-The stop hook asks the agent to continue at most once per turn, so the agent reports a check it cannot satisfy honestly to the user, with what it tried, instead of looping. Review, validate and a green verify each leave a stamp of the exact change in `.git/`; editing anything afterwards but the changelog (CHANGELOG.md or `changelog.d/`) invalidates it. Merging the default branch keeps the review and validate stamps when the branch's own diff is unchanged, and invalidates verify's: the tests run again on the merged code. Only running verify (the stop hook, or `stop_checks.py verify`) writes its stamp. A green verify that ran no check (no `ran:` line) leaves a separate stamp, and the status line says "verify checked nothing".
+The stop hook asks the agent to continue at most once per turn, so the agent reports a check it cannot satisfy honestly to the user, with what it tried, instead of looping. Review, validate and a green verify each leave a stamp of the exact change in `.git/`; editing anything afterwards but the changelog (CHANGELOG.md or `changelog.d/`) invalidates it. Merging the default branch keeps the review and validate stamps when the branch's own diff is unchanged, and invalidates verify's: the tests run again on the merged code. Only running verify (the stop hook, or `stop_checks.py verify`) writes its stamp. A green verify passes in one of three ways, each with its own stamp: a plain pass; one that ran no check (no `ran:` line), where the status line says "verify checked nothing"; and one that left a test run without a verdict (a `not run:` line), where it says "verify didn't run every check" and the decision page asks for your call unless a green run of the repo's suite on the current code is counted in their place.
 
 Nothing waits for the checks guide: the PR description lists each of its steps with who runs it, or with its result once one is recorded, and you decide whether to run the optional ones before the merge. When you run a step and say so, the agent reads its evidence and adds the result to the guide, so the PR description shows it.
 
@@ -143,7 +143,7 @@ It is a seatbelt against agent mistakes, not a security boundary. MCP writes to 
 
 "The change" is everything the branch adds since it left its base, committed or not, plus untracked files: what the pull request will contain. The base is the default branch, or for a branch stacked on another the branch it builds on (recorded in `branch.<name>.agentsBase`, else the nearest pushed branch in its history). Only findings on changed lines count, so old problems in a touched file never block.
 
-Each run saves its output as evidence (`bin/reports`), and every line says what happened: `ran:` for checks that executed, `skipped:` with the reason for checks that could not (never counted as a pass), `warning:` and `error:`.
+Each run saves its output as evidence (`bin/reports`), and every line says what happened: `ran:` for checks that executed, `not run:` for a related test run that gave no verdict (its runner is missing, it did not start, it timed out), with what the tool printed indented below it, `skipped:` with the reason for checks that don't apply or can't run here (never counted as a pass), `warning:` and `error:`.
 
 ### Automatic, for any repository
 
@@ -158,7 +158,7 @@ Used when a repository has no hand-written verify. Only tests related to the cha
 | `.rs` | cargo check on the crate. |
 | `.sh`, `.bash` | ShellCheck on changed lines. |
 
-ESLint, Ruff and pytest come from the project (`node_modules/.bin`, `.venv/bin`) when installed there, else from `PATH`. PHP tools and JavaScript test runners only run when the project installs them (`vendor/bin`, `node_modules/.bin`); otherwise they are reported as skipped. When a change edits both tests and code, the red check runs the changed tests on a pristine copy of the merge-base, where at least one must fail, through pytest, PHPUnit (the copy's own `vendor/bin/phpunit` on the changed test classes, of which only their own cases count) or `npm test` (npm from `PATH`); one it can't run is skipped. Diff coverage runs the related pytest run under coverage.py, when the Python behind pytest (the one its shebang names, or its venv's) imports it and pytest-cov isn't installed, has the related PHPUnit run write a Clover report when `php` loads PCOV with `pcov.enabled` on, or Xdebug (run with `XDEBUG_MODE=coverage`), and, in a project without Vitest or Jest, has `node_modules/.bin/c8` report the V8 coverage of the red check's working-tree `npm test`, in every case for at most 50 changed non-test files: `ran: diff coverage` says how many changed executable lines the tests ran and lists the uncovered ones and the changed files missing from the report. It is report-only, never fails the run, and is skipped with the reason when it can't measure.
+ESLint, Ruff and pytest come from the project (`node_modules/.bin`, `.venv/bin`) when installed there, else from `PATH`. PHP tools and JavaScript test runners only run when the project installs them (`vendor/bin`, `node_modules/.bin`); otherwise a missing linter is reported as `skipped:`, and a missing test runner with related tests to run is reported as `not run:`. When a change edits both tests and code, the red check runs the changed tests on a pristine copy of the merge-base, where at least one must fail, through pytest, PHPUnit (the copy's own `vendor/bin/phpunit` on the changed test classes, of which only their own cases count) or `npm test` (npm from `PATH`); one it can't run is skipped. Diff coverage runs the related pytest run under coverage.py, when the Python behind pytest (the one its shebang names, or its venv's) imports it and pytest-cov isn't installed, has the related PHPUnit run write a Clover report when `php` loads PCOV with `pcov.enabled` on, or Xdebug (run with `XDEBUG_MODE=coverage`), and, in a project without Vitest or Jest, has `node_modules/.bin/c8` report the V8 coverage of the red check's working-tree `npm test`, in every case for at most 50 changed non-test files: `ran: diff coverage` says how many changed executable lines the tests ran and lists the uncovered ones and the changed files missing from the report. It is report-only, never fails the run, and is skipped with the reason when it can't measure.
 
 ### Hand-written, per repository
 
@@ -218,8 +218,8 @@ Claude Code also loads the kit as a plugin (`mods/kit/`), whose mod draws in Cla
 |  | `/flow off\|on <phase> [--repo\|--global]`, typed at the prompt, switches a phase for the branch, the repo or every repo | a message whose first line is `phase off\|on <phase> [branch\|repo\|global]` |
 |  | `/flow review-rounds <0-9> [--repo\|--global]`, typed at the prompt, sets how many re-checks the review runs after its first pass (1 when unset) | a message whose first line is `review-rounds <0-9> [branch\|repo\|global]`; `bin/phase review-rounds` reads it |
 |  | Follows the branch into the main checkout once kit-ship detaches the session's own | the commands of this list, run from the main checkout |
-|  | Stamps (verify, review, validate), current or not, and a verify that checked nothing | `python3 ~/.agents/hooks/review_stamp.py check --kind <kind>` |
-|  | The last verify report's ran/skipped/warning/error lines | `cat "$(~/.agents/bin/reports path verify)"` |
+|  | Stamps (verify, review, validate), current or not, and a verify that checked nothing or didn't run every check | `python3 ~/.agents/hooks/review_stamp.py check --kind <kind>` |
+|  | The last verify report's ran/not run/skipped/warning/error lines | `cat "$(~/.agents/bin/reports path verify)"` |
 |  | CI of the pushed HEAD | `bin/ci-wait --once --no-log` |
 |  | Context use | nothing (Codex shows its own) |
 |  | Run verify button, without a turn, on the checkout the pane shows | `python3 ~/.agents/hooks/stop_checks.py verify` in a terminal |
@@ -318,7 +318,7 @@ pr-comments    inline comments on the diff, conversation comments and review sum
 **`bin/pr-validation`**: Print a pull request's "## Validation" section from the branch's reports, so it states what they record.
 
 ```
-pr-validation    verify's verdict and what it ran, the review's findings, each validation check with its
+pr-validation    verify's verdict, what it ran and each test run it left without a verdict (the `not run:` lines,
 ```
 
 **`bin/prune-merged`**: Remove the worktrees and local branches of this repository whose work is already in origin's default branch.

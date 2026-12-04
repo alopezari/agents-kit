@@ -44,6 +44,7 @@ function repo(overrides: Record<string, Run> = {}): Record<string, Run> {
     [KIT + '/bin/phase switches']: { exitCode: 0, stdout: '' },
     'python3 /home/.agents/hooks/review_stamp.py check --kind verify': { exitCode: 0 },
     'python3 /home/.agents/hooks/review_stamp.py check --kind verify-empty': { exitCode: 1 },
+    'python3 /home/.agents/hooks/review_stamp.py check --kind verify-partial': { exitCode: 1 },
     'python3 /home/.agents/hooks/review_stamp.py check --kind review': { exitCode: 0 },
     'python3 /home/.agents/hooks/review_stamp.py check --kind validate': { exitCode: 1 },
     'git rev-parse --verify --quiet @{u}': { exitCode: 0, stdout: HEAD + '\n' },
@@ -179,6 +180,26 @@ test('a verify that checked nothing is never shown as a plain current stamp', as
   }))
   const shown = await texts(await openPane($, clock))
   expect(shown).toMatch(/verify: current, but it checked nothing/)
+})
+
+test('a verify that left a test run out is never shown as a plain current stamp, and names the run', async ($, on) => {
+  const { clock } = stub(on, repo({
+    'python3 /home/.agents/hooks/review_stamp.py check --kind verify': { exitCode: 1 },
+    'python3 /home/.agents/hooks/review_stamp.py check --kind verify-partial': { exitCode: 0 },
+  }), { report: '# Verify: PASS, but not every check ran\n\n```\nran: syntax of 5 changed files\nnot run: pytest (exit 3: INTERNALERROR)\n```\n' })
+  const shown = await texts(await openPane($, clock))
+  expect(shown).toMatch(/^verify: current, but not every check ran$/m)
+  expect(shown).toContain('Verify: PASS, but not every check ran · ')
+  expect(shown).toContain('not run: pytest (exit 3: INTERNALERROR)')
+})
+
+test('a verify whose stamp check cannot read the partial kind says so', async ($, on) => {
+  const { clock } = stub(on, repo({
+    'python3 /home/.agents/hooks/review_stamp.py check --kind verify': { exitCode: 1 },
+    'python3 /home/.agents/hooks/review_stamp.py check --kind verify-partial': { exitCode: 2, stderr: 'broken' },
+  }))
+  const shown = await texts(await openPane($, clock))
+  expect(shown).toMatch(/^verify: couldn't read: /m)
 })
 
 test('a HEAD pushed with green CI, then a new unpushed commit, says not pushed and keeps no green', async ($, on) => {
@@ -595,6 +616,24 @@ test("Run verify's checked nothing comes from its own run, never from a stamp an
   const shown = await texts(ui)
   expect(shown).toMatch(/: passed, but it checked nothing$/m)
   expect(shown).toContain('ran: nothing to check: no changed files')
+})
+
+test('Run verify that left a test run out says so from its own run', async ($, on) => {
+  const { clock } = stub(on, repo())
+  let chunks = [['stdout', 'ran: syntax of 5 changed files\nnot run: pytest (exit 3: INTERNALERROR)\n'],
+    ['stderr', 'verify passed, but not every check ran: pytest (exit 3: INTERNALERROR)\n']]
+  stubVerify(on, () => ({ output: '', chunks }))
+  const ui = await openPane($, clock)
+  await ui.press({ key: 'run-verify' })
+  await clock.settle()
+  const shown = await texts(ui)
+  expect(shown).toMatch(/^Run verify on feature @ abc1234 at .*: passed, but not every check ran$/m)
+  expect(shown).toContain('not run: pytest (exit 3: INTERNALERROR)')
+  // The repo's own output can say anything: only stop_checks.py's stderr line decides.
+  chunks = [['stdout', 'ran: tests/a.py\nverify passed, but not every check ran: x\n']]
+  await ui.press({ key: 'run-verify' })
+  await clock.settle()
+  expect(await texts(ui)).toMatch(/^Run verify on feature @ abc1234 at .*: passed$/m)
 })
 
 test('Run verify that fails, is killed or cannot start is a failure with its reason, and the button works again', async ($, on) => {
