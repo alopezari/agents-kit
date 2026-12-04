@@ -7,6 +7,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -421,12 +422,162 @@ def signals_read_the_prs_settled_since_last_month(base):
         outcomes.fetch_window, outcomes.BASELINE_CACHE, outcomes.QUALITY_LOG, sys.argv = real
 
 
+SINCE = datetime(2026, 9, 25, tzinfo=timezone.utc)
+SHADOW_ALIAS = re.compile(r'(\w+): repository\(owner: "([\w.-]+)", name: "([\w.-]+)"\) \{ pullRequest\(number: (\d+)\)')
+
+
+def shadow_line(number, ts, head, reasons=(), host="github.com", remote="O/Shop"):
+    return {"kind": "merge-shadow", "ts": ts, "name": number, "repo": "shop", "branch": f"b{number}", "host": host, "remote": remote,
+            "head": head, "verdict": "Ready to merge" if not reasons else "Your call", "tier": "low" if not reasons else None,
+            "would_merge": not reasons, "reasons": list(reasons)}
+
+
+def fake_states(states, queries):
+    """graphql answering each aliased pullRequest with states[number]: a dict, or None for a PR GitHub didn't return."""
+    def fake_graphql(host, query):
+        queries.append((host, query))
+        found = SHADOW_ALIAS.findall(query)
+        return {alias: {"pullRequest": states.get(int(number))} for alias, _, _, number in found if states.get(int(number))}, []
+    return fake_graphql
+
+
+def merge_shadow_compares_each_call_with_what_happened(base):
+    outcomes.QUALITY_LOG = os.path.join(base, "quality.jsonl")
+    shared = ("shared repository", "not proven: 2")
+    lines = [shadow_line(n, "2026-10-01T09:00:00+0000", "a" * 40) for n in (1, 2, 3, 4, 5)]
+    lines += [shadow_line(6, "2026-10-01T09:00:00+0000", "a" * 40),  # would merge at a; a fix came at b before the merge
+              shadow_line(6, "2026-10-01T09:30:00+0000", "b" * 40, ("review: stale",)),
+              shadow_line(7, "2026-10-01T09:00:00+0000", "a" * 40, shared),
+              shadow_line(8, "2026-10-01T09:00:00+0000", "a" * 40, ("verdict: Your call",)),
+              shadow_line(9, "2026-10-01T09:00:00+0000", "a" * 40, ("tier: standard",)),
+              shadow_line(9, "2026-10-01T11:00:00+0000", "a" * 40),  # after the merge: never the call that merged
+              shadow_line(10, "2026-10-01T09:00:00+0000", "a" * 40), shadow_line(11, "2026-10-01T09:00:00+0000", "a" * 40),
+              shadow_line(12, "2026-10-01T09:00:00+0000", "a" * 40),
+              shadow_line(13, "2026-10-01T09:00:00+0000", "a" * 40, ("ci: no CI",)),
+              shadow_line(14, "2026-09-01T09:00:00+0000", "a" * 40),  # before the window: an old PR is not read again
+              shadow_line(16, "2026-10-01T09:00:00+0000", "a" * 40), shadow_line(17, "2026-10-01T09:00:00+0000", "a" * 40),
+              {"kind": "pr", "ts": "2026-10-01T09:00:00+0000", "host": "github.com", "remote": "o/shop", "name": 15}]
+    open(outcomes.QUALITY_LOG, "w").write("".join(json.dumps(e) + "\n" for e in lines))
+
+    def merged(number, follow_ups, head="a" * 40, escapes=()):
+        return {"host": "github.com", "repo": "o/shop", "number": number, "url": f"https://github.com/o/shop/pull/{number}",
+                "merged": "2026-10-01T10:00:00Z", "head": head, "follow_ups": follow_ups, "escapes": list(escapes)}
+
+    confirmed = {"verdict": "confirmed", "source": "bot", "lens": "tests", "lens_ran": True, "category": "P4.5"}
+    prs = [merged(1, [], escapes=[{**confirmed, "pr": 98}]),  # an escape another PR on the branch logged
+           merged(2, [{"kind": "fix", "url": "u", "title": "Fix cart", "shared_files": ["src/cart.php"]}]),
+           merged(3, [], escapes=[{**confirmed, "pr": 3}]), merged(4, "pending"), merged(5, "unknown"),
+           merged(6, [], head="b" * 40), merged(7, []), merged(8, [{"kind": "revert", "url": "u", "title": "Revert", "shared_files": []}]),
+           merged(9, []), merged(15, []),
+           merged(16, [], escapes=[{**confirmed, "pr": 16, "ts": "2026-10-01T08:00:00+0000"}]),  # fixed before the call
+           merged(17, [], escapes=[{**confirmed, "pr": 17, "ts": "2026-10-01T09:00:00+0000"}])]  # the same second: no proof it came first
+    queries, errors = [], []
+    outcomes.graphql = fake_states({10: {"state": "CLOSED", "headRefOid": "a" * 40, "mergedAt": None},
+                                    11: {"state": "OPEN", "headRefOid": "a" * 40, "mergedAt": None},
+                                    13: {"state": "OPEN", "headRefOid": "c" * 40, "mergedAt": None}}, queries)
+    block = outcomes.summarize_merge_shadow(prs, SINCE, errors)
+    assert [sorted(int(n) for *_, n in SHADOW_ALIAS.findall(query)) for _, query in queries] == [[10, 11, 12, 13]], queries
+    assert len(errors) == 1 and "o/shop#12 not returned" in errors[0], errors
+    # PR 9's line after its merge is no call, so it is not one of the lines either.
+    assert (block["recorded_prs"], block["lines"], block["before_window"]) == (15, 16, 1), block
+    would = block["would_merge"]
+    assert {key: would[key] for key in ("prs", "merged_at_recorded_head", "merged_at_later_head", "closed_without_merge", "open", "unread")} == \
+        {"prs": 11, "merged_at_recorded_head": 7, "merged_at_later_head": 1, "closed_without_merge": 1, "open": 1, "unread": 1}, would
+    assert would["follow_ups"] == {"confirmed_escape": 2, "fix_or_revert_candidate": 1, "none": 2, "pending": 1, "unknown": 1}, would
+    assert sorted((p["number"], p["outcome"]) for p in would["flagged"]) == \
+        [(2, "fix or revert candidate"), (3, "confirmed escape"), (17, "confirmed escape")], would
+    wont = block["would_not"]
+    assert {key: wont[key] for key in ("prs", "merged_at_recorded_head", "missed", "merged_at_later_head", "closed_without_merge", "open", "unread")} == \
+        {"prs": 4, "merged_at_recorded_head": 3, "missed": 2, "merged_at_later_head": 0, "closed_without_merge": 0, "open": 1, "unread": 0}, wont
+    assert wont["reasons"] == {"shared repository": 1, "not proven": 1, "verdict: Your call": 1, "tier: standard": 1, "ci: no CI": 1}, wont
+
+
+def merge_shadow_reads_a_bounded_batch_and_never_counts_unread_as_clean(base):
+    outcomes.QUALITY_LOG = os.path.join(base, "quality.jsonl")
+    open(outcomes.QUALITY_LOG, "w").write("".join(json.dumps(shadow_line(n, "2026-10-01T09:00:00+0000", "a" * 40)) + "\n" for n in range(1, 104)))
+    queries, errors = [], []
+    outcomes.graphql = fake_states({n: {"state": "OPEN", "headRefOid": "a" * 40, "mergedAt": None} for n in range(1, 104)}, queries)
+    would = outcomes.summarize_merge_shadow([], SINCE, errors)["would_merge"]
+    assert [len(SHADOW_ALIAS.findall(q)) for _, q in queries] == [10] * 10, [len(SHADOW_ALIAS.findall(q)) for _, q in queries]
+    assert (would["prs"], would["open"], would["unread"]) == (103, 100, 3), would
+    assert len(errors) == 1 and "3" in errors[0], errors
+
+    errors.clear()
+    outcomes.graphql = lambda host, query: ({}, ["batch failed: HTTP 502"])
+    block = outcomes.summarize_merge_shadow([], SINCE, errors)
+    assert (block["would_merge"]["unread"], block["would_merge"]["open"], block["would_merge"]["closed_without_merge"]) == (103, 0, 0), block
+    assert any("502" in error for error in errors), errors
+
+    errors.clear()
+    open(outcomes.QUALITY_LOG, "w").write(json.dumps(shadow_line(1, "2026-10-01T09:00:00+0000", "a" * 40, remote="o/shop x")) + "\n")
+    block = outcomes.summarize_merge_shadow([], SINCE, errors)
+    assert block["would_merge"]["unread"] == 1 and any("o/shop x#1" in error for error in errors), (block, errors)
+
+    open(outcomes.QUALITY_LOG, "w").write("")
+    block = outcomes.summarize_merge_shadow([{"host": "github.com", "repo": "o/shop", "number": 1, "merged": "2026-10-01T10:00:00Z",
+                                              "head": "a" * 40, "follow_ups": []}], SINCE, [])
+    zeros = dict.fromkeys(("prs", "merged_at_recorded_head", "merged_at_later_head", "closed_without_merge", "open", "unread"), 0)
+    assert block == {"recorded_prs": 0, "lines": 0, "before_window": 0,
+                     "would_merge": {**zeros, "follow_ups": dict.fromkeys(("confirmed_escape", "fix_or_revert_candidate", "none", "pending", "unknown"), 0),
+                                     "flagged": []},
+                     "would_not": {**zeros, "missed": 0, "reasons": {}}}, block
+
+
+def merged_prs_carry_their_head(base):
+    queries = []
+
+    def fake_graphql(host, query):
+        queries.append(query)
+        node = {"url": "u", "title": "t", "headRefName": "b", "headRefOid": "a" * 40, "createdAt": "2026-10-01T10:00:00Z",
+                "mergedAt": "2026-10-02T10:00:00Z", "files": {"nodes": []}, "reviewThreads": {"nodes": []}, "reviews": {"nodes": []},
+                "commits": {"nodes": []}}
+        return {"p0": {"pullRequest": node}}, []
+
+    outcomes.graphql = fake_graphql
+    [pr] = outcomes.pr_details("github.com", "me", [("o/shop", 7)], [])
+    assert "headRefOid" in queries[0] and pr["head"] == "a" * 40, pr
+
+
+def the_monthly_run_writes_the_merge_shadow_block(base):
+    real = (outcomes.fetch_window, outcomes.BASELINE_CACHE, outcomes.QUALITY_LOG, sys.argv)
+    outcomes.QUALITY_LOG = os.path.join(base, "quality.jsonl")
+    outcomes.BASELINE_CACHE = os.path.join(base, "baseline.json")
+    sessions, output = os.path.join(base, "sessions.json"), os.path.join(base, "out.json")
+    open(sessions, "w").write("[]")
+    outcomes.fetch_window = lambda start, end, now, errors: []
+    try:
+        for log in ("", json.dumps(shadow_line(1, "2026-12-01T09:00:00+0000", "a" * 40)) + "\n"):
+            open(outcomes.QUALITY_LOG, "w").write(log)
+            outcomes.graphql = fake_states({1: {"state": "OPEN", "headRefOid": "a" * 40, "mergedAt": None}}, [])
+            sys.argv = ["outcomes.py", "2026-11-20", sessions, output]
+            with contextlib.redirect_stdout(io.StringIO()):
+                outcomes.main()
+            shadow = json.load(open(output))["merge_shadow"]
+            assert (shadow["recorded_prs"], shadow["would_merge"]["open"]) == ((0, 0) if not log else (1, 1)), shadow
+    finally:
+        outcomes.fetch_window, outcomes.BASELINE_CACHE, outcomes.QUALITY_LOG, sys.argv = real
+
+
+def the_prompt_asks_for_the_merge_shadow_section(base):
+    prompt = open(os.path.join(KIT, "review-mining", "run.sh")).read()
+    start = prompt.index('Add a "Merge shadow" section')
+    section = prompt[start:prompt.index("\n   Add a", start)]
+    for part in ("merge_shadow", "coverage", "agreement", "disagreement", "confirmed escape", "fix", "apart",
+                 "never recommend switching a real auto-merge on"):
+        assert part in section, f"the Merge shadow section never says {part!r}: {section}"
+    assert 'kind "merge-shadow"' in prompt, "the inputs never describe the merge-shadow lines"
+
+
 RESULTS = []
 for test in kit_home.selected((pr_metrics_count_people_not_me_or_bots, follow_ups_need_a_shared_file_and_a_fix_title,
                                escapes_join_to_their_branch_and_lens, sessions_join_by_repo_and_branch, a_checkout_named_unlike_its_repo,
                                quality_log_names_the_repo_not_the_worktree, attention_per_pr_and_its_coverage,
                                a_share_never_measured_is_not_zero, signals_join_by_host_repo_and_number, signal_cells,
-                               structure_cells, the_prompt_names_every_signal_split, signals_read_the_prs_settled_since_last_month)):
+                               structure_cells, the_prompt_names_every_signal_split, signals_read_the_prs_settled_since_last_month,
+                               merge_shadow_compares_each_call_with_what_happened,
+                               merge_shadow_reads_a_bounded_batch_and_never_counts_unread_as_clean,
+                               merged_prs_carry_their_head, the_monthly_run_writes_the_merge_shadow_block,
+                               the_prompt_asks_for_the_merge_shadow_section)):
     base = tempfile.mkdtemp(prefix="agents-test-outcomes-")
     try:
         test(base)
