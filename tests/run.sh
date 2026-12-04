@@ -229,9 +229,8 @@ for n in "${!picked[@]}"; do
   i=${picked[$n]}
   case ${names[$i]} in doctor|mods) "section_${names[$i]}" >"$out/$i" 2>&1; alone[$n]=$? ;; esac
 done
-# The rest start in the listed order, each as soon as the workers running leave room for it under the core count; one
-# always starts when nothing else runs. A section's status goes to a file, not to `wait`: bash 3.2 has answered 127 for
-# a section that had ended before the runner waited for it, and a pass read as a failure.
+# The rest go through the list in order, each starting once the workers running leave room for it under the core count:
+# a later section that fits starts ahead of an earlier one that doesn't.
 cores=$(getconf _NPROCESSORS_ONLN 2>/dev/null)
 [[ $cores =~ ^[1-9][0-9]*$ ]] || cores=1
 pending=() workers=()
@@ -249,7 +248,7 @@ while [ ${#pending[@]} -gt 0 ]; do
   waiting=()
   for n in "${pending[@]}"; do
     i=${picked[$n]}
-    if [ $((used + workers[n])) -le "$cores" ] || [ $used = 0 ]; then
+    if [ $((used + workers[n])) -le "$cores" ]; then
       ( "section_${names[$i]//-/_}" >"$out/$i" 2>&1; echo $? >"$out/$i.status" ) &
       pids[$n]=$!
       used=$((used + workers[n]))
@@ -265,7 +264,9 @@ for n in "${!picked[@]}"; do
   i=${picked[$n]}
   if [ -n "${alone[$n]:-}" ]; then status=${alone[$n]}
   else
-    wait "${pids[$n]}"; status=$?
+    # The file decides, not `wait`: bash 3.2 has answered 127 for a section that ended long before this line, and a pass
+    # read as a failure. `wait` still holds the block back until the section ends, and answers for one killed before the file.
+    wait "${pids[$n]}" 2>/dev/null; status=$?
     [ -f "$out/$i.status" ] && status=$(<"$out/$i.status")
   fi
   [ "$status" = 0 ] || fail=1

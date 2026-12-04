@@ -246,10 +246,10 @@ def fake_kit(root, stubs, cores, alone=0.0):
     return suite_env(HOME=os.path.join(root, "home"), STUB_DIR=root, PATH=bin_dir + os.pathsep + os.environ["PATH"]), tests
 
 
-def run_kit(root, stubs, cores, *args, alone=0.0):
+def run_kit(root, stubs, cores, *args, alone=0.0, **environment):
     env, tests = fake_kit(root, stubs, cores, alone)
     done = subprocess.run(["bash", os.path.join(tests, "run.sh"), *(args or stubs)], capture_output=True, text=True,
-                          errors="replace", env=env, timeout=300)
+                          errors="replace", env={**env, **environment}, timeout=300)
     return done.returncode, done.stdout + done.stderr, read_events(root)
 
 
@@ -309,13 +309,16 @@ def a_pooled_section_counts_at_most_eight_workers():
 
 
 def an_unreadable_core_count_runs_one_section_at_a_time():
-    stubs = {"baselines": {"seconds": 0.3}, "quality-log": {"seconds": 0.3}, "test-types": {"seconds": 0.3}}
+    # The pooled one too: counted from a number that isn't one, it would count nothing and let the others start beside it.
+    stubs = {"baselines": {"seconds": 0.3}, "phase": {"seconds": 0.3}, "quality-log": {"seconds": 0.3},
+             "test-types": {"seconds": 0.3}}
     for cores in ("many", "0", None):
         with tempfile.TemporaryDirectory() as root:
             code, out, runs = run_kit(root, stubs, cores)
         assert code == 0, (cores, out)
+        assert "run.sh: line" not in out, (cores, "the shell reported an error", out)
         ran = sorted(runs.values(), key=lambda run: run["start"])
-        assert [run["start"] >= before["end"] for before, run in zip(ran, ran[1:])] == [True, True], (cores, runs)
+        assert [run["start"] >= before["end"] for before, run in zip(ran, ran[1:])] == [True] * 3, (cores, runs)
 
 
 def a_section_that_ended_early_keeps_its_result():
@@ -338,8 +341,26 @@ def a_section_that_ended_early_keeps_its_result():
     assert runs["test-types"]["end"] < runs["pr-comments"]["start"], f"the last section started before the others ended: {runs}"
 
 
+def a_status_the_shell_no_longer_holds_does_not_change_the_result():
+    # What bash 3.2 did for a section that had ended long before the runner waited for it: this message, and 127.
+    forgets = ('wait() {\n  [ $# = 0 ] && { builtin wait; return; }\n  builtin wait "$@"\n'
+               '  echo "wait: pid $1 is not a child of this shell" >&2\n  return 127\n}\n')
+    stubs = {"baselines": {"seconds": 0.1, "body": "print('ok   passed')"},
+             "test-types": {"seconds": 0.1, "code": 1, "body": "print('FAIL named_test')"}}
+    with tempfile.TemporaryDirectory() as root:
+        shell_setup = os.path.join(root, "forgets-statuses")
+        with open(shell_setup, "w") as file:
+            file.write(forgets)
+        code, out, _ = run_kit(root, stubs, "1", BASH_ENV=shell_setup)
+    assert code == 1, out
+    shown = {title: [line for line in lines if line] for title, lines in blocks(out).items()}
+    assert shown[TITLES["baselines"]] == ["ok   passed"], out
+    assert shown[TITLES["test-types"]] == ["FAIL named_test"], out
+    assert "not a child of this shell" not in out, out
+
+
 def doctor_and_mods_run_first_each_alone():
-    stubs = {"baselines": {"seconds": 0.2}, "quality-log": {"seconds": 0.2}, "test-types": {"seconds": 0.2}}
+    stubs = {"baselines": {"seconds": 1.5}, "quality-log": {"seconds": 0.2}, "test-types": {"seconds": 0.2}}
     kept = ("doctor", "mods", *stubs)
     for args in (kept, ("--skip", *(name for name in TITLES if name not in kept))):
         with tempfile.TemporaryDirectory() as root:
@@ -353,7 +374,13 @@ def doctor_and_mods_run_first_each_alone():
 def an_interrupt_ends_the_running_sections_and_starts_no_other():
     hold = {"seconds": 300}
     child = ("child = subprocess.Popen(['sleep', '300'])\n"
-             "open(os.path.join(DIR, 'child'), 'w').write(str(child.pid))")
+             "open(os.path.join(DIR, 'child'), 'w').write(f'{child.pid}\\n')")
+
+    def child_pid(root):  # None until the stub has written all of it: the signal could end the stub mid-write
+        path = os.path.join(root, "child")
+        text = open(path).read() if os.path.exists(path) else ""
+        return int(text) if text.endswith("\n") else None
+
     stubs = {"baselines": {**hold, "body": child}, "quality-log": hold, "test-types": hold, "pr-comments": hold}
     # A background job ignores SIGINT, and a shell can't trap a signal it started ignoring: undo it for the runner.
     reset = lambda: [signal.signal(each, signal.SIG_DFL) for each in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)]
@@ -371,7 +398,7 @@ def an_interrupt_ends_the_running_sections_and_starts_no_other():
                                       preexec_fn=reset)
             try:
                 waited = time.time() + 60
-                while len(read_events(root)) < len(started) or not os.path.exists(os.path.join(root, "child")):
+                while len(read_events(root)) < len(started) or child_pid(root) is None:
                     assert time.time() < waited and runner.poll() is None, (sent, cores, "sections missing", read_events(root))
                     time.sleep(0.05)
                 assert sorted(read_events(root)) == started, (sent, cores, "a waiting section started", read_events(root))
@@ -379,7 +406,7 @@ def an_interrupt_ends_the_running_sections_and_starts_no_other():
                 assert runner.wait(timeout=60) == expected, (sent, cores, runner.returncode)
                 runs = read_events(root)
                 assert sorted(runs) == started, (sent, cores, "a section started after the interrupt", runs)
-                alive = [*(pid for run in runs.values() for pid in run["pids"]), int(open(os.path.join(root, "child")).read())]
+                alive = [*(pid for run in runs.values() for pid in run["pids"]), child_pid(root)]
                 for _ in range(100):
                     alive = [pid for pid in alive if subprocess.run(["kill", "-0", str(pid)], capture_output=True).returncode == 0]
                     if not alive:
@@ -421,7 +448,9 @@ for test in kit_home.selected((the_helper_keeps_only_the_named_tests, usage_erro
                                sections_never_use_more_workers_than_the_cores,
                                a_pooled_section_counts_at_most_eight_workers,
                                an_unreadable_core_count_runs_one_section_at_a_time,
-                               a_section_that_ended_early_keeps_its_result, doctor_and_mods_run_first_each_alone,
+                               a_section_that_ended_early_keeps_its_result,
+                               a_status_the_shell_no_longer_holds_does_not_change_the_result,
+                               doctor_and_mods_run_first_each_alone,
                                an_interrupt_ends_the_running_sections_and_starts_no_other,
                                every_test_file_with_a_worker_pool_is_in_a_pooled_section)):
     try:
