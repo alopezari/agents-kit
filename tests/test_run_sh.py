@@ -13,6 +13,7 @@ import time
 
 TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 RUN_SH = os.path.join(TESTS_DIR, "run.sh")
+WORKFLOW = os.path.join(os.path.dirname(TESTS_DIR), ".github", "workflows", "tests.yml")
 TITLES = dict(re.findall(r'"([a-z-]+)\|([^"]+)"', open(RUN_SH).read()))
 RESULTS = []
 # One test per file whose tests are named functions, by section; hooks holds two such files.
@@ -437,6 +438,15 @@ def every_test_file_with_a_worker_pool_is_in_a_pooled_section():
     assert pooled == expected, f"run.sh counts {sorted(pooled)} as pools, the test files that start one are in {sorted(expected)}"
 
 
+def ci_runs_every_section_in_one_job():
+    jobs = [line.split() for line in re.findall(r"^ +sections: (.+)$", open(WORKFLOW).read(), re.M)]
+    skipped = [job[1:] for job in jobs if job[0] == "--skip"]
+    named = [name for job in jobs if job[0] != "--skip" for name in job]
+    assert len(skipped) == 1, f"one job runs what the others don't name; the jobs that skip: {skipped}"
+    assert named and len(named) == len(set(named)) and set(named) <= set(TITLES), f"an unknown section, or one named twice: {named}"
+    assert sorted(skipped[0]) == sorted(named), f"the job that skips leaves out {sorted(skipped[0])}, the others run {sorted(named)}"
+
+
 for test in kit_home.selected((the_helper_keeps_only_the_named_tests, usage_errors_stop_before_any_section,
                                each_harness_runs_only_the_named_test, two_names_run_both, an_unknown_name_fails_the_run,
                                a_name_one_file_of_a_section_holds_is_enough,
@@ -452,7 +462,8 @@ for test in kit_home.selected((the_helper_keeps_only_the_named_tests, usage_erro
                                a_status_the_shell_no_longer_holds_does_not_change_the_result,
                                doctor_and_mods_run_first_each_alone,
                                an_interrupt_ends_the_running_sections_and_starts_no_other,
-                               every_test_file_with_a_worker_pool_is_in_a_pooled_section)):
+                               every_test_file_with_a_worker_pool_is_in_a_pooled_section,
+                               ci_runs_every_section_in_one_job)):
     try:
         test()
         RESULTS.append((test.__name__, None))
