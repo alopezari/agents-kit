@@ -35,7 +35,7 @@ RUNS = os.path.join(EVALS, "runs")
 BUNDLE = os.path.expanduser("~/.agents/skills/kit-review/bundle.sh")
 LENSES = os.path.expanduser("~/.agents/skills/kit-review/lenses.md")
 NEAR = 15  # a reviewer names the line its finding starts on, often the function above the faulty line
-SOURCES = ("escape", "review")
+SOURCES = {"escape": "escapes", "review": "review-caught"}  # where a bug case came from, and its name in a report
 REVIEW_SECS = 15 * 60
 BUNDLE_SECS = GIT_SECS = 120
 # claude gets the review's cross-model tools; dontAsk refuses the rest instead of falling back to the user's
@@ -212,7 +212,7 @@ def summary(rows):
         mine = [row for row in rows if row["lens"] == lens]
         cleans = [row for row in mine if row["result"] == "clean"]
         recalls = []
-        for name, label in (("escape", "escapes"), ("review", "review-caught")):
+        for name, label in SOURCES.items():
             bugs = [row for row in mine if row["result"] in ("hit", "miss") and source(row) == name]
             hits = sum(row["result"] == "hit" for row in bugs)
             recalls.append(f"over {label} {hits}/{len(bugs)}" if bugs else f"over {label} n/a")
@@ -223,6 +223,11 @@ def summary(rows):
         skipped = sum(row["result"] == "skipped" for row in mine)
         lines[lens] = f"{recall}, {alarms}, {errors} errors, {skipped} skipped"
     return lines
+
+
+def group(case):
+    """The set a case is measured in: its source for a bug, or the clean cases."""
+    return SOURCES[source(case)] if case["kind"] == "bug" else "clean cases"
 
 
 def newest(cases, limit):
@@ -253,7 +258,7 @@ def run(args):
         elif lens_heading(case["lens"]) != case["lens"]:
             result, important, error = "error", 0, f"{case['lens']!r} is no longer a lens heading in {LENSES}"
         else:
-            # follow-pr records each confirmed comment on a PR as a case of the same change: one review scores them all.
+            # A PR's confirmed comments, or a review pass's fixed findings, are cases of one change: one review scores them all.
             change = (case["checkout"], case["sha"], case["base"], case["lens"], case["goal"])
             if change not in reviews:
                 reviews[change] = review(case, args.model)
@@ -272,8 +277,12 @@ def run(args):
         with open(os.path.join(RUNS, previous[-1])) as fh:
             earlier = [json.loads(line) for line in fh if line.strip()]
         before = summary(earlier)
-        same = collections.Counter(map(case_key, earlier)) == collections.Counter(map(case_key, rows))
-        compared = "same cases as the previous run" if same else \
+        # Per set: review-caught cases come in after every review, and their turnover mustn't hide a fall in the others.
+        sets = [name for name in (*SOURCES.values(), "clean cases") if any(group(row) == name for row in earlier + rows)]
+        same = [name for name in sets if collections.Counter(case_key(r) for r in earlier if group(r) == name)
+                == collections.Counter(case_key(r) for r in rows if group(r) == name)]
+        compared = "same cases as the previous run" if same == sets else \
+            f"the same {' and '.join(same)} as the previous run, the other cases differ" if same else \
             "the cases differ from the previous run's, so the numbers aren't like for like"
     print(f"Review evals, {args.model}, {len(rows)} cases, {compared} (results in {os.path.join(RUNS, name)}):")
     now = summary(rows)

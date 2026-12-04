@@ -154,11 +154,12 @@ Steps:
      any difference noise; say so instead of drawing a conclusion. The baseline counts every PR; the kit numbers can't
      beat it by excluding hard ones.
    Add a "Review evals" section from evals.txt: per model and lens, the two recalls and Important findings per clean
-   case beside the previous run's, and whether the cases were the same. Read the two recalls apart, never summed:
-   escape recall is how often the reviewer rediscovers known escapes; review-caught recall is a regression check on a
-   set biased toward what the reviewers already find; neither is the review's overall miss rate. When the cases were
-   the same and either recall fell or false alarms rose, name the changes to lenses.md, bundle.sh or the models since
-   the previous run and propose reverting the likely cause. Then name up to three merged PRs from outcomes.json with
+   case beside the previous run's, and which sets of cases (escapes, review-caught, clean) were the same. Read the
+   two recalls apart, never summed: escape recall is how often the reviewer rediscovers known escapes; review-caught
+   recall is a regression check on a set biased toward what the reviewers already find; neither is the review's
+   overall miss rate. When a recall fell over a set that was the same, or false alarms rose over the same clean
+   cases, name the changes to lenses.md, bundle.sh or the models since the previous run and propose reverting the
+   likely cause. Then name up to three merged PRs from outcomes.json with
    no escapes and follow_ups settled with none you counted, as clean-case candidates, each with the command for a
    person to fill in and run (never add cases yourself):
    \`$BASE/eval.py add --checkout <the repo's checkout> --sha <merge commit> --base <its first parent> --lens Correctness --goal "<PR title>" --clean\`.

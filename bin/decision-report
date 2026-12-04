@@ -167,6 +167,7 @@ REVIEWER_FAILED = re.compile(r"\b(?:timed? ?out|fail\w*|exit(?:ed)?|errors?|cras
 ANY_RESULT = re.compile(r"[*_]*(?:PASS|FAIL|NOT RUN)\b")
 FAILURE_LIKE_RESULT = re.compile(r"[*_]*(?:fail\w*|not[ _-]?run\w*|skip\w*)", re.I)
 SWITCHED_OFF = re.compile(r"\bswitched off by the user\b", re.I)
+EVAL_CASE_NOT_RECORDED = re.compile(r"\W*eval case for\b", re.I)  # kit-review step 3's bookkeeping: no reviewer missed a run
 IMPACT_NOT_RECORDED = "Impact not recorded"
 EXPECTED_LINE = re.compile(r"(?:[-*+] +)?[*_]*Expected[*_]*:[*_]* *(.+)")
 KILLED_COUNT = re.compile(r"(?<!\d)(\d{1,6})\s*(?:/|of)\s*(\d{1,6})\s+killed")
@@ -1833,7 +1834,8 @@ def read_change(page, page_path, evidence, off, phases_error, paths, texts, whys
     c.lenses = section_table(texts["review"], "Lenses", ("lens", "model", "findings", "confirmed", "outcomes")) if c.review else None
     c.failed_lenses = [lens for lens in c.lenses or [] if not LENS_COUNT.fullmatch(lens["findings"].strip())]
     c.failed_reviewers = [entry for outcome, _, entry in c.entries
-                          if outcome == "Not run" and REVIEWER_FAILED.search(entry) and not SAYS_NONE.match(entry) and not SWITCHED_OFF.search(entry)]
+                          if outcome == "Not run" and REVIEWER_FAILED.search(entry) and not SAYS_NONE.match(entry) and not SWITCHED_OFF.search(entry)
+                          and not EVAL_CASE_NOT_RECORDED.match(entry)]
     c.unread_results = list(unread_results(texts["validation"].split("\n"))) if c.validation_ok else []
     c.briefs, c.briefs_why = lens_briefs()
     notes = c.notes or {}

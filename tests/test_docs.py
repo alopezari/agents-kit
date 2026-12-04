@@ -111,9 +111,11 @@ feeders = [f"{where} doesn't say {said!r}" for where, text, said in (
     ("kit-review step 3", review_step3, "--source review"),
     ("kit-review step 3", review_step3, "at every tier"),
     ("kit-review step 3", review_step3, "Before committing the fixes"),
+    ("kit-review step 3", review_step3, "the commit the reviewers read: the one step 2 commits before the first reviewer"),
     ("kit-review step 3", review_step3, "`git merge-base <sha> <base>`"),
     ("kit-review step 3", review_step3, "the commit the previous pass reviewed, the base its re-check bundle used"),
     ("kit-review step 3", review_step3, "`git show <sha>:<file>`, not in the fixed tree"),
+    ("kit-review step 3", review_step3, "A finding reported as a class is one case, at the first location it lists"),
     ("kit-review step 3", review_step3, "the report's `Not run:` line names each finding not recorded and why"),
     ("kit-review step 3", review_step3, "`eval.py: added a bug case`"),
     ("kit-review step 4", review_step4, "record it as a review eval case as step 3 says"),
@@ -127,13 +129,18 @@ feeders = [f"{where} doesn't say {said!r}" for where, text, said in (
 ) if said not in " ".join(text.split())]  # run.sh's prompt wraps its lines
 add_help = subprocess.run([sys.executable, os.path.join(docs.KIT, "review-mining", "eval.py"), "add", "--help"],
                           capture_output=True, text=True).stdout
-for where, text in (("kit-review", review_skill), ("kit-follow-pr", follow_pr)):
+bug_case_flags = {"--checkout", "--sha", "--base", "--lens", "--goal", "--file", "--line", "--summary"}
+for where, text, source in (("kit-review", review_skill, "review"), ("kit-follow-pr", follow_pr, "escape")):
     commands = re.findall(r"review-mining/eval\.py add .*?(?=\n\s*```)", text, re.S)
     if not commands:
         feeders.append(f"{where} has no `eval.py add` command")
-    feeders += [f"{where} gives eval.py add {flag}, which it doesn't take" for command in commands
-                for flag in sorted(set(re.findall(r"(?<![\w-])--[a-z][a-z-]*", command)))
-                if not re.search(rf"(?<![\w-]){flag}(?![\w-])", add_help)]
+    for command in commands:
+        flags = set(re.findall(r"(?<![\w-])--[a-z][a-z-]*", command))
+        feeders += [f"{where} gives eval.py add {flag}, which it doesn't take" for flag in sorted(flags)
+                    if not re.search(rf"(?<![\w-]){flag}(?![\w-])", add_help)]
+        feeders += [f"{where}'s eval.py add leaves out {flag}" for flag in sorted(bug_case_flags - flags)]
+        if re.findall(r"--source\s+(\S+)", command) != [source]:
+            feeders.append(f"{where}'s eval.py add doesn't pass --source {source}")
 print(("FAIL the review eval feeders:\n     " + "\n     ".join(feeders)) if feeders
       else "ok   kit-review records the bugs it fixes and follow-pr its escapes with flags eval.py add takes, and the "
            "monthly job and docs/framework.md read the two sources apart")

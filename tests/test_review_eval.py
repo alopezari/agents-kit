@@ -102,7 +102,8 @@ def adds_each_case_once(base):
                             capture_output=True, text=True).stdout.split()
     assert sorted(pinned) == sorted({commits["hit"], commits["clean"]}), \
         f"each case's commit is pinned, so gc keeps it after its branch is deleted: {pinned}"
-    assert clean_case["kind"] == "clean" and clean_case["sha"] == commits["clean"] and "file" not in clean_case, \
+    assert clean_case["kind"] == "clean" and clean_case["sha"] == commits["clean"] and "file" not in clean_case \
+        and "source" not in clean_case, \
         "HEAD as the worktree named it, stored as a commit, so a moved branch can't change the case"
 
 
@@ -111,10 +112,18 @@ def records_where_a_bug_came_from(base):
     assert add_bug(env, repo, commits["hit"], commits["base"], 60).returncode == 0
     review = evals(env, "add", "--checkout", repo, "--sha", commits["miss"], "--base", commits["hit"], "--lens",
                    "Correctness", "--goal", "g", "--file", "cart.py", "--line", "96", "--summary", "s", "--source", "review")
-    assert review.returncode == 0, review
-    assert [case["source"] for case in cases(env)] == ["escape", "review"], cases(env)
+    # kit-review counts a case as recorded only on these two messages
+    assert review.returncode == 0 and "eval.py: added a bug case" in review.stdout, review
+    explicit = evals(env, "add", "--checkout", repo, "--sha", commits["miss"], "--base", commits["hit"], "--lens",
+                     "Correctness", "--goal", "g", "--file", "cart.py", "--line", "3", "--summary", "s", "--source", "escape")
+    assert explicit.returncode == 0, f"follow-pr passes --source escape: {explicit}"
+    assert [case["source"] for case in cases(env)] == ["escape", "review", "escape"], cases(env)
     path = os.path.join(env["HOME"], ".agents", "review-mining", "evals", "cases.jsonl")
     before = open(path).read()
+    same_place = evals(env, "add", "--checkout", repo, "--sha", commits["hit"], "--base", commits["base"], "--lens",
+                       "Correctness", "--goal", "g", "--file", "cart.py", "--line", "60", "--summary", "s", "--source", "review")
+    assert same_place.returncode == 0 and "that case is already in" in same_place.stdout, same_place
+    assert open(path).read() == before, "one place in one commit is one case, whichever source names it first"
     clean = evals(env, "add", "--checkout", repo, "--sha", commits["clean"], "--base", commits["miss"], "--lens",
                   "Correctness", "--goal", "g", "--clean", "--source", "review")
     assert clean.returncode == 2 and "--source review" in clean.stderr, clean
@@ -127,11 +136,11 @@ def records_where_a_bug_came_from(base):
 
 
 def reports_recall_per_source_and_limits_each(base):
-    """Three escapes (the middle one a line from before sources), three review-caught and three clean cases, added
-    interleaved so the newest two of each group aren't the newest six overall."""
+    """Three escapes (the middle one a line from before sources), then three review-caught and three clean cases, so
+    the newest two of each group are neither the newest six overall nor the newest four bugs."""
     env, repo, commits, answers = setup(base)
     shas = {}
-    for name in ("e1", "r1", "c1", "e2", "r2", "c2", "e3", "r3", "c3"):
+    for name in ("e1", "e2", "e3", "r1", "r2", "r3", "c1", "c2", "c3"):
         with open(os.path.join(repo, "cart.py"), "a") as fh:
             fh.writelines(f"line_{name}_{n} = {n}\n" for n in range(40))
         git(repo, "commit", "--quiet", "-am", name)
@@ -148,7 +157,7 @@ def reports_recall_per_source_and_limits_each(base):
         previous = sha
     path = os.path.join(env["HOME"], ".agents", "review-mining", "evals", "cases.jsonl")
     lines = [json.loads(line) for line in open(path)]
-    del lines[3]["source"]  # e2, as a case written before sources existed
+    del lines[1]["source"]  # e2, as a case written before sources existed
     with open(path, "w") as fh:
         fh.writelines(json.dumps(case) + "\n" for case in lines)
     hit, miss = "- Important: x — cart.py:200 — high", "- Important: x — cart.py:400 — high"
@@ -172,6 +181,16 @@ def reports_recall_per_source_and_limits_each(base):
                          for sha, result in ((shas["e2"], "hit"), (shas["r2"], "miss"))))
     again = evals(env, "run", "--model", "codex", "--limit", "2")
     assert "(previous run: recall over escapes 1/2, over review-caught n/a, no clean case" in again.stdout, again.stdout
+    with open(os.path.join(repo, "cart.py"), "a") as fh:  # a new review-caught case rotates r2 out of the next run
+        fh.writelines(f"line_r4_{n} = {n}\n" for n in range(40))
+    git(repo, "commit", "--quiet", "-am", "r4")
+    r4 = git(repo, "rev-parse", "HEAD")
+    assert evals(env, "add", "--checkout", repo, "--sha", r4, "--base", shas["c3"], "--lens", "Correctness", "--goal",
+                 "r4", "--file", "cart.py", "--line", "200", "--summary", "s", "--source", "review").returncode == 0
+    answer(answers, r4, hit)
+    rotated = evals(env, "run", "--model", "codex", "--limit", "2")
+    assert "the same escapes and clean cases as the previous run, the other cases differ" in rotated.stdout, \
+        f"a rotated review-caught set leaves the escapes comparable:\n{rotated.stdout}"
 
 
 def refuses_a_limit_below_one(base):
