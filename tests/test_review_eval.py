@@ -184,6 +184,26 @@ def scores_hits_misses_and_false_alarms(base):
     assert "- Security: recall 1/1" in widened.stdout and "(not in the previous run)" in widened.stdout, widened.stdout
 
 
+def scores_only_what_comes_before_the_suspected_heading(base):
+    env, repo, commits, answers = setup(base)
+    add_bug(env, repo, commits["hit"], commits["base"], 47)
+    add_bug(env, repo, commits["miss"], commits["hit"], 96)
+    add_bug(env, repo, commits["miss"], commits["hit"], 20)
+    evals(env, "add", "--checkout", repo, "--sha", commits["clean"], "--base", commits["miss"], "--lens", "Correctness",
+          "--goal", "Clean change", "--clean")
+    answer(answers, commits["hit"], "- Nit: naming — cart.py:130\n\n## `Suspected, not traced`\n"
+                                    "- Important: total off by one — cart.py:45 — would settle it: a test")
+    answer(answers, commits["miss"], "### Findings\n- Important: wrong total — cart.py:96 — traced\n- Nit: a — cart.py:100\n"
+                                     "3. suspected, not traced\n- Important: b — cart.py:20 — would settle it: a run")
+    answer(answers, commits["clean"], "- Nit: c — cart.py:131\n- Important: f — cart.py:140 — traced\n**Suspected, not traced:**\n"
+                                      "- Important: d — cart.py:131\n- Important: e — cart.py:132")
+    out = evals(env, "run", "--model", "codex")
+    assert out.returncode == 0, out
+    assert "- Correctness: recall 1/3, 1.0 Important per clean case, 0 errors, 0 skipped" in out.stdout, \
+        (f"however the heading is decorated, a suspicion naming the bug's file is a miss and one naming Important is no alarm, "
+         f"while a traced finding above it, after a subheading or a Nit, still counts:\n{out.stdout}")
+
+
 def cases_with_the_same_review_share_one_pass(base):
     env, repo, commits, answers = setup(base)
     add_bug(env, repo, commits["hit"], commits["base"], 47)
@@ -247,6 +267,7 @@ def a_failed_review_is_an_error_not_a_miss(base):
 
 
 for test in kit_home.selected((adds_each_case_once, refuses_cases_it_cant_replay, scores_hits_misses_and_false_alarms,
+                               scores_only_what_comes_before_the_suspected_heading,
                                cases_with_the_same_review_share_one_pass, a_worktree_left_behind_is_an_error,
                                a_failed_review_is_an_error_not_a_miss, refuses_a_limit_below_one)):
     base = tempfile.mkdtemp(prefix="agents-test-review-eval-")
