@@ -14,12 +14,12 @@ You plan the checks and judge them; in Claude Code with the kit plugin, `kit:val
 
 Before the first code fix this skill leads to, at any step (a red verify, a suite failure, a failed check), commit what is there: step 5's re-check reads every fix made while validating from that commit.
 
-When a check fails on a defect the review's first pass read and didn't report, it escaped that review: record it as an escape, at the commit that pass reviewed (the one kit-review step 2 commits before the first reviewer) against the base that pass used, only when that commit holds the defect (`git show <commit>:<file>`; give the file and line as they are there).
+When a check fails on a defect the review's first pass read and didn't report, it escaped that review: record it as an escape once that pass has finished, every lens and the cross-model pass, at the commit that pass reviewed (the one kit-review step 2 commits before the first reviewer) against the base that pass used, only when that commit holds the defect and the base doesn't, so the change brought it in (`git show <commit>:<file>` and `git show <base>:<file>`; give the file and line as they are in the commit).
 ```bash
 ~/.agents/review-mining/eval.py add --source escape --checkout . --sha <commit that pass reviewed> --base <base that pass used> \
   --lens <lens that should have caught it> --goal "<the goal the reviewers got>" --file <path> --line <n> --summary "<the defect in one sentence>"
 ```
-When that commit isn't known, or doesn't hold the defect (it came in later, through a fix), record nothing; a case not recorded goes on the review report's `Not run:` line as `Not run: eval case for <bug>: <why>`. A defect the review reported is no escape.
+It counts as recorded only when the command prints `eval.py: added a bug case` or `that case is already in`. When that commit isn't known, or doesn't hold the defect (it came in later, through a fix), or the base already had it (a pre-existing bug), record nothing; a case not recorded goes on the review report's `Not run:` line as `Not run: eval case for <bug>: <why>`. A defect the review reported is no escape.
 
 ## 0. Start from a green verify
 

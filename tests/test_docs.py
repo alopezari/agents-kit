@@ -102,11 +102,13 @@ asked = [f"{where} doesn't say {said!r}" for where, text, said in (
 print(("FAIL a session building itself isn't sent to the handoff check:\n     " + "\n     ".join(asked)) if asked
       else "ok   kit-review step 1 and kit-spec's Afterwards send a session building itself to the handoff check")
 
-# kit-review records the bugs it fixes and follow-pr the ones that escaped it, as review eval cases. A flag eval.py add
-# doesn't take fails every recording, and a line from the fixed tree scores a reviewer that found the bug as missing.
+# kit-review records the bugs it fixes as review eval cases, and follow-pr, kit-review, kit-validate and kit-ship the ones
+# that escaped a review. A flag eval.py doesn't take fails every recording, a line from the fixed tree scores a reviewer
+# that found the bug as missing, and an escape recorded at a commit that didn't bring the bug in scores a miss forever.
 review_skill = read("skills/kit-review/SKILL.md")
 review_step3, review_step4 = section(review_skill, "## 3. Verify every finding"), section(review_skill, "## 4. Re-check")
 follow_pr, monthly = read("skills/kit-follow-pr/SKILL.md"), read("review-mining/run.sh")
+ship_skill, validate_skill = read("skills/kit-ship/SKILL.md"), read("skills/kit-validate/SKILL.md")
 feeders = [f"{where} doesn't say {said!r}" for where, text, said in (
     ("kit-review step 3", review_step3, "--source review"),
     ("kit-review step 3", review_step3, "at every tier"),
@@ -128,12 +130,28 @@ feeders = [f"{where} doesn't say {said!r}" for where, text, said in (
     ("docs/framework.md", described, "follow-pr records from the bugs that escaped it"),
     ("docs/framework.md", described, "kit-validate records for a defect the review read without reporting"),
     ("docs/framework.md", described, "kit-ship records after a failed post-merge check"),
+    ("docs/framework.md", described, "kit-review records for a bug a merged change introduced"),
     ("review-mining/run.sh", monthly, "by kit-validate for a defect the review read without reporting"),
+    ("review-mining/run.sh", monthly, "by kit-review for a bug a merged change introduced"),
+    ("review-mining/run.sh", monthly, "by kit-ship after a failed post-merge check"),
+    ("kit-review step 3", review_step3, "Check that this commit introduced the defect or made it reachable, then run the "
+                                        "same command again with `--record`"),
+    ("kit-review step 3", review_step3, "When one of the cases it lists is this bug, it's already in: record nothing"),
+    ("kit-review step 3", review_step3, "with its first parent as the base and the file and line from "
+                                        "`git show <that commit>:<file>`"),
+    ("kit-validate", validate_skill, "once that pass has finished, every lens and the cross-model pass"),
+    ("kit-validate", validate_skill, "only when that commit holds the defect and the base doesn't"),
+    ("kit-validate", validate_skill, "or the base already had it (a pre-existing bug), record nothing"),
+    ("kit-validate", validate_skill, "A defect the review reported is no escape"),
+    ("kit-validate", validate_skill, "It counts as recorded only when the command prints `eval.py: added a bug case`"),
+    ("kit-ship", ship_skill, "a defect of the merged change (not the environment, a flaky step or another change)"),
+    ("kit-ship", ship_skill, "name a case you couldn't record, with why, in a line under the results table"),
 ) if said not in " ".join(text.split())]  # run.sh's prompt wraps its lines
 add_help = subprocess.run([sys.executable, os.path.join(docs.KIT, "review-mining", "eval.py"), "add", "--help"],
                           capture_output=True, text=True).stdout
 bug_case_flags = {"--checkout", "--sha", "--base", "--lens", "--goal", "--file", "--line", "--summary"}
-ship_skill, validate_skill = read("skills/kit-ship/SKILL.md"), read("skills/kit-validate/SKILL.md")
+if ship_skill.find("eval.py add --source escape") > ship_skill.find("run `~/.agents/bin/prune-merged`"):
+    feeders.append("kit-ship records a post-merge escape after prune-merged, which can remove the worktree it runs in")
 for where, text, source in (("kit-review", review_skill, "review"), ("kit-follow-pr", follow_pr, "escape"),
                             ("kit-ship", ship_skill, "escape"), ("kit-validate", validate_skill, "escape")):
     commands = re.findall(r"review-mining/eval\.py add .*?(?=\n\s*```)", text, re.S)
@@ -158,6 +176,7 @@ for command in escape_commands:
     feeders += [f"kit-review's eval.py escape leaves out {flag}"
                 for flag in sorted({"--checkout", "--at", "--lens", "--file", "--line", "--summary"} - flags)]
 print(("FAIL the review eval feeders:\n     " + "\n     ".join(feeders)) if feeders
-      else "ok   kit-review records the bugs it fixes and follow-pr its escapes with flags eval.py add takes, and the "
-           "monthly job and docs/framework.md read the two sources apart")
+      else "ok   kit-review records the bugs it fixes, and follow-pr, kit-review, kit-validate and kit-ship the escapes, "
+           "with flags eval.py takes and the checks that keep a wrong case out, and the monthly job and "
+           "docs/framework.md read the two sources apart")
 sys.exit(1 if split or cut or stray or one_kind or unnamed or gaps or asked or feeders else 0)
