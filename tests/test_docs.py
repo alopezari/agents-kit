@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""bin/docs renders docs/framework.md whole: every table in it stays one table, and only the files in bin/ are tools."""
+"""bin/docs renders docs/framework.md whole: every table in it stays one table, and only the files in bin/ are tools.
+It also pins the skill text the reference and the build rely on: the verify verdicts and the handoff check."""
 import kit_home  # noqa: F401  (first: refuses to test another checkout)
 import importlib.machinery
 import importlib.util
@@ -64,17 +65,14 @@ print(("FAIL docs/framework.md doesn't say:\n     " + "\n     ".join(unnamed)) i
 # The builder and a session building itself run one checklist before the review; a command or kit path in it that
 # doesn't exist sends every build to a dead step.
 def read(path):
-    try:
-        with open(os.path.join(docs.KIT, path)) as fh:
-            return fh.read()
-    except FileNotFoundError:
-        return ""
+    with open(os.path.join(docs.KIT, path)) as fh:
+        return fh.read()
 
 
 def section(text, heading):
     start = text.find(heading)
     if start < 0:
-        return ""
+        return f"(no heading {heading!r})"
     end = text.find("\n## ", start + len(heading))
     return text[start:end if end >= 0 else None]
 
@@ -86,6 +84,8 @@ must_say = ["## Text that lies", "## Every path and every reader", "## Edge inpu
             "python3 ~/.agents/hooks/review_stamp.py base", "git merge-base HEAD", "git ls-files --others --exclude-standard",
             "run the related tests again", "never replaces the review"]
 gaps = [f"doesn't say {said!r}" for said in must_say if said not in handoff]
+if "- Edge inputs:" not in read("skills/kit-review/lenses.md"):
+    gaps.append("points at the Correctness lens's `Edge inputs` line, which lenses.md no longer has")
 gaps += [f"names {path}, which isn't in the kit" for path in sorted(set(re.findall(r"~/\.agents/([\w./-]*\w)", handoff)))
          if not os.path.exists(os.path.join(docs.KIT, path))]
 print(("FAIL skills/kit-review/handoff-check.md:\n     " + "\n     ".join(gaps)) if gaps

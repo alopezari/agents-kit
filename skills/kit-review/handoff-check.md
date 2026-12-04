@@ -8,7 +8,7 @@ The whole change, committed or not: `git diff <merge-base>`, with `<merge-base>`
 
 ## Text that lies
 
-Search for every name, flag, command, path and behavior the change touches (`git grep -n <name>`): comments, docblocks, help and error text, READMEs, skills, AGENTS.md, changelog lines. Each must be true of the code as it now stands, and each command or path an instruction names must exist.
+Search for every name, flag, command, path and behavior the change touches (`git grep -n --untracked <name>`, so the files the build added are searched too): comments, docblocks, help and error text, READMEs, skills, AGENTS.md, changelog lines. Each must be true of the code as it now stands, and each command or path an instruction names must exist.
 
 ## Every path and every reader
 
@@ -16,7 +16,7 @@ For each guard, rule, setting or invariant the change adds or changes, search fo
 
 ## Edge inputs
 
-For each new input or branch, run what happens with: empty, missing, null, zero, a boundary value, a duplicate, a very large value, text with spaces, quotes, newlines or non-ASCII, and, where dates are involved, a day, month, year or timezone boundary.
+For each new input or branch, run what happens with each input the Correctness lens's `Edge inputs` line in `lenses.md`, next to this file, names, and with text holding spaces, quotes, newlines or non-ASCII.
 
 ## Logic against the criteria
 
@@ -24,7 +24,7 @@ For each acceptance criterion, or the stated goal when there is no spec, name th
 
 ## Tests that can fail
 
-For each new or changed test, name the wrong implementation it would catch. When unsure, make that change, run the test, see it fail and undo the change. Look for loose matchers, fixtures that pass by coincidence and mocks of the unit under test. No test is deleted, skipped or loosened without a stated reason.
+For each new or changed test, name the wrong implementation it would catch. When unsure, make that change, run the test, see it fail and undo it by reversing that edit: never with `git checkout` or `git restore` of the file, which also drops the build's uncommitted work. Look for loose matchers, fixtures that pass by coincidence and mocks of the unit under test. No test is deleted, skipped or loosened without a stated reason.
 
 ## Tests that are missing
 
