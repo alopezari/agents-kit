@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""bin/docs renders docs/framework.md whole: every table in it stays one table, and only the files in bin/ are tools."""
+"""bin/docs renders docs/framework.md whole: every table in it stays one table, and only the files in bin/ are tools.
+It also pins the skill text the reference and the build rely on: the verify verdicts and the handoff check."""
 import kit_home  # noqa: F401  (first: refuses to test another checkout)
 import importlib.machinery
 import importlib.util
@@ -60,4 +61,42 @@ unnamed = [said for said in ("`not run:` for a related test run that gave no ver
                              "a missing test runner with related tests to run is reported as `not run:`") if said not in described]
 print(("FAIL docs/framework.md doesn't say:\n     " + "\n     ".join(unnamed)) if unnamed
       else "ok   docs/framework.md names the `not run:` line and the pass that didn't run every check")
-sys.exit(1 if split or cut or stray or one_kind or unnamed else 0)
+
+# The builder and a session building itself run one checklist before the review; a command or kit path in it that
+# doesn't exist sends every build to a dead step.
+def read(path):
+    with open(os.path.join(docs.KIT, path)) as fh:
+        return fh.read()
+
+
+def section(text, heading):
+    start = text.find(heading)
+    if start < 0:
+        return f"(no heading {heading!r})"
+    end = text.find("\n## ", start + len(heading))
+    return text[start:end if end >= 0 else None]
+
+
+handoff = read("skills/kit-review/handoff-check.md")
+must_say = ["## Text that lies", "## Every path and every reader", "## Edge inputs", "## Logic against the criteria",
+            "## Tests that can fail", "## Tests that are missing", "## Failures not read as empty",
+            "`done`", "`does not apply`", "`not checked`",
+            "python3 ~/.agents/hooks/review_stamp.py base", "git merge-base HEAD", "git ls-files --others --exclude-standard",
+            "run the related tests again", "never replaces the review"]
+gaps = [f"doesn't say {said!r}" for said in must_say if said not in handoff]
+if "- Edge inputs:" not in read("skills/kit-review/lenses.md"):
+    gaps.append("points at the Correctness lens's `Edge inputs` line, which lenses.md no longer has")
+gaps += [f"names {path}, which isn't in the kit" for path in sorted(set(re.findall(r"~/\.agents/([\w./-]*\w)", handoff)))
+         if not os.path.exists(os.path.join(docs.KIT, path))]
+print(("FAIL skills/kit-review/handoff-check.md:\n     " + "\n     ".join(gaps)) if gaps
+      else "ok   the handoff check names its seven checks, three report states, whole change, re-run and existing paths")
+
+asked = [f"{where} doesn't say {said!r}" for where, text, said in (
+    ("kit-review step 1", section(read("skills/kit-review/SKILL.md"), "## 1. Scope the diff"),
+     "When the build report has no handoff-check lines"),
+    ("kit-spec Afterwards", section(read("skills/kit-spec/SKILL.md"), "## Afterwards"),
+     "`~/.agents/skills/kit-review/handoff-check.md`"),
+) if said not in text]
+print(("FAIL a session building itself isn't sent to the handoff check:\n     " + "\n     ".join(asked)) if asked
+      else "ok   kit-review step 1 and kit-spec's Afterwards send a session building itself to the handoff check")
+sys.exit(1 if split or cut or stray or one_kind or unnamed or gaps or asked else 0)

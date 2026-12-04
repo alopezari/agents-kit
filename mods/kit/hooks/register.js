@@ -351,8 +351,10 @@ const BUILDER_PROMPT = [
   'AGENTS.md or CLAUDE.md first. Build test first: for each acceptance criterion whose verify: can be an automated',
   'test, write the test, run it and see it fail for the reason the criterion names, then implement until it passes.',
   'Keep to the spec; when the work needs something it does not say, stop and report that instead of widening the',
-  'change. Commit nothing. Report the files you changed, each test you ran with the failing output before the code',
-  'and the passing output after, and every departure from the spec, with why.',
+  'change. Commit nothing. Once your tests pass, run the checks in `~/.agents/skills/kit-review/handoff-check.md` on',
+  'your whole change and fix what they find; when you cannot read that file, say the handoff check was not checked',
+  'and why. Report the files you changed, each test you ran with the failing output before the code and the passing',
+  'output after, one line per check of the handoff check, and every departure from the spec, with why.',
 ].join('\n')
 
 const RUNNER_PROMPT = [
