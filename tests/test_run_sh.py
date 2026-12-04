@@ -5,12 +5,15 @@ import ast
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 
 TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 RUN_SH = os.path.join(TESTS_DIR, "run.sh")
+WORKFLOW = os.path.join(os.path.dirname(TESTS_DIR), ".github", "workflows", "tests.yml")
 TITLES = dict(re.findall(r'"([a-z-]+)\|([^"]+)"', open(RUN_SH).read()))
 RESULTS = []
 # One test per file whose tests are named functions, by section; hooks holds two such files.
@@ -202,6 +205,248 @@ def a_section_that_dies_without_naming_a_failure_is_named():
                       "test-types": []}, (failed, out)
 
 
+# A stub section records when it starts and ends into events.log, so a test reads which sections overlapped.
+STUB_HEADER = """import os, subprocess, sys, time
+DIR = os.environ["STUB_DIR"]
+def mark(event):
+    with open(os.path.join(DIR, "events.log"), "a") as log:
+        log.write(f"{time.time()} {NAME} {event} {os.getpid()}\\n")
+mark("start")
+"""
+STUB_FILES = {"baselines": "test_baseline.py", "phase": "test_phase.py", "quality-log": "test_quality_log.py",
+              "test-types": "test_test_types.py", "pr-comments": "test_pr_comments.py"}
+
+
+def stub_source(name, seconds=0.0, code=0, body=""):
+    return f"NAME = {name!r}\n{STUB_HEADER}{body}\ntime.sleep({seconds})\nmark('end')\nsys.exit({code})\n"
+
+
+def write_executable(path, source):
+    with open(path, "w") as file:
+        file.write(source)
+    os.chmod(path, 0o755)
+
+
+def fake_kit(root, stubs, cores, alone=0.0):
+    """A kit with run.sh, a stub test file per section in `stubs` ({section: stub_source kwargs}), a getconf that answers
+    `cores` (None: it fails with no answer) and, when `alone` is set, a doctor and a claude that take that long."""
+    kit = os.path.join(root, "home", ".agents")
+    tests, bin_dir = os.path.join(kit, "tests"), os.path.join(root, "bin")
+    os.makedirs(tests)
+    os.makedirs(bin_dir)
+    shutil.copy(RUN_SH, tests)
+    for section, kwargs in stubs.items():
+        with open(os.path.join(tests, STUB_FILES[section]), "w") as file:
+            file.write(stub_source(section, **kwargs))
+    write_executable(os.path.join(bin_dir, "getconf"), "#!/bin/sh\n" + ("exit 1\n" if cores is None else f"echo {cores}\n"))
+    if alone:
+        os.makedirs(os.path.join(kit, "mods", "kit"))
+        shebang = "#!/usr/bin/env python3\n"
+        write_executable(os.path.join(kit, "install.sh"), shebang + stub_source("doctor", alone))
+        write_executable(os.path.join(bin_dir, "claude"), shebang + stub_source("mods", alone))
+    return suite_env(HOME=os.path.join(root, "home"), STUB_DIR=root, PATH=bin_dir + os.pathsep + os.environ["PATH"]), tests
+
+
+def run_kit(root, stubs, cores, *args, alone=0.0, **environment):
+    env, tests = fake_kit(root, stubs, cores, alone)
+    done = subprocess.run(["bash", os.path.join(tests, "run.sh"), *(args or stubs)], capture_output=True, text=True,
+                          errors="replace", env={**env, **environment}, timeout=300)
+    return done.returncode, done.stdout + done.stderr, read_events(root)
+
+
+def read_events(root):
+    """{stub: {start, end, pids}}: the first start and the last end of a stub that ran more than once (claude does)."""
+    runs = {}
+    path = os.path.join(root, "events.log")
+    for line in open(path).read().splitlines() if os.path.exists(path) else []:
+        at, name, event, pid = line.split()
+        run = runs.setdefault(name, {"start": None, "end": None, "pids": []})
+        if event == "start":
+            run["start"] = float(at) if run["start"] is None else min(run["start"], float(at))
+            run["pids"].append(int(pid))
+        else:
+            run["end"] = max(run["end"] or 0, float(at))
+    return runs
+
+
+def overlap(a, b):
+    return a["start"] < b["end"] and b["start"] < a["end"]
+
+
+def peak_workers(runs, workers):
+    """The most workers the stubs, counted by `workers`, had going at once."""
+    points = sorted([(run["start"], 1, workers[name]) for name, run in runs.items()]
+                    + [(run["end"], 0, -workers[name]) for name, run in runs.items()])
+    peak = now = 0
+    for _, _, change in points:
+        now += change
+        peak = max(peak, now)
+    return peak
+
+
+def sections_never_use_more_workers_than_the_cores():
+    # phase runs a pool, so it counts both cores. quality-log starts ahead of it, test-types once quality-log ends.
+    stubs = {"baselines": {"seconds": 1.5}, "phase": {"seconds": 0.5}, "quality-log": {"seconds": 0.2},
+             "test-types": {"seconds": 0.2}, "pr-comments": {"seconds": 0.2}}
+    with tempfile.TemporaryDirectory() as root:
+        code, out, runs = run_kit(root, stubs, "2")
+    assert code == 0, out
+    peak = peak_workers(runs, {"baselines": 1, "phase": 2, "quality-log": 1, "test-types": 1, "pr-comments": 1})
+    assert peak <= 2, f"{peak} workers at once on 2 cores: {runs}"
+    assert overlap(runs["baselines"], runs["quality-log"]), runs
+    assert not any(overlap(runs["phase"], run) for name, run in runs.items() if name != "phase"), runs
+    assert runs["quality-log"]["start"] < runs["phase"]["start"], "a later one-worker section waited behind the pooled one"
+    wait = runs["test-types"]["start"] - runs["quality-log"]["end"]
+    assert 0 <= wait < 2, f"the waiting section started {wait:.2f} s after room was freed"
+
+
+def a_pooled_section_counts_at_most_eight_workers():
+    stubs = {"baselines": {"seconds": 1.5}, "phase": {"seconds": 0.6}, "quality-log": {"seconds": 0.2}}
+    with tempfile.TemporaryDirectory() as root:
+        code, out, runs = run_kit(root, stubs, "9")
+    assert code == 0, out
+    assert overlap(runs["baselines"], runs["phase"]), "with nine cores the pool counted nine, not eight"
+    assert runs["quality-log"]["start"] >= min(runs["phase"]["end"], runs["baselines"]["end"]), "a tenth worker started"
+
+
+def an_unreadable_core_count_runs_one_section_at_a_time():
+    # The pooled one too: counted from a number that isn't one, it would count nothing and let the others start beside it.
+    stubs = {"baselines": {"seconds": 0.3}, "phase": {"seconds": 0.3}, "quality-log": {"seconds": 0.3},
+             "test-types": {"seconds": 0.3}}
+    for cores in ("many", "0", None):
+        with tempfile.TemporaryDirectory() as root:
+            code, out, runs = run_kit(root, stubs, cores)
+        assert code == 0, (cores, out)
+        assert "run.sh: line" not in out, (cores, "the shell reported an error", out)
+        ran = sorted(runs.values(), key=lambda run: run["start"])
+        assert [run["start"] >= before["end"] for before, run in zip(ran, ran[1:])] == [True] * 3, (cores, runs)
+
+
+def a_section_that_ended_early_keeps_its_result():
+    # One core: each section ends before the next starts, so the runner reads the first ones' results long after.
+    stubs = {"baselines": {"seconds": 0.1, "body": "print('ok   passed')"},
+             "quality-log": {"seconds": 0.1, "code": 3, "body": "sys.stdout.write('ok   began\\nstopped mid-line')"},
+             "test-types": {"seconds": 0.1, "code": 1, "body": "print('FAIL named_test')"},
+             "pr-comments": {"seconds": 0.5, "body": "print('ok   last')"}}
+    with tempfile.TemporaryDirectory() as root:
+        code, out, runs = run_kit(root, stubs, "1")
+    assert code == 1, out
+    shown = {title: [line for line in lines if line] for title, lines in blocks(out).items()}
+    listed = ("baselines", "quality-log", "test-types", "pr-comments")
+    assert [title for title in shown if title in TITLES.values()] == [TITLES[name] for name in listed], out
+    assert shown[TITLES["baselines"]] == ["ok   passed"], out
+    assert [line for line in shown[TITLES["quality-log"]] if line.startswith("FAIL ")] == \
+        ["FAIL quality-log exited 3 without naming a failing test"], out
+    assert [line for line in shown[TITLES["test-types"]] if line.startswith("FAIL ")] == ["FAIL named_test"], out
+    assert shown[TITLES["pr-comments"]] == ["ok   last"], out
+    assert runs["test-types"]["end"] < runs["pr-comments"]["start"], f"the last section started before the others ended: {runs}"
+
+
+def a_status_the_shell_no_longer_holds_does_not_change_the_result():
+    # What bash 3.2 did for a section that had ended long before the runner waited for it: this message, and 127.
+    forgets = ('wait() {\n  [ $# = 0 ] && { builtin wait; return; }\n  builtin wait "$@"\n'
+               '  echo "wait: pid $1 is not a child of this shell" >&2\n  return 127\n}\n')
+    stubs = {"baselines": {"seconds": 0.1, "body": "print('ok   passed')"},
+             "test-types": {"seconds": 0.1, "code": 1, "body": "print('FAIL named_test')"}}
+    with tempfile.TemporaryDirectory() as root:
+        shell_setup = os.path.join(root, "forgets-statuses")
+        with open(shell_setup, "w") as file:
+            file.write(forgets)
+        code, out, _ = run_kit(root, stubs, "1", BASH_ENV=shell_setup)
+    assert code == 1, out
+    shown = {title: [line for line in lines if line] for title, lines in blocks(out).items()}
+    assert shown[TITLES["baselines"]] == ["ok   passed"], out
+    assert shown[TITLES["test-types"]] == ["FAIL named_test"], out
+    assert "not a child of this shell" not in out, out
+
+
+def doctor_and_mods_run_first_each_alone():
+    stubs = {"baselines": {"seconds": 1.5}, "quality-log": {"seconds": 0.2}, "test-types": {"seconds": 0.2}}
+    kept = ("doctor", "mods", *stubs)
+    for args in (kept, ("--skip", *(name for name in TITLES if name not in kept))):
+        with tempfile.TemporaryDirectory() as root:
+            code, out, runs = run_kit(root, stubs, "8", *args, alone=0.3)
+        assert code == 0, (args, out)
+        assert not overlap(runs["doctor"], runs["mods"]), (args, runs)
+        assert all(max(runs["doctor"]["end"], runs["mods"]["end"]) <= runs[name]["start"] for name in stubs), (args, runs)
+        assert overlap(runs["baselines"], runs["quality-log"]), (args, "the others stopped running together", runs)
+
+
+def an_interrupt_ends_the_running_sections_and_starts_no_other():
+    hold = {"seconds": 300}
+    child = ("child = subprocess.Popen(['sleep', '300'])\n"
+             "open(os.path.join(DIR, 'child'), 'w').write(f'{child.pid}\\n')")
+
+    def child_pid(root):  # None until the stub has written all of it: the signal could end the stub mid-write
+        path = os.path.join(root, "child")
+        text = open(path).read() if os.path.exists(path) else ""
+        return int(text) if text.endswith("\n") else None
+
+    stubs = {"baselines": {**hold, "body": child}, "quality-log": hold, "test-types": hold, "pr-comments": hold}
+    # A background job ignores SIGINT, and a shell can't trap a signal it started ignoring: undo it for the runner.
+    reset = lambda: [signal.signal(each, signal.SIG_DFL) for each in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)]
+    # Two cores leave two sections waiting when the signal arrives; with eight, all four have started.
+    for sent, expected, cores, started in ((signal.SIGHUP, 129, "2", ["baselines", "quality-log"]),
+                                           (signal.SIGINT, 130, "2", ["baselines", "quality-log"]),
+                                           (signal.SIGTERM, 143, "2", ["baselines", "quality-log"]),
+                                           (signal.SIGTERM, 143, "8", sorted(stubs))):
+        with tempfile.TemporaryDirectory() as root:
+            tmp = os.path.join(root, "tmp")
+            os.mkdir(tmp)
+            env, tests = fake_kit(root, stubs, cores)
+            runner = subprocess.Popen(["bash", os.path.join(tests, "run.sh"), *stubs], env={**env, "TMPDIR": tmp},
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+                                      preexec_fn=reset)
+            try:
+                waited = time.time() + 60
+                while len(read_events(root)) < len(started) or child_pid(root) is None:
+                    assert time.time() < waited and runner.poll() is None, (sent, cores, "sections missing", read_events(root))
+                    time.sleep(0.05)
+                assert sorted(read_events(root)) == started, (sent, cores, "a waiting section started", read_events(root))
+                runner.send_signal(sent)
+                assert runner.wait(timeout=60) == expected, (sent, cores, runner.returncode)
+                runs = read_events(root)
+                assert sorted(runs) == started, (sent, cores, "a section started after the interrupt", runs)
+                alive = [*(pid for run in runs.values() for pid in run["pids"]), child_pid(root)]
+                for _ in range(100):
+                    alive = [pid for pid in alive if subprocess.run(["kill", "-0", str(pid)], capture_output=True).returncode == 0]
+                    if not alive:
+                        break
+                    time.sleep(0.05)
+                assert not alive, (sent, cores, "still running", alive)
+                assert os.listdir(tmp) == [], (sent, cores, "the run's temp root is left", os.listdir(tmp))
+            finally:
+                try:
+                    os.killpg(runner.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+
+
+def every_test_file_with_a_worker_pool_is_in_a_pooled_section():
+    source = open(RUN_SH).read()
+    listed = re.search(r'^pooled_sections="([^"]*)"', source, re.M)
+    pooled = set(listed.group(1).split()) if listed else set()
+    functions = {name.replace("_", "-"): body for name, body in
+                 re.findall(r"^section_(\w+)\(\)([^\n]*\n(?:[ \t}][^\n]*\n)*)", source, re.M)}
+    expected = set()
+    for name in sorted(os.listdir(TESTS_DIR)):
+        if re.fullmatch(r"test_.*\.py", name) \
+                and re.search(r"(?:Thread|Process)PoolExecutor\(", open(os.path.join(TESTS_DIR, name)).read()):
+            running = {section for section, body in functions.items() if f"python3 {name}" in body}
+            assert running, f"no section runs {name}, which starts a pool"
+            expected |= running
+    assert pooled == expected, f"run.sh counts {sorted(pooled)} as pools, the test files that start one are in {sorted(expected)}"
+
+
+def ci_runs_every_section_in_one_job():
+    jobs = [line.split() for line in re.findall(r"^ +sections: (.+)$", open(WORKFLOW).read(), re.M)]
+    skipped = [job[1:] for job in jobs if job[0] == "--skip"]
+    named = [name for job in jobs if job[0] != "--skip" for name in job]
+    assert len(skipped) == 1, f"one job runs what the others don't name; the jobs that skip: {skipped}"
+    assert named and len(named) == len(set(named)) and set(named) <= set(TITLES), f"an unknown section, or one named twice: {named}"
+    assert sorted(skipped[0]) == sorted(named), f"the job that skips leaves out {sorted(skipped[0])}, the others run {sorted(named)}"
+
+
 for test in kit_home.selected((the_helper_keeps_only_the_named_tests, usage_errors_stop_before_any_section,
                                each_harness_runs_only_the_named_test, two_names_run_both, an_unknown_name_fails_the_run,
                                a_name_one_file_of_a_section_holds_is_enough,
@@ -209,7 +454,16 @@ for test in kit_home.selected((the_helper_keeps_only_the_named_tests, usage_erro
                                a_child_runs_its_named_test_whatever_the_selection,
                                only_survives_the_home_re_execution,
                                every_harness_with_named_tests_applies_the_selection,
-                               a_section_that_dies_without_naming_a_failure_is_named)):
+                               a_section_that_dies_without_naming_a_failure_is_named,
+                               sections_never_use_more_workers_than_the_cores,
+                               a_pooled_section_counts_at_most_eight_workers,
+                               an_unreadable_core_count_runs_one_section_at_a_time,
+                               a_section_that_ended_early_keeps_its_result,
+                               a_status_the_shell_no_longer_holds_does_not_change_the_result,
+                               doctor_and_mods_run_first_each_alone,
+                               an_interrupt_ends_the_running_sections_and_starts_no_other,
+                               every_test_file_with_a_worker_pool_is_in_a_pooled_section,
+                               ci_runs_every_section_in_one_job)):
     try:
         test()
         RESULTS.append((test.__name__, None))

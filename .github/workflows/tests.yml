@@ -19,7 +19,9 @@ jobs:
     # The kit targets macOS: launchd, BSD tools, Homebrew.
     runs-on: macos-latest
     timeout-minutes: 30
-    # The two slowest sections get a runner each; rest is everything else, so a new section runs without editing this.
+    # hooks, install and decision-report get a runner each; rest is everything else, so a new section runs without
+    # editing this. decision-report has one because its tests run in a pool: on a 3-core runner tests/run.sh starts a
+    # pooled section only once nothing else is running, which took rest to 24 minutes.
     strategy:
       fail-fast: false
       matrix:
@@ -28,8 +30,10 @@ jobs:
             sections: hooks
           - part: install
             sections: install
+          - part: decision-report
+            sections: decision-report
           - part: rest
-            sections: --skip hooks install
+            sections: --skip hooks install decision-report
     name: suite (${{ matrix.part }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

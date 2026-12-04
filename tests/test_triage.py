@@ -179,7 +179,7 @@ for line, expected in [(r'PREFIXES = r"(?:\w+=\S*\s+|env\s+(?:-\S*\s+)*)*gh"', T
     ok = got == expected and (not expected or "nested quantifier" in " ".join(result["lenses"].get("performance", [])))
     fail |= not ok
     print(f"{'ok  ' if ok else 'FAIL'} {'regex timing' if expected else 'no regex timing'}: {line}")
-# CPU time of the git and triage processes, not wall time: run.sh runs every section at once, and a loaded CI runner
+# CPU time of the git and triage processes, not wall time: run.sh runs other sections beside this one, and a loaded CI runner
 # took 3.7 s of wall time for well under a second of work.
 started = os.times()
 triage_change({}, {"code.py": "x = '(" + "+" * 30000 + "'\n", "b.py": 'P = re.compile(r"(a+' + "b{1}" * 30 + ')$")\n',
