@@ -82,9 +82,10 @@ Inputs (read them from disk):
 
 - $HOME/.agents/research/health/*.md: weekly health reports from this month.
 - $RUN/evals.txt: this month's review evals, per model and lens: recall over escapes (bugs that got past the review,
-  recorded by follow-pr) and over review-caught bugs (ones a review confirmed and fixed, recorded by kit-review)
-  replayed against the reviewers, Important findings per clean case, errors and skips, beside the previous run's
-  numbers.
+  recorded by follow-pr from review comments, by kit-review for a bug a merged change introduced, by kit-validate for a
+  defect the review read without reporting, and by kit-ship after a failed post-merge check) and over review-caught
+  bugs (ones a review confirmed and fixed, recorded by kit-review) replayed against the reviewers, Important findings
+  per clean case, errors and skips, beside the previous run's numbers.
 - $RUN/outcomes.json: my merged PRs since the kit started and in a baseline window before it (see $BASE/outcomes.py
   for every field), with per-period summaries; $RUN/outcomes.log has its errors, if any.
 - $RUN/test-types.json: quality.jsonl's test rows per test type (see $BASE/test_types.py), with older spellings folded

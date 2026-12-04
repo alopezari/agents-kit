@@ -353,11 +353,154 @@ def a_failed_review_is_an_error_not_a_miss(base):
     assert "- Correctness: recall over escapes n/a, over review-caught n/a, no clean case, 3 errors" in broken.stdout and "bundle.sh exit 1" in broken.stderr, broken
 
 
+def escape(env, repo, at, file="cart.py", line=60, *more, record=True):
+    return evals(env, "escape", "--checkout", repo, "--at", at, "--file", file, "--line", str(line), "--lens", "Correctness",
+                 "--summary", "total off by one", *(["--record"] if record else []), *more)
+
+
+def commit_file(repo, path, text, message):
+    with open(os.path.join(repo, path), "w") as fh:
+        fh.write(text)
+    git(repo, "add", path)
+    git(repo, "commit", "--quiet", "-m", message)
+    return git(repo, "rev-parse", "HEAD")
+
+
+def push_lines_down(repo):
+    """Five lines on top of cart.py, so a line at HEAD is five below where the commit that wrote it put it."""
+    text = open(os.path.join(repo, "cart.py")).read()
+    commit_file(repo, "cart.py", "".join(f"moved_{n} = {n}\n" for n in range(5)) + text, "Five lines on top")
+
+
+def merged_feature(repo, commits):
+    """A branch of three lines in checkout.py merged the way GitHub does, then a pure rename of the file."""
+    git(repo, "switch", "--quiet", "-c", "total-cart", commits["clean2"])
+    commit_file(repo, "checkout.py", "total = 0\nfor item in cart:\n    total += item.price - 1\n", "Add the cart total")
+    git(repo, "switch", "--quiet", "main")
+    git(repo, "merge", "--quiet", "--no-ff", "total-cart", "-m", "Merge pull request #7 from dev/total-cart",
+        "-m", "Total the cart")
+    merge = git(repo, "rev-parse", "HEAD")
+    git(repo, "mv", "checkout.py", "basket.py")
+    git(repo, "commit", "--quiet", "-m", "Rename checkout to basket")
+    return merge
+
+
+def records_the_commit_that_last_wrote_a_line(base):
+    env, repo, commits, _ = setup(base)
+    push_lines_down(repo)
+    out = escape(env, repo, "HEAD", "cart.py", 65)
+    assert out.returncode == 0 and "eval.py: added a bug case" in out.stdout, out
+    found = f"eval.py: {commits['hit'][:12]} hit\n  wrote cart.py:60\n"
+    assert found in out.stdout and out.stdout.index(found) < out.stdout.index("added a bug case"), \
+        f"it prints the commit, its title, and the place it found, before recording: {out.stdout}"
+    (case,) = cases(env)
+    assert (case["source"], case["kind"], case["sha"], case["base"], case["file"], case["line"], case["goal"],
+            case["lens"], case["summary"]) == ("escape", "bug", commits["hit"], commits["base"], "cart.py", 60, "hit",
+                                              "Correctness", "total off by one"), \
+        f"the line as it is in that commit, not at --at, where five lines above moved it: {case}"
+    assert git(repo, "rev-parse", f"refs/review-evals/{commits['hit']}") == commits["hit"], "pinned like add pins"
+    given = escape(env, repo, "HEAD", "cart.py", 105, "--goal", "Count items")
+    assert given.returncode == 0 and cases(env)[-1]["goal"] == "Count items" and cases(env)[-1]["sha"] == commits["miss"], given
+
+
+def blames_at_the_ref_given(base):
+    env, repo, commits, _ = setup(base)
+    push_lines_down(repo)
+    out = escape(env, repo, commits["clean2"], "cart.py", 42)
+    assert out.returncode == 0, f"line 42 at clean2 is the hit commit's; at HEAD it's the base commit's, with no parent: {out}"
+    (case,) = cases(env)
+    assert (case["sha"], case["line"]) == (commits["hit"], 42), case
+
+
+def only_shows_the_commit_until_told_to_record(base):
+    env, repo, commits, _ = setup(base)
+    assert add_bug(env, repo, commits["hit"], commits["base"], 47).returncode == 0
+    out = escape(env, repo, "HEAD", record=False)
+    assert out.returncode == 0 and f"eval.py: {commits['hit'][:12]} hit\n  wrote cart.py:60" in out.stdout, out
+    assert "cart.py:47 (Correctness)" in out.stdout, f"it names the cases already at that commit: {out.stdout}"
+    assert "not recorded" in out.stdout and "--record" in out.stdout and "added a bug case" not in out.stdout, out.stdout
+    assert len(cases(env)) == 1, "nothing written until the commit is checked"
+
+
+def follows_a_path_git_quotes(base):
+    env, repo, commits, _ = setup(base)
+    first = commit_file(repo, "café.py", "total = 0\ntotal += 1\n", "Add the café")
+    git(repo, "mv", "café.py", "crème \"brûlée\".py")
+    git(repo, "commit", "--quiet", "-m", "Rename the café")
+    out = escape(env, repo, "HEAD", "crème \"brûlée\".py", 2)
+    assert out.returncode == 0 and "wrote café.py:2" in out.stdout, out
+    (case,) = cases(env)
+    assert (case["sha"], case["file"]) == (first, "café.py"), case
+
+
+def records_the_merge_commit_with_the_pull_request_title(base):
+    env, repo, commits, _ = setup(base)
+    merge = merged_feature(repo, commits)
+    out = escape(env, repo, "HEAD", "basket.py", 3)
+    assert out.returncode == 0, out
+    (case,) = cases(env)
+    assert (case["sha"], case["base"], case["goal"]) == (merge, commits["clean2"], "Total the cart"), \
+        f"the merge commit against its first parent, titled by the PR and not by `Merge pull request`: {case}"
+    assert "Total the cart" in out.stdout and "checkout.py:3" in out.stdout, out.stdout
+    assert (case["file"], case["line"]) == ("checkout.py", 3), \
+        f"the path the merge commit knows, though HEAD renamed the file: {case}"
+
+
+def a_second_run_adds_nothing(base):
+    env, repo, commits, _ = setup(base)
+    assert escape(env, repo, "HEAD").returncode == 0
+    again = escape(env, repo, "HEAD")
+    assert again.returncode == 0 and "that case is already in" in again.stdout, again
+    assert len(cases(env)) == 1, cases(env)
+
+
+def refuses_a_line_it_cant_place(base):
+    env, repo, commits, _ = setup(base)
+    assert add_bug(env, repo, commits["hit"], commits["base"], 60).returncode == 0
+    path = os.path.join(env["HOME"], ".agents", "review-mining", "evals", "cases.jsonl")
+    before = open(path).read()
+    latin1 = b"caf\xe9.py"  # through the index: macOS refuses the name on disk
+    blob = subprocess.run(["git", "-C", repo, "hash-object", "-w", "--stdin"], input=b"total = 0\ntotal += 1\n",
+                          capture_output=True, check=True).stdout.decode().strip()
+    subprocess.run(["git", "-C", repo, "update-index", "--add", "--index-info"],
+                   input=b"100644 blob " + blob.encode() + b"\t" + latin1 + b"\n", check=True)
+    git(repo, "commit", "--quiet", "-m", "Add a Latin-1 name")
+    unknown_lens = evals(env, "escape", "--checkout", repo, "--at", "HEAD", "--file", "cart.py", "--line", "60",
+                         "--lens", "Spelling", "--summary", "s", "--record")
+    refused = {
+        "a commit with no parent": (escape(env, repo, "HEAD", "cart.py", 5), "has no parent"),
+        "a REF that isn't a commit": (escape(env, repo, "no-such-ref"), "isn't a commit"),
+        "a file not in REF": (escape(env, repo, "HEAD", "missing.py", 1), "can't blame missing.py:1"),
+        "a line past the end": (escape(env, repo, "HEAD", "cart.py", 201), "can't blame cart.py:201"),
+        "line 0": (escape(env, repo, "HEAD", "cart.py", 0), "at least 1"),
+        "a lens with no heading": (unknown_lens, "isn't a lens heading"),
+        "a file name that isn't UTF-8": (escape(env, repo, "HEAD", os.fsdecode(latin1), 2), "isn't UTF-8"),
+    }
+    for why, (out, reason) in refused.items():
+        assert out.returncode == 2 and reason in out.stderr, f"{why} is refused, saying {reason!r}: {out}"
+        assert "added a bug case" not in out.stdout and "wrote" not in out.stdout, why
+    assert open(path).read() == before, "a refusal writes nothing"
+    pinned = git(repo, "for-each-ref", "--format=%(objectname)", "refs/review-evals/").split()
+    assert pinned == [commits["hit"]], f"nor pins the commit it found: {pinned}"
+
+
+def a_failed_pin_writes_nothing(base):
+    env, repo, commits, _ = setup(base)
+    git(repo, "update-ref", "refs/review-evals", commits["base"])  # a ref where the pins' directory goes
+    out = escape(env, repo, "HEAD")
+    assert out.returncode != 0 and "couldn't pin" in out.stderr, out
+    assert "added a bug case" not in out.stdout and cases(env) == [], "a case whose commit isn't pinned isn't recorded"
+
+
 for test in kit_home.selected((adds_each_case_once, refuses_cases_it_cant_replay, scores_hits_misses_and_false_alarms,
                                scores_only_what_comes_before_the_suspected_heading,
                                cases_with_the_same_review_share_one_pass, a_worktree_left_behind_is_an_error,
                                a_failed_review_is_an_error_not_a_miss, refuses_a_limit_below_one,
-                               records_where_a_bug_came_from, reports_recall_per_source_and_limits_each)):
+                               records_where_a_bug_came_from, reports_recall_per_source_and_limits_each,
+                               records_the_commit_that_last_wrote_a_line, blames_at_the_ref_given,
+                               only_shows_the_commit_until_told_to_record, follows_a_path_git_quotes,
+                               records_the_merge_commit_with_the_pull_request_title, a_second_run_adds_nothing,
+                               refuses_a_line_it_cant_place, a_failed_pin_writes_nothing)):
     base = tempfile.mkdtemp(prefix="agents-test-review-eval-")
     try:
         test(base)
