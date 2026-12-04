@@ -83,6 +83,13 @@ Reviewers produce false positives, and a fix for a non-bug is a new bug. For eac
 
    Check the severity the same way: a Pre-existing finding is one the base branch already has (`git show <merge-base>:<file>`) and the change doesn't make reachable; otherwise it keeps the reviewer's Important or Nit.
 3. Fix confirmed Important findings with the smallest change, and add the failing test when there is one. Fix at most five confirmed Nits, the ones worth a reader's time, unless the review guide sets another cap, and drop the rest from the report. A confirmed Pre-existing finding is not fixed in this change: it goes on the report's `Pre-existing:` line and in what you tell the user at the end of your reply, and stays Pre-existing in later rounds.
+
+   Before committing the fixes, record each confirmed Important finding you fix as a review eval case, at every tier: the monthly job replays it against the reviewers, apart from the escapes follow-pr records.
+   ```bash
+   ~/.agents/review-mining/eval.py add --source review --checkout . --sha <sha> --base <reviewed base> \
+     --lens <the finding's lens> --goal "<the goal the reviewers got>" --file <path> --line <n> --summary "<the defect in one sentence>"
+   ```
+   `<sha>` is the commit the reviewers read: the one step 2 commits before the first reviewer, or for a re-check round the one step 4 commits before fixing. `<reviewed base>` is the base that pass reviewed against: for the first pass, `git merge-base <sha> <base>` with step 1's base; for a re-check round, the commit the previous pass reviewed, the base its re-check bundle used. The lens is its heading in `lenses.md` (`Correctness`, `"Performance and scale"`); a re-check's is `Correctness`. Give the file and line as they are in that commit, from `git show <sha>:<file>`, not in the fixed tree: a fix moves lines, and a case placed off the bug scores a reviewer that found it as a miss. A finding reported as a class is one case, at the first location it lists. A case is recorded only when the command prints `eval.py: added a bug case` or `that case is already in`. When the reviewed state wasn't a commit, or `eval.py add` fails for any reason, the report's `Not run:` line names each finding not recorded and why: `Not run: eval case for <finding>: <why>`.
 4. Put uncertain findings in front of the human; don't silently fix or drop them.
 
 A line under `Suspected, not traced` is verified the same way. Confirmed, it is a finding from then on, rated Important, Nit or Pre-existing by the evidence. Rejected, it goes on the `Rejected:` line. One you can settle neither way is an uncertain finding, since a possible Important defect is not dropped in silence. Each counts as a finding in step 4's log, with the outcome its verdict gives.
@@ -101,7 +108,7 @@ A re-check reads only the fixes, from the last commit before them: its base. Rou
    ~/.agents/skills/kit-review/bundle.sh <the round's base> Correctness "<goal; fixes for: …>" <decided-findings file>
    ```
    Running on an OpenAI model, pipe that same bundle into step 2's `claude -p` command.
-3. **No round past the cap.** Verify the re-check's findings as in step 3. Fix only those confirmed, Important and cheap, each with a test; after the last round, don't send those fixes back to a reviewer. A confirmed Pre-existing finding goes on the `Pre-existing:` line as in step 3, and a confirmed Nit is dropped; everything else goes under Open in the report for the human to decide at PR review. A finding that would need another round to settle is a sign the change needs a different design, not another pass: say so under Open.
+3. **No round past the cap.** Verify the re-check's findings as in step 3. Fix only those confirmed, Important and cheap, each with a test, and before committing each fix, record it as a review eval case as step 3 says, with the round's commit and base; after the last round, don't send those fixes back to a reviewer. A confirmed Pre-existing finding goes on the `Pre-existing:` line as in step 3, and a confirmed Nit is dropped; everything else goes under Open in the report for the human to decide at PR review. A finding that would need another round to settle is a sign the change needs a different design, not another pass: say so under Open.
 
 The stop hook re-runs `verify` when you finish; run it by hand (`python3 ~/.agents/hooks/stop_checks.py verify`) only when you need its output before continuing. Then record the review; opening a PR is blocked until the stamp matches the current change, and any later edit invalidates it:
 

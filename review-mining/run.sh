@@ -55,7 +55,8 @@ python3 "$BASE/outcomes.py" "$SINCE" "$RUN/sessions-all.json" "$RUN/outcomes.jso
 # Removed first: a failed rerun this month must leave no summary rather than the previous run's numbers.
 rm -f "$RUN/test-types.json"
 python3 "$BASE/test_types.py" "$RUN/test-types.json" > "$RUN/test-types.log" 2>&1 || true
-# Replay the escaped bugs against both reviewers: up to 10 bug and 10 clean cases each, about one review pass per case.
+# Replay the eval cases against both reviewers: up to 10 escapes, 10 review-caught bugs and 10 clean cases each, about
+# one review pass per case.
 # The two models run side by side: one after the other can take hours before the analysis starts.
 for model in codex claude; do
   { python3 "$BASE/eval.py" run --model "$model" --limit 10 || echo "eval.py run --model $model failed with exit $?"; } \
@@ -80,8 +81,10 @@ Inputs (read them from disk):
 - $RUN/sessions-all.json: the same for every session, read for the A/B's builds.
 
 - $HOME/.agents/research/health/*.md: weekly health reports from this month.
-- $RUN/evals.txt: this month's review evals, per model and lens: recall over escaped bugs replayed against the
-  reviewers, Important findings per clean case, errors and skips, beside the previous run's numbers.
+- $RUN/evals.txt: this month's review evals, per model and lens: recall over escapes (bugs that got past the review,
+  recorded by follow-pr) and over review-caught bugs (ones a review confirmed and fixed, recorded by kit-review)
+  replayed against the reviewers, Important findings per clean case, errors and skips, beside the previous run's
+  numbers.
 - $RUN/outcomes.json: my merged PRs since the kit started and in a baseline window before it (see $BASE/outcomes.py
   for every field), with per-period summaries; $RUN/outcomes.log has its errors, if any.
 - $RUN/test-types.json: quality.jsonl's test rows per test type (see $BASE/test_types.py), with older spellings folded
@@ -150,11 +153,15 @@ Steps:
      first review, real follow-ups) between baseline and since_kit, with the PR counts. Few PRs since the kit make
      any difference noise; say so instead of drawing a conclusion. The baseline counts every PR; the kit numbers can't
      beat it by excluding hard ones.
-   Add a "Review evals" section from evals.txt: per model and lens, recall and Important findings per clean case
-   beside the previous run's, and whether the cases were the same. When they were and recall fell or false alarms rose,
-   name the changes to lenses.md, bundle.sh or the models since the previous run and propose reverting the likely
-   cause. Then name up to three merged PRs from outcomes.json with no escapes and follow_ups settled with none you
-   counted, as clean-case candidates, each with the command for a person to fill in and run (never add cases yourself):
+   Add a "Review evals" section from evals.txt: per model and lens, the two recalls and Important findings per clean
+   case beside the previous run's, and which sets of cases (escapes, review-caught, clean) were the same. Read the
+   two recalls apart, never summed: escape recall is how often the reviewer rediscovers known escapes; review-caught
+   recall is a regression check on a set biased toward what the reviewers already find; neither is the review's
+   overall miss rate. When a recall fell over a set that was the same, or false alarms rose over the same clean
+   cases, name the changes to lenses.md, bundle.sh or the models since the previous run and propose reverting the
+   likely cause. Then name up to three merged PRs from outcomes.json with
+   no escapes and follow_ups settled with none you counted, as clean-case candidates, each with the command for a
+   person to fill in and run (never add cases yourself):
    \`$BASE/eval.py add --checkout <the repo's checkout> --sha <merge commit> --base <its first parent> --lens Correctness --goal "<PR title>" --clean\`.
    Add a "Cost per merged PR" section from the sessions joined to PRs: tokens (input+output; cache reads separately),
    wall-clock minutes (idle included), hours from the first session to the PR and from the PR to the merge, per
