@@ -42,8 +42,8 @@ its printed path and the exit code don't depend on them. The last event (PR, hea
 reached are kept beside the page, under its name with .notice.json for .html: an unchanged event isn't sent again, a
 failed channel is tried again on the next write.
 
-At the same moment it appends a "merge-shadow" line to the kit's logs/quality.jsonl (ts, the UTC time the PR was read
-open; repo, branch, host, owner/repo as remote, PR number as name, head, verdict, tier, would_merge, reasons), unless
+At the same moment it appends a "merge-shadow" line to the kit's logs/quality.jsonl (ts, UTC, taken as the page starts,
+before the PR is read open; repo, branch, host, owner/repo as remote, PR number as name, head, verdict, tier, would_merge, reasons), unless
 the PR's last such line has the same head, would_merge and reasons. It merges, pushes and reverts nothing. would_merge
 is true only when every condition holds, each failing one a reason: the host/owner is in a profile's
 personal-repos.txt (else "shared repository"), the verdict is Ready to merge ("verdict: <verdict>"), CI and verify
@@ -3721,8 +3721,8 @@ def merge_shadow_call(c, verdict, url):
 
 def record_merge_shadow(c, verdict, observed):
     """Append to quality.jsonl whether the fixed auto-merge rule would merge the PR at its head, unless the PR's last
-    merge-shadow line made the same call on the same head. It only records: nothing is merged. observed is when the PR
-    was read open, so a merge during triage or the notice can't come before the line's time."""
+    merge-shadow line made the same call on the same head. It only records: nothing is merged. observed is taken before the PR
+    is read open, so a merge during triage or the notice can't come before the line's time."""
     url = quality_log_cli.PR_URL.match(c.pr.get("url") or "")
     if not url:
         raise RuntimeError(f"the PR URL {c.pr.get('url')!r} names no repository")

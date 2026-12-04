@@ -455,7 +455,7 @@ def merge_shadow_compares_each_call_with_what_happened(base):
               shadow_line(12, "2026-10-01T09:00:00+0000", "a" * 40),
               shadow_line(13, "2026-10-01T09:00:00+0000", "a" * 40, ("ci: no CI",)),
               shadow_line(14, "2026-09-01T09:00:00+0000", "a" * 40),  # before the window: an old PR is not read again
-              shadow_line(16, "2026-10-01T09:00:00+0000", "a" * 40),
+              shadow_line(16, "2026-10-01T09:00:00+0000", "a" * 40), shadow_line(17, "2026-10-01T09:00:00+0000", "a" * 40),
               {"kind": "pr", "ts": "2026-10-01T09:00:00+0000", "host": "github.com", "remote": "o/shop", "name": 15}]
     open(outcomes.QUALITY_LOG, "w").write("".join(json.dumps(e) + "\n" for e in lines))
 
@@ -469,7 +469,8 @@ def merge_shadow_compares_each_call_with_what_happened(base):
            merged(3, [], escapes=[{**confirmed, "pr": 3}]), merged(4, "pending"), merged(5, "unknown"),
            merged(6, [], head="b" * 40), merged(7, []), merged(8, [{"kind": "revert", "url": "u", "title": "Revert", "shared_files": []}]),
            merged(9, []), merged(15, []),
-           merged(16, [], escapes=[{**confirmed, "pr": 16, "ts": "2026-10-01T08:00:00+0000"}])]  # fixed before the call
+           merged(16, [], escapes=[{**confirmed, "pr": 16, "ts": "2026-10-01T08:00:00+0000"}]),  # fixed before the call
+           merged(17, [], escapes=[{**confirmed, "pr": 17, "ts": "2026-10-01T09:00:00+0000"}])]  # the same second: no proof it came first
     queries, errors = [], []
     outcomes.graphql = fake_states({10: {"state": "CLOSED", "headRefOid": "a" * 40, "mergedAt": None},
                                     11: {"state": "OPEN", "headRefOid": "a" * 40, "mergedAt": None},
@@ -478,12 +479,13 @@ def merge_shadow_compares_each_call_with_what_happened(base):
     assert [sorted(int(n) for *_, n in SHADOW_ALIAS.findall(query)) for _, query in queries] == [[10, 11, 12, 13]], queries
     assert len(errors) == 1 and "o/shop#12 not returned" in errors[0], errors
     # PR 9's line after its merge is no call, so it is not one of the lines either.
-    assert (block["recorded_prs"], block["lines"], block["before_window"]) == (14, 15, 1), block
+    assert (block["recorded_prs"], block["lines"], block["before_window"]) == (15, 16, 1), block
     would = block["would_merge"]
     assert {key: would[key] for key in ("prs", "merged_at_recorded_head", "merged_at_later_head", "closed_without_merge", "open", "unread")} == \
-        {"prs": 10, "merged_at_recorded_head": 6, "merged_at_later_head": 1, "closed_without_merge": 1, "open": 1, "unread": 1}, would
-    assert would["follow_ups"] == {"confirmed_escape": 1, "fix_or_revert_candidate": 1, "none": 2, "pending": 1, "unknown": 1}, would
-    assert sorted((p["number"], p["outcome"]) for p in would["flagged"]) == [(2, "fix or revert candidate"), (3, "confirmed escape")], would
+        {"prs": 11, "merged_at_recorded_head": 7, "merged_at_later_head": 1, "closed_without_merge": 1, "open": 1, "unread": 1}, would
+    assert would["follow_ups"] == {"confirmed_escape": 2, "fix_or_revert_candidate": 1, "none": 2, "pending": 1, "unknown": 1}, would
+    assert sorted((p["number"], p["outcome"]) for p in would["flagged"]) == \
+        [(2, "fix or revert candidate"), (3, "confirmed escape"), (17, "confirmed escape")], would
     wont = block["would_not"]
     assert {key: wont[key] for key in ("prs", "merged_at_recorded_head", "missed", "merged_at_later_head", "closed_without_merge", "open", "unread")} == \
         {"prs": 4, "merged_at_recorded_head": 3, "missed": 2, "merged_at_later_head": 0, "closed_without_merge": 0, "open": 1, "unread": 0}, wont

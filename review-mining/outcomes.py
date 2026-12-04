@@ -280,11 +280,11 @@ def log_time(value):
 
 
 def confirmed_escape(pr, after=None):
-    """Whether follow-pr logged a confirmed escape for this PR's number, after `after` when given. Escapes are joined by
+    """Whether follow-pr logged a confirmed escape for this PR's number, at or after `after` when given. Escapes are joined by
     branch, which a later PR can reuse: only this PR's number counts. One with no readable time counts."""
     def logged_after(escape):
         try:
-            return log_time(escape["ts"]) > after
+            return log_time(escape["ts"]) >= after  # the log keeps whole seconds: a tie may have come after
         except (KeyError, TypeError, ValueError):
             return True
     return any(e["verdict"] == "confirmed" and e.get("pr") == pr["number"] and (after is None or logged_after(e))

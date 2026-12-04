@@ -5922,6 +5922,11 @@ def a_failing_triage_or_log_costs_no_page_and_the_line_is_written_later(base):
     assert out.stderr == "", out.stderr
     [line] = shadow_lines(log)
     assert (line["verdict"], line["tier"], line["would_merge"], line["reasons"]) == ("Ready to merge", "low", True, []), line
+    home_with_triage(base, "#!/bin/sh\nprintf '\\377\\n'\n")  # output that isn't UTF-8
+    out = sh(repo, REPORTS, "html", env=env)
+    page_written(repo, out)
+    assert len(out.stderr.splitlines()) == 1 and "triage" in out.stderr, out.stderr
+    assert shadow_lines(log)[-1]["reasons"] == ["tier: unknown"], shadow_lines(log)
 
 
 SHADOW_TESTS = (a_merge_shadow_line_is_written_once_per_head_and_call, the_merge_shadow_rule_names_each_failing_condition,

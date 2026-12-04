@@ -319,7 +319,7 @@ def triage_json():
     """What `triage --json` prints for the checkout. Raises RuntimeError when triage fails to run or answer."""
     try:
         out = subprocess.run([os.path.expanduser("~/.agents/bin/triage"), "--json"], capture_output=True, text=True, timeout=TRIAGE_TIMEOUT)
-    except (OSError, subprocess.TimeoutExpired) as error:
+    except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError) as error:
         raise RuntimeError(f"triage didn't run: {error}") from None
     if out.returncode:
         said = out.stderr.strip().splitlines()
