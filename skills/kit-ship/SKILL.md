@@ -254,7 +254,7 @@ Before the user deploys, give ship.md's `## Rollback` in the same format, with t
 
 When the user says the deploy is done, or you ran it, read the verification steps' evidence and append a `## Results after the deploy (<date>)` table to the checks guide, with one row per P step (`| Step | Result | Evidence |`), the observation that decided it and a link to its file by its absolute path.
 
-When a post-merge check failed on a defect of the merged change (not the environment, a flaky step or another change), record it as an escape: the merge commit held the bug, so give its first parent as the base and the file and line as they are in that commit (`git show <merge commit>:<file>`).
+When a post-merge check failed on a defect of the merged change (not the environment, a flaky step or another change, nor one its review reported), record it as an escape. Fetch first (`git fetch origin`): the merge commit may not be here yet. A squash or a merge commit holds the whole change, so give its first parent as the base and the file and line as they are in that commit (`git show <merge commit>:<file>`). A rebase merge's merge commit is only the PR's last commit: find the one that wrote the line with `eval.py escape --at <merge commit>`, as kit-review step 3 does, and record there instead.
 ```bash
 ~/.agents/review-mining/eval.py add --source escape --checkout . --sha <merge commit> --base <its first parent> \
   --lens <lens that should have caught it> --goal "<PR title>" --file <path> --line <n> --summary "<the defect in one sentence>"

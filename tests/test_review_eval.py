@@ -459,6 +459,12 @@ def refuses_a_line_it_cant_place(base):
     assert add_bug(env, repo, commits["hit"], commits["base"], 60).returncode == 0
     path = os.path.join(env["HOME"], ".agents", "review-mining", "evals", "cases.jsonl")
     before = open(path).read()
+    latin1 = b"caf\xe9.py"  # through the index: macOS refuses the name on disk
+    blob = subprocess.run(["git", "-C", repo, "hash-object", "-w", "--stdin"], input=b"total = 0\ntotal += 1\n",
+                          capture_output=True, check=True).stdout.decode().strip()
+    subprocess.run(["git", "-C", repo, "update-index", "--add", "--index-info"],
+                   input=b"100644 blob " + blob.encode() + b"\t" + latin1 + b"\n", check=True)
+    git(repo, "commit", "--quiet", "-m", "Add a Latin-1 name")
     unknown_lens = evals(env, "escape", "--checkout", repo, "--at", "HEAD", "--file", "cart.py", "--line", "60",
                          "--lens", "Spelling", "--summary", "s", "--record")
     refused = {
@@ -468,6 +474,7 @@ def refuses_a_line_it_cant_place(base):
         "a line past the end": (escape(env, repo, "HEAD", "cart.py", 201), "can't blame cart.py:201"),
         "line 0": (escape(env, repo, "HEAD", "cart.py", 0), "at least 1"),
         "a lens with no heading": (unknown_lens, "isn't a lens heading"),
+        "a file name that isn't UTF-8": (escape(env, repo, "HEAD", os.fsdecode(latin1), 2), "isn't UTF-8"),
     }
     for why, (out, reason) in refused.items():
         assert out.returncode == 2 and reason in out.stderr, f"{why} is refused, saying {reason!r}: {out}"

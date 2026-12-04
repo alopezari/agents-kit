@@ -144,7 +144,11 @@ feeders = [f"{where} doesn't say {said!r}" for where, text, said in (
     ("kit-validate", validate_skill, "or the base already had it (a pre-existing bug), record nothing"),
     ("kit-validate", validate_skill, "A defect the review reported is no escape"),
     ("kit-validate", validate_skill, "It counts as recorded only when the command prints `eval.py: added a bug case`"),
-    ("kit-ship", ship_skill, "a defect of the merged change (not the environment, a flaky step or another change)"),
+    ("kit-review step 3", review_step3, "and that change's review didn't report it"),
+    ("kit-ship", ship_skill, "a defect of the merged change (not the environment, a flaky step or another change, nor "
+                             "one its review reported)"),
+    ("kit-ship", ship_skill, "Fetch first (`git fetch origin`)"),
+    ("kit-ship", ship_skill, "A rebase merge's merge commit is only the PR's last commit"),
     ("kit-ship", ship_skill, "name a case you couldn't record, with why, in a line under the results table"),
 ) if said not in " ".join(text.split())]  # run.sh's prompt wraps its lines
 add_help = subprocess.run([sys.executable, os.path.join(docs.KIT, "review-mining", "eval.py"), "add", "--help"],

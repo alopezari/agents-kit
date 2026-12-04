@@ -164,7 +164,11 @@ def escape(args, parser):
         parser.error(f"can't blame {args.file}:{args.line} at {args.at}: {blame.stderr.strip()}")
     lines = blame.stdout.splitlines()
     sha, line = lines[0].split()[:2]
-    path = unquote_path(next(text[len("filename "):] for text in lines if text.startswith("filename ")))
+    printed = next(text[len("filename "):] for text in lines if text.startswith("filename "))
+    try:
+        path = unquote_path(printed)
+    except UnicodeDecodeError:
+        parser.error(f"{sha[:12]} wrote {args.file}:{args.line} as {printed}, a name that isn't UTF-8")
     if git(args.checkout, "rev-parse", "--verify", "--quiet", sha + "^1").returncode:
         parser.error(f"{sha[:12]} wrote {args.file}:{args.line} and has no parent, so there's no change to review")
     subject, body = git(args.checkout, "log", "-1", "--no-show-signature", "--format=%s%x00%b", sha).stdout.split("\0", 1)
