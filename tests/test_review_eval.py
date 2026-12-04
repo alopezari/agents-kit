@@ -106,6 +106,74 @@ def adds_each_case_once(base):
         "HEAD as the worktree named it, stored as a commit, so a moved branch can't change the case"
 
 
+def records_where_a_bug_came_from(base):
+    env, repo, commits, _ = setup(base)
+    assert add_bug(env, repo, commits["hit"], commits["base"], 60).returncode == 0
+    review = evals(env, "add", "--checkout", repo, "--sha", commits["miss"], "--base", commits["hit"], "--lens",
+                   "Correctness", "--goal", "g", "--file", "cart.py", "--line", "96", "--summary", "s", "--source", "review")
+    assert review.returncode == 0, review
+    assert [case["source"] for case in cases(env)] == ["escape", "review"], cases(env)
+    path = os.path.join(env["HOME"], ".agents", "review-mining", "evals", "cases.jsonl")
+    before = open(path).read()
+    clean = evals(env, "add", "--checkout", repo, "--sha", commits["clean"], "--base", commits["miss"], "--lens",
+                  "Correctness", "--goal", "g", "--clean", "--source", "review")
+    assert clean.returncode == 2 and "--source review" in clean.stderr, clean
+    assert open(path).read() == before, "a refused clean case writes nothing"
+    pinned = git(repo, "for-each-ref", "--format=%(objectname)", "refs/review-evals/").split()
+    assert commits["clean"] not in pinned, "nor pins its commit"
+    unknown = evals(env, "add", "--checkout", repo, "--sha", commits["clean"], "--base", commits["miss"], "--lens",
+                    "Correctness", "--goal", "g", "--file", "cart.py", "--line", "3", "--summary", "s", "--source", "ci")
+    assert unknown.returncode == 2 and open(path).read() == before, unknown
+
+
+def reports_recall_per_source_and_limits_each(base):
+    """Three escapes (the middle one a line from before sources), three review-caught and three clean cases, added
+    interleaved so the newest two of each group aren't the newest six overall."""
+    env, repo, commits, answers = setup(base)
+    shas = {}
+    for name in ("e1", "r1", "c1", "e2", "r2", "c2", "e3", "r3", "c3"):
+        with open(os.path.join(repo, "cart.py"), "a") as fh:
+            fh.writelines(f"line_{name}_{n} = {n}\n" for n in range(40))
+        git(repo, "commit", "--quiet", "-am", name)
+        shas[name] = git(repo, "rev-parse", "HEAD")
+    previous = commits["clean2"]
+    for name, sha in shas.items():
+        common = ["add", "--checkout", repo, "--sha", sha, "--base", previous, "--lens", "Correctness", "--goal", name]
+        if name.startswith("c"):
+            out = evals(env, *common, "--clean")
+        else:
+            out = evals(env, *common, "--file", "cart.py", "--line", "200", "--summary", "s",
+                        *(["--source", "review"] if name.startswith("r") else []))
+        assert out.returncode == 0, (name, out)
+        previous = sha
+    path = os.path.join(env["HOME"], ".agents", "review-mining", "evals", "cases.jsonl")
+    lines = [json.loads(line) for line in open(path)]
+    del lines[3]["source"]  # e2, as a case written before sources existed
+    with open(path, "w") as fh:
+        fh.writelines(json.dumps(case) + "\n" for case in lines)
+    hit, miss = "- Important: x — cart.py:200 — high", "- Important: x — cart.py:400 — high"
+    for name, found in (("e1", hit), ("r1", hit), ("c1", "No findings."), ("e2", hit), ("e3", miss),
+                        ("r2", hit), ("r3", hit), ("c2", "No findings."), ("c3", hit)):
+        answer(answers, shas[name], found)
+    out = evals(env, "run", "--model", "codex", "--limit", "2")
+    assert out.returncode == 0, out
+    replayed = sorted(name for name, sha in shas.items() if os.path.exists(os.path.join(answers, f"{sha}.prompt")))
+    assert replayed == ["c2", "c3", "e2", "e3", "r2", "r3"], f"the two newest of each group: {replayed}"
+    assert "- Correctness: recall over escapes 1/2, over review-caught 2/2, 0.5 Important per clean case" in out.stdout, \
+        f"e2 (no source, an escape) hits and e3 misses; r2 and r3 hit:\n{out.stdout}"
+    runs = os.path.join(env["HOME"], ".agents", "review-mining", "evals", "runs")
+    [first] = os.listdir(runs)
+    rows = {row["sha"]: row["source"] for row in map(json.loads, open(os.path.join(runs, first)))}
+    assert rows == {shas["e2"]: "escape", shas["r2"]: "review", shas["c2"]: None, shas["e3"]: "escape",
+                    shas["r3"]: "review", shas["c3"]: None}, rows
+    with open(os.path.join(runs, first), "w") as fh:  # a run from before sources: its bug rows are escapes
+        fh.write("".join(json.dumps({"sha": sha, "lens": "Correctness", "file": "cart.py", "line": 200, "kind": "bug",
+                                     "result": result, "important": 1, "error": None}) + "\n"
+                         for sha, result in ((shas["e2"], "hit"), (shas["r2"], "miss"))))
+    again = evals(env, "run", "--model", "codex", "--limit", "2")
+    assert "(previous run: recall over escapes 1/2, over review-caught n/a, no clean case" in again.stdout, again.stdout
+
+
 def refuses_a_limit_below_one(base):
     env, _, _, _ = setup(base)
     for limit in ("0", "-3"):
@@ -148,7 +216,7 @@ def scores_hits_misses_and_false_alarms(base):
     answer(answers, commits["clean2"], "No findings.")
     out = evals(env, "run", "--model", "codex")
     assert out.returncode == 0, out
-    assert "- Correctness: recall 1/2, 1.0 Important per clean case, 0 errors, 0 skipped (no previous run)" in out.stdout, \
+    assert "- Correctness: recall over escapes 1/2, over review-caught n/a, 1.0 Important per clean case, 0 errors, 0 skipped (no previous run)" in out.stdout, \
         f"63 is within 15 lines of 45-48's end, 80 is 16 short of 96, and the Nit isn't a false alarm, over two clean cases:\n{out.stdout}"
     prompt = open(os.path.join(answers, f"{commits['hit']}.prompt")).read()
     assert "Goal of the change: Total the cart" in prompt and "+line_hit_0 = 0" in prompt and "behavior bugs only" in prompt, \
@@ -166,12 +234,12 @@ def scores_hits_misses_and_false_alarms(base):
     answer(answers, commits["hit"], "- Important: something else — cart.py:5 — high")
     assert evals(env, "run", "--model", "claude").returncode == 0, "the claude run isn't codex's previous run"
     again = evals(env, "run", "--model", "codex")
-    assert "4 cases, same cases as the previous run" in again.stdout and "- Correctness: recall 0/2, 1.0 Important" \
-        in again.stdout and "(previous run: recall 1/2, 1.0 Important per clean case, 0 errors, 0 skipped)" \
+    assert "4 cases, same cases as the previous run" in again.stdout and "- Correctness: recall over escapes 0/2, over review-caught n/a, 1.0 Important" \
+        in again.stdout and "(previous run: recall over escapes 1/2, over review-caught n/a, 1.0 Important per clean case, 0 errors, 0 skipped)" \
         in again.stdout, again.stdout
     limited = evals(env, "run", "--model", "codex", "--limit", "1")
     assert "2 cases, the cases differ from the previous run's" in limited.stdout and \
-        "- Correctness: recall 0/1, 0.0 Important per clean case" in limited.stdout, \
+        "- Correctness: recall over escapes 0/1, over review-caught n/a, 0.0 Important per clean case" in limited.stdout, \
         f"--limit 1 takes the newest bug case and the newest clean one, and says the set changed:\n{limited.stdout}"
     assert len(os.listdir(runs)) == 4, "each run keeps its own results file"
     answer(answers, commits["hit"], "- Important: total off by one — shop/cart.py:45-48 — high")
@@ -181,7 +249,7 @@ def scores_hits_misses_and_false_alarms(base):
     claude = next(call for call in calls if call.startswith("claude"))
     assert "Bash(git diff:*)" in claude and "--permission-mode dontAsk" in claude and "--no-session-persistence" \
         in claude, claude
-    assert "- Security: recall 1/1" in widened.stdout and "(not in the previous run)" in widened.stdout, widened.stdout
+    assert "- Security: recall over escapes 1/1, over review-caught n/a" in widened.stdout and "(not in the previous run)" in widened.stdout, widened.stdout
 
 
 def scores_only_what_comes_before_the_suspected_heading(base):
@@ -199,7 +267,7 @@ def scores_only_what_comes_before_the_suspected_heading(base):
                                       "- Important: d — cart.py:131\n- Important: e — cart.py:132")
     out = evals(env, "run", "--model", "codex")
     assert out.returncode == 0, out
-    assert "- Correctness: recall 1/3, 1.0 Important per clean case, 0 errors, 0 skipped" in out.stdout, \
+    assert "- Correctness: recall over escapes 1/3, over review-caught n/a, 1.0 Important per clean case, 0 errors, 0 skipped" in out.stdout, \
         (f"however the heading is decorated, a suspicion naming the bug's file is a miss and one naming Important is no alarm, "
          f"while a traced finding above it, after a subheading or a Nit, still counts:\n{out.stdout}")
 
@@ -210,7 +278,7 @@ def cases_with_the_same_review_share_one_pass(base):
     add_bug(env, repo, commits["hit"], commits["base"], 75)
     answer(answers, commits["hit"], "- Important: total off by one — cart.py:45-48 — high")
     out = evals(env, "run", "--model", "codex")
-    assert "recall 1/2" in out.stdout, out.stdout
+    assert "recall over escapes 1/2, over review-caught n/a" in out.stdout, out.stdout
     assert len(open(os.path.join(answers, "calls")).read().splitlines()) == 1, "two comments on one PR, one review"
 
 
@@ -224,7 +292,7 @@ def a_worktree_left_behind_is_an_error(base):
         fh.write(f'#!/bin/bash\n[ "$3 $4" = "worktree remove" ] && exit 1\nexec {shutil.which("git")} "$@"\n')
     os.chmod(os.path.join(shims, "git"), 0o755)
     out = evals({**env, "PATH": f"{shims}:{env['PATH']}"}, "run", "--model", "codex")
-    assert "- Correctness: recall n/a, no clean case, 1 errors" in out.stdout, \
+    assert "- Correctness: recall over escapes n/a, over review-caught n/a, no clean case, 1 errors" in out.stdout, \
         f"a removal that fails without saying why still fails the case:\n{out.stdout}"
     assert "couldn't remove the worktree" in out.stderr and "exit 1" in out.stderr, out.stderr
 
@@ -243,13 +311,13 @@ def a_failed_review_is_an_error_not_a_miss(base):
     shutil.rmtree(gone)
     out = evals(env, "run", "--model", "claude")
     assert out.returncode == 0, out
-    assert "- Correctness: recall n/a, no clean case, 3 errors, 0 skipped" in out.stdout, \
+    assert "- Correctness: recall over escapes n/a, over review-caught n/a, no clean case, 3 errors, 0 skipped" in out.stdout, \
         f"a failed model, an answer without ## Found and a clean case that failed are errors:\n{out.stdout}"
-    assert "- Security: recall n/a, no clean case, 0 errors, 1 skipped" in out.stdout, out.stdout
+    assert "- Security: recall over escapes n/a, over review-caught n/a, no clean case, 0 errors, 1 skipped" in out.stdout, out.stdout
     assert "model unavailable" in out.stderr and "Not logged in" in out.stderr and "no ## Found" in out.stderr and "no checkout" in out.stderr, out.stderr
     assert git(repo, "worktree", "list").count("\n") == 0, "worktrees go even when the review fails"
     no_model = evals({**env, "PATH": "/usr/bin:/bin"}, "run", "--model", "codex")
-    assert "- Correctness: recall n/a, no clean case, 3 errors" in no_model.stdout and "No such file" \
+    assert "- Correctness: recall over escapes n/a, over review-caught n/a, no clean case, 3 errors" in no_model.stdout and "No such file" \
         in no_model.stderr, no_model
     skills = os.path.join(env["HOME"], ".agents", "skills")
     os.unlink(skills)
@@ -262,14 +330,15 @@ def a_failed_review_is_an_error_not_a_miss(base):
     with open(os.path.join(env["HOME"], ".agents", "review-mining", "evals", "cases.jsonl"), "a") as fh:
         fh.write(json.dumps({**cases(env)[0], "lens": "Renamed lens", "line": 5}) + "\n")
     broken = evals(env, "run", "--model", "codex")
-    assert "- Renamed lens: recall n/a, no clean case, 1 errors" in broken.stdout, broken.stdout
-    assert "- Correctness: recall n/a, no clean case, 3 errors" in broken.stdout and "bundle.sh exit 1" in broken.stderr, broken
+    assert "- Renamed lens: recall over escapes n/a, over review-caught n/a, no clean case, 1 errors" in broken.stdout, broken.stdout
+    assert "- Correctness: recall over escapes n/a, over review-caught n/a, no clean case, 3 errors" in broken.stdout and "bundle.sh exit 1" in broken.stderr, broken
 
 
 for test in kit_home.selected((adds_each_case_once, refuses_cases_it_cant_replay, scores_hits_misses_and_false_alarms,
                                scores_only_what_comes_before_the_suspected_heading,
                                cases_with_the_same_review_share_one_pass, a_worktree_left_behind_is_an_error,
-                               a_failed_review_is_an_error_not_a_miss, refuses_a_limit_below_one)):
+                               a_failed_review_is_an_error_not_a_miss, refuses_a_limit_below_one,
+                               records_where_a_bug_came_from, reports_recall_per_source_and_limits_each)):
     base = tempfile.mkdtemp(prefix="agents-test-review-eval-")
     try:
         test(base)

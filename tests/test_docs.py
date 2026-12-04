@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """bin/docs renders docs/framework.md whole: every table in it stays one table, and only the files in bin/ are tools.
-It also pins the skill text the reference and the build rely on: the verify verdicts and the handoff check."""
+It also pins the skill text the reference and the build rely on: the verify verdicts, the handoff check and the
+commands that record review eval cases."""
 import kit_home  # noqa: F401  (first: refuses to test another checkout)
 import importlib.machinery
 import importlib.util
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 
@@ -99,4 +101,40 @@ asked = [f"{where} doesn't say {said!r}" for where, text, said in (
 ) if said not in text]
 print(("FAIL a session building itself isn't sent to the handoff check:\n     " + "\n     ".join(asked)) if asked
       else "ok   kit-review step 1 and kit-spec's Afterwards send a session building itself to the handoff check")
-sys.exit(1 if split or cut or stray or one_kind or unnamed or gaps or asked else 0)
+
+# kit-review records the bugs it fixes and follow-pr the ones that escaped it, as review eval cases. A flag eval.py add
+# doesn't take fails every recording, and a line from the fixed tree scores a reviewer that found the bug as missing.
+review_skill = read("skills/kit-review/SKILL.md")
+review_step3, review_step4 = section(review_skill, "## 3. Verify every finding"), section(review_skill, "## 4. Re-check")
+follow_pr, monthly = read("skills/kit-follow-pr/SKILL.md"), read("review-mining/run.sh")
+feeders = [f"{where} doesn't say {said!r}" for where, text, said in (
+    ("kit-review step 3", review_step3, "--source review"),
+    ("kit-review step 3", review_step3, "at every tier"),
+    ("kit-review step 3", review_step3, "Before committing the fixes"),
+    ("kit-review step 3", review_step3, "`git merge-base <sha> <base>`"),
+    ("kit-review step 3", review_step3, "the commit the previous pass reviewed, the base its re-check bundle used"),
+    ("kit-review step 3", review_step3, "`git show <sha>:<file>`, not in the fixed tree"),
+    ("kit-review step 3", review_step3, "the report's `Not run:` line names each finding not recorded and why"),
+    ("kit-review step 3", review_step3, "`eval.py: added a bug case`"),
+    ("kit-review step 4", review_step4, "record it as a review eval case as step 3 says"),
+    ("kit-follow-pr", follow_pr, "--source escape"),
+    ("review-mining/run.sh", monthly, "escape recall is how often the reviewer rediscovers known escapes"),
+    ("review-mining/run.sh", monthly, "review-caught recall is a regression check on a set biased toward what the "
+                                      "reviewers already find"),
+    ("review-mining/run.sh", monthly, "neither is the review's overall miss rate"),
+    ("docs/framework.md", described, "kit-review records from the bugs it fixes"),
+    ("docs/framework.md", described, "follow-pr records from the bugs that escaped it"),
+) if said not in " ".join(text.split())]  # run.sh's prompt wraps its lines
+add_help = subprocess.run([sys.executable, os.path.join(docs.KIT, "review-mining", "eval.py"), "add", "--help"],
+                          capture_output=True, text=True).stdout
+for where, text in (("kit-review", review_skill), ("kit-follow-pr", follow_pr)):
+    commands = re.findall(r"review-mining/eval\.py add .*?(?=\n\s*```)", text, re.S)
+    if not commands:
+        feeders.append(f"{where} has no `eval.py add` command")
+    feeders += [f"{where} gives eval.py add {flag}, which it doesn't take" for command in commands
+                for flag in sorted(set(re.findall(r"(?<![\w-])--[a-z][a-z-]*", command)))
+                if not re.search(rf"(?<![\w-]){flag}(?![\w-])", add_help)]
+print(("FAIL the review eval feeders:\n     " + "\n     ".join(feeders)) if feeders
+      else "ok   kit-review records the bugs it fixes and follow-pr its escapes with flags eval.py add takes, and the "
+           "monthly job and docs/framework.md read the two sources apart")
+sys.exit(1 if split or cut or stray or one_kind or unnamed or gaps or asked or feeders else 0)

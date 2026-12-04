@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
-"""Replay bugs that got past the review against its reviewers, and clean changes for their false alarms.
+"""Replay known bugs against the review's reviewers, and clean changes for their false alarms.
 
   eval.py add --checkout DIR --sha SHA --base REF --lens LENS --goal "..." --file PATH --line N --summary "..."
+              [--source escape|review]
   eval.py add --checkout DIR --sha SHA --base REF --lens LENS --goal "..." --clean
   eval.py run --model claude|codex [--limit N]
 
-A bug case is a commit that held the bug, the base it was reviewed against and where the bug was. `run` reviews the
-newest N bug and N clean cases as a cross-model first pass does (bundle.sh piped to the model, in a detached worktree
-of the commit): a bug case is a hit when the review's `## Found` names its file within 15 lines of the bug, a match on
-place, not on reason; a clean case counts the Found lines that say Important. Only what comes before the `Suspected,
-not traced` heading is scored: a suspicion the reviewer could not trace is neither a hit nor an alarm. Cases and
-results hold repo paths and bug summaries, so they stay in review-mining/evals/, which git ignores.
+A bug case is a commit that held the bug, the base it was reviewed against, where the bug was and its source: an
+escape got past the review (follow-pr records them, and a line without a source is one), a review case is a bug a
+review confirmed and fixed (kit-review records them). `run` reviews the newest N bug cases of each source and N clean
+cases as a cross-model first pass does (bundle.sh piped to the model, in a detached worktree of the commit), and
+reports recall for the two sources apart: a bug case is a hit when the review's `## Found` names its file within 15
+lines of the bug, a match on place, not on reason; a clean case counts the Found lines that say Important. Only what
+comes before the `Suspected, not traced` heading is scored: a suspicion the reviewer could not trace is neither a hit
+nor an alarm. Cases and results hold repo paths and bug summaries, so they stay in review-mining/evals/, which git
+ignores.
 """
 import argparse
 import collections
@@ -31,6 +35,7 @@ RUNS = os.path.join(EVALS, "runs")
 BUNDLE = os.path.expanduser("~/.agents/skills/kit-review/bundle.sh")
 LENSES = os.path.expanduser("~/.agents/skills/kit-review/lenses.md")
 NEAR = 15  # a reviewer names the line its finding starts on, often the function above the faulty line
+SOURCES = ("escape", "review")
 REVIEW_SECS = 15 * 60
 BUNDLE_SECS = GIT_SECS = 120
 # claude gets the review's cross-model tools; dontAsk refuses the rest instead of falling back to the user's
@@ -97,6 +102,8 @@ def add(args, parser):
     bug = [value is not None for value in (args.file, args.line, args.summary)]
     if (args.clean and any(bug)) or (not args.clean and not all(bug)):
         parser.error("give either --clean, or all of --file, --line and --summary")
+    if args.clean and args.source == "review":
+        parser.error("--source review is for a bug a review caught; a clean case has no bug")
     if git(checkout, "merge-base", "--is-ancestor", commits["base"], commits["sha"]).returncode \
             or commits["base"] == commits["sha"]:
         parser.error(f"--base {args.base!r} isn't an earlier commit of {args.sha}, so there's no change to review")
@@ -111,7 +118,7 @@ def add(args, parser):
     case = {"added": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "kind": "clean" if args.clean else "bug",
             "checkout": checkout, "sha": commits["sha"], "base": commits["base"], "lens": lens, "goal": args.goal}
     if not args.clean:
-        case.update(file=args.file, line=args.line, summary=args.summary)
+        case.update(file=args.file, line=args.line, summary=args.summary, source=args.source)
     # Pinned, or gc prunes the commit once a squash merge deletes its branch; the base is an ancestor, so kept too.
     pinned = git(checkout, "update-ref", f"refs/review-evals/{commits['sha']}", commits["sha"])
     if pinned.returncode:
@@ -192,15 +199,24 @@ def score(case, found):
     return ("hit" if is_hit(found, case) else "miss"), important
 
 
+def source(case):
+    """Where a bug case came from: escape when its line was written before sources were recorded."""
+    return case.get("source") or "escape"
+
+
 def summary(rows):
-    """Per lens: recall over bug cases, Important findings per clean case, errors and skips."""
+    """Per lens: recall over escapes and over review-caught bugs apart, Important findings per clean case, errors and
+    skips."""
     lines = {}
     for lens in sorted({row["lens"] for row in rows}):
         mine = [row for row in rows if row["lens"] == lens]
-        bugs = [row for row in mine if row["result"] in ("hit", "miss")]
         cleans = [row for row in mine if row["result"] == "clean"]
-        hits = sum(row["result"] == "hit" for row in bugs)
-        recall = f"recall {hits}/{len(bugs)}" if bugs else "recall n/a"
+        recalls = []
+        for name, label in (("escape", "escapes"), ("review", "review-caught")):
+            bugs = [row for row in mine if row["result"] in ("hit", "miss") and source(row) == name]
+            hits = sum(row["result"] == "hit" for row in bugs)
+            recalls.append(f"over {label} {hits}/{len(bugs)}" if bugs else f"over {label} n/a")
+        recall = "recall " + ", ".join(recalls)
         alarms = f"{sum(r['important'] for r in cleans) / len(cleans):.1f} Important per clean case" if cleans \
             else "no clean case"
         errors = sum(row["result"] == "error" for row in mine)
@@ -210,12 +226,14 @@ def summary(rows):
 
 
 def newest(cases, limit):
-    """The newest `limit` bug cases and the newest `limit` clean ones, so a run always measures both."""
+    """The newest `limit` bug cases of each source and the newest `limit` clean ones, so a run always measures each:
+    review-caught cases come in after every review, and would otherwise crowd the escapes out."""
     if not limit:
         return cases
-    bugs = [case for case in cases if case["kind"] == "bug"][-limit:]
-    cleans = [case for case in cases if case["kind"] == "clean"][-limit:]
-    return [case for case in cases if any(case is kept for kept in bugs + cleans)]
+    groups = [[case for case in cases if case["kind"] == "bug" and source(case) == name] for name in SOURCES]
+    groups.append([case for case in cases if case["kind"] == "clean"])
+    kept = [case for group in groups for case in group[-limit:]]
+    return [case for case in cases if any(case is one for one in kept)]
 
 
 def run(args):
@@ -242,8 +260,8 @@ def run(args):
             found, error = reviews[change]
             result, important = score(case, found) if found is not None else ("error", 0)
         rows.append({"kit": kit, "sha": case["sha"], "lens": case["lens"], "file": case.get("file"), "line": case.get("line"),
-                     "kind": case["kind"], "result": result, "important": important, "error": error,
-                     "secs": round(time.time() - started)})
+                     "kind": case["kind"], "source": source(case) if case["kind"] == "bug" else None, "result": result,
+                     "important": important, "error": error, "secs": round(time.time() - started)})
         if error:
             print(f"eval.py: {case['sha'][:12]} {case['lens']}: {result}: {error}", file=sys.stderr)
     name = f"{datetime.datetime.now().strftime('%Y-%m-%dT%H%M%S.%f')}-{args.model}.jsonl"
@@ -285,9 +303,12 @@ def main():
     add_cmd.add_argument("--line", type=int)
     add_cmd.add_argument("--summary")
     add_cmd.add_argument("--clean", action="store_true")
+    add_cmd.add_argument("--source", choices=SOURCES, default="escape",
+                         help="escape: a bug that got past the review; review: one a review confirmed and fixed")
     run_cmd = commands.add_parser("run", allow_abbrev=False)
     run_cmd.add_argument("--model", choices=tuple(MODELS), required=True)
-    run_cmd.add_argument("--limit", type=at_least_one, help="the newest N bug cases and the newest N clean ones")
+    run_cmd.add_argument("--limit", type=at_least_one,
+                         help="the newest N bug cases of each source and the newest N clean ones")
     args = parser.parse_args()
     return add(args, add_cmd) if args.command == "add" else run(args)
 
