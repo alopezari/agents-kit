@@ -126,11 +126,16 @@ feeders = [f"{where} doesn't say {said!r}" for where, text, said in (
     ("review-mining/run.sh", monthly, "neither is the review's overall miss rate"),
     ("docs/framework.md", described, "kit-review records from the bugs it fixes"),
     ("docs/framework.md", described, "follow-pr records from the bugs that escaped it"),
+    ("docs/framework.md", described, "kit-validate records for a defect the review read without reporting"),
+    ("docs/framework.md", described, "kit-ship records after a failed post-merge check"),
+    ("review-mining/run.sh", monthly, "by kit-validate for a defect the review read without reporting"),
 ) if said not in " ".join(text.split())]  # run.sh's prompt wraps its lines
 add_help = subprocess.run([sys.executable, os.path.join(docs.KIT, "review-mining", "eval.py"), "add", "--help"],
                           capture_output=True, text=True).stdout
 bug_case_flags = {"--checkout", "--sha", "--base", "--lens", "--goal", "--file", "--line", "--summary"}
-for where, text, source in (("kit-review", review_skill, "review"), ("kit-follow-pr", follow_pr, "escape")):
+ship_skill, validate_skill = read("skills/kit-ship/SKILL.md"), read("skills/kit-validate/SKILL.md")
+for where, text, source in (("kit-review", review_skill, "review"), ("kit-follow-pr", follow_pr, "escape"),
+                            ("kit-ship", ship_skill, "escape"), ("kit-validate", validate_skill, "escape")):
     commands = re.findall(r"review-mining/eval\.py add .*?(?=\n\s*```)", text, re.S)
     if not commands:
         feeders.append(f"{where} has no `eval.py add` command")
@@ -141,6 +146,17 @@ for where, text, source in (("kit-review", review_skill, "review"), ("kit-follow
         feeders += [f"{where}'s eval.py add leaves out {flag}" for flag in sorted(bug_case_flags - flags)]
         if re.findall(r"--source\s+(\S+)", command) != [source]:
             feeders.append(f"{where}'s eval.py add doesn't pass --source {source}")
+escape_help = subprocess.run([sys.executable, os.path.join(docs.KIT, "review-mining", "eval.py"), "escape", "--help"],
+                             capture_output=True, text=True).stdout
+escape_commands = re.findall(r"review-mining/eval\.py escape .*?(?=\n\s*```)", review_skill, re.S)
+if not escape_commands:
+    feeders.append("kit-review has no `eval.py escape` command")
+for command in escape_commands:
+    flags = set(re.findall(r"(?<![\w-])--[a-z][a-z-]*", command))
+    feeders += [f"kit-review gives eval.py escape {flag}, which it doesn't take" for flag in sorted(flags)
+                if not re.search(rf"(?<![\w-]){flag}(?![\w-])", escape_help)]
+    feeders += [f"kit-review's eval.py escape leaves out {flag}"
+                for flag in sorted({"--checkout", "--at", "--lens", "--file", "--line", "--summary"} - flags)]
 print(("FAIL the review eval feeders:\n     " + "\n     ".join(feeders)) if feeders
       else "ok   kit-review records the bugs it fixes and follow-pr its escapes with flags eval.py add takes, and the "
            "monthly job and docs/framework.md read the two sources apart")

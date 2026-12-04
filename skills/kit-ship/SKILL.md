@@ -258,6 +258,13 @@ When the user says the deploy is done, or you ran it, read the verification step
 - **Repo notes:** a trap that cost time in this change (a flaky check, a missing setup step, a deploy surprise) goes into `~/.agents/repos/<repo>/notes.md`, or better, into a check. A deploy, check or rollback step that turned out wrong goes into ship.md.
 - **Worktrees and local branches:** run `~/.agents/bin/prune-merged` from the main checkout. It removes only the worktrees and branches already in origin's default branch that lose nothing, with the spec, reports, evidence and stamps the kit kept for those branches, and says why it keeps the rest; pass its kept lines on to the user.
 
+When a post-merge check failed on a defect of the merged change (not the environment, a flaky step or another change), record it as an escape: the merge commit held the bug, so give its first parent as the base and the file and line as they are in that commit (`git show <merge commit>:<file>`).
+```bash
+~/.agents/review-mining/eval.py add --source escape --checkout . --sha <merge commit> --base <its first parent> \
+  --lens <lens that should have caught it> --goal "<PR title>" --file <path> --line <n> --summary "<the defect in one sentence>"
+```
+It counts as recorded only when the command prints `eval.py: added a bug case` or `that case is already in`; name a case you couldn't record, with why, in the results table.
+
 PR outcomes (merged, reverted) reach the monthly analysis on their own; nothing to log here.
 
 ### What to tell the user

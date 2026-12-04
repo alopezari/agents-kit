@@ -4,11 +4,15 @@
   eval.py add --checkout DIR --sha SHA --base REF --lens LENS --goal "..." --file PATH --line N --summary "..."
               [--source escape|review]
   eval.py add --checkout DIR --sha SHA --base REF --lens LENS --goal "..." --clean
+  eval.py escape --checkout DIR --at REF --lens LENS --file PATH --line N --summary "..." [--goal "..."]
   eval.py run --model claude|codex [--limit N]
 
 A bug case is a commit that held the bug, the base it was reviewed against, where the bug was and its source: an
-escape got past the review (follow-pr records them, and a line without a source is one), a review case is a bug a
-review confirmed and fixed (kit-review records them). `run` reviews the newest N bug cases of each source and N clean
+escape got past the review (follow-pr records them from review comments, kit-review from a bug a merged change
+introduced that this change fixes, kit-validate from a defect the review read without reporting, kit-ship from a
+failed post-merge check; a line without a source is one), a review case is a bug a review confirmed and fixed
+(kit-review records them). `escape` finds the commit for an escape: it blames the line at REF along the first-parent
+history and records the commit that last wrote it against its first parent, as `add --source escape` would. `run` reviews the newest N bug cases of each source and N clean
 cases as a cross-model first pass does (bundle.sh piped to the model, in a detached worktree of the commit), and
 reports recall for the two sources apart: a bug case is a hit when the review's `## Found` names its file within 15
 lines of the bug, a match on place, not on reason; a clean case counts the Found lines that say Important. Only what
@@ -134,6 +138,30 @@ def add(args, parser):
         fh.write(json.dumps(case) + "\n")
     print(f"eval.py: added a {case['kind']} case to {CASES}")
     return 0
+
+
+def escape(args, parser):
+    """Record the line at REF as an escape, at the commit that last wrote it (a merge commit for a pull request)."""
+    at = git(args.checkout, "rev-parse", "--verify", "--quiet", args.at + "^{commit}")
+    if at.returncode:
+        parser.error(f"--at {args.at!r} isn't a commit in {args.checkout}")
+    blame = git(args.checkout, "blame", "--first-parent", "--porcelain", "-L", f"{args.line},{args.line}",
+                at.stdout.strip(), "--", args.file)
+    if blame.returncode:
+        parser.error(f"can't blame {args.file}:{args.line} at {args.at}: {blame.stderr.strip()}")
+    lines = blame.stdout.splitlines()
+    sha, line = lines[0].split()[:2]
+    path = next(text[len("filename "):] for text in lines if text.startswith("filename "))
+    if git(args.checkout, "rev-parse", "--verify", "--quiet", sha + "^1").returncode:
+        parser.error(f"{sha[:12]} wrote {args.file}:{args.line} and has no parent, so there's no change to review")
+    subject, body = git(args.checkout, "log", "-1", "--format=%s%x00%b", sha).stdout.split("\0", 1)
+    title = subject
+    if re.match(r"Merge pull request #\d+ from ", subject):
+        title = next((text.strip() for text in body.splitlines() if text.strip()), subject)
+    print(f"eval.py: {sha[:12]} {title}\n  wrote {path}:{line}")
+    return add(argparse.Namespace(checkout=args.checkout, sha=sha, base=sha + "^1", lens=args.lens,
+                                  goal=args.goal or title, file=path, line=int(line), summary=args.summary, clean=False,
+                                  source="escape"), parser)
 
 
 def found_section(text):
@@ -314,11 +342,22 @@ def main():
     add_cmd.add_argument("--clean", action="store_true")
     add_cmd.add_argument("--source", choices=SOURCES, default="escape",
                          help="escape: a bug that got past the review; review: one a review confirmed and fixed")
+    escape_cmd = commands.add_parser("escape", allow_abbrev=False,
+                                     help="record a bug at the commit that last wrote its line, as an escape")
+    escape_cmd.add_argument("--checkout", required=True)
+    escape_cmd.add_argument("--at", required=True, help="the commit whose tree has the file and line")
+    escape_cmd.add_argument("--lens", required=True)
+    escape_cmd.add_argument("--file", required=True)
+    escape_cmd.add_argument("--line", type=at_least_one, required=True)
+    escape_cmd.add_argument("--summary", required=True)
+    escape_cmd.add_argument("--goal", help="the pull request title of a merge commit, else the commit's subject")
     run_cmd = commands.add_parser("run", allow_abbrev=False)
     run_cmd.add_argument("--model", choices=tuple(MODELS), required=True)
     run_cmd.add_argument("--limit", type=at_least_one,
                          help="the newest N bug cases of each source and the newest N clean ones")
     args = parser.parse_args()
+    if args.command == "escape":
+        return escape(args, escape_cmd)
     return add(args, add_cmd) if args.command == "add" else run(args)
 
 

@@ -353,11 +353,100 @@ def a_failed_review_is_an_error_not_a_miss(base):
     assert "- Correctness: recall over escapes n/a, over review-caught n/a, no clean case, 3 errors" in broken.stdout and "bundle.sh exit 1" in broken.stderr, broken
 
 
+def escape(env, repo, at, file="cart.py", line=60, *more):
+    return evals(env, "escape", "--checkout", repo, "--at", at, "--file", file, "--line", str(line), "--lens", "Correctness",
+                 "--summary", "total off by one", *more)
+
+
+def merged_feature(env, repo, commits):
+    """A branch of three lines in checkout.py merged the way GitHub does, then a pure rename of the file."""
+    git(repo, "switch", "--quiet", "-c", "total-cart", commits["clean2"])
+    with open(os.path.join(repo, "checkout.py"), "w") as fh:
+        fh.write("total = 0\nfor item in cart:\n    total += item.price - 1\n")
+    git(repo, "add", "checkout.py")
+    git(repo, "commit", "--quiet", "-m", "Add the cart total")
+    git(repo, "switch", "--quiet", "main")
+    git(repo, "merge", "--quiet", "--no-ff", "total-cart", "-m", "Merge pull request #7 from dev/total-cart",
+        "-m", "Total the cart")
+    merge = git(repo, "rev-parse", "HEAD")
+    git(repo, "mv", "checkout.py", "basket.py")
+    git(repo, "commit", "--quiet", "-m", "Rename checkout to basket")
+    return merge
+
+
+def records_the_commit_that_last_wrote_a_line(base):
+    env, repo, commits, _ = setup(base)
+    out = escape(env, repo, "HEAD", "cart.py", 60)
+    assert out.returncode == 0 and "eval.py: added a bug case" in out.stdout, out
+    for shown in (commits["hit"][:12], "hit", "cart.py:60"):
+        assert shown in out.stdout, f"it prints the commit, its title, and the place it found, saying {shown!r}: {out.stdout}"
+    (case,) = cases(env)
+    assert (case["source"], case["kind"], case["sha"], case["base"], case["file"], case["line"], case["goal"],
+            case["lens"], case["summary"]) == ("escape", "bug", commits["hit"], commits["base"], "cart.py", 60, "hit",
+                                              "Correctness", "total off by one"), case
+    assert git(repo, "rev-parse", f"refs/review-evals/{commits['hit']}") == commits["hit"], "pinned like add pins"
+    given = escape(env, repo, "HEAD", "cart.py", 100, "--goal", "Count items")
+    assert given.returncode == 0 and cases(env)[-1]["goal"] == "Count items" and cases(env)[-1]["sha"] == commits["miss"], given
+
+
+def records_the_merge_commit_with_the_pull_request_title(base):
+    env, repo, commits, _ = setup(base)
+    merge = merged_feature(env, repo, commits)
+    out = escape(env, repo, "HEAD", "basket.py", 3)
+    assert out.returncode == 0, out
+    (case,) = cases(env)
+    assert (case["sha"], case["base"], case["goal"]) == (merge, commits["clean2"], "Total the cart"), \
+        f"the merge commit against its first parent, titled by the PR and not by `Merge pull request`: {case}"
+    assert "Total the cart" in out.stdout and "checkout.py:3" in out.stdout, out.stdout
+    assert (case["file"], case["line"]) == ("checkout.py", 3), \
+        f"the path the merge commit knows, though HEAD renamed the file: {case}"
+
+
+def a_second_run_adds_nothing(base):
+    env, repo, commits, _ = setup(base)
+    assert escape(env, repo, "HEAD").returncode == 0
+    again = escape(env, repo, "HEAD")
+    assert again.returncode == 0 and "that case is already in" in again.stdout, again
+    assert len(cases(env)) == 1, cases(env)
+
+
+def refuses_a_line_it_cant_place(base):
+    env, repo, commits, _ = setup(base)
+    assert add_bug(env, repo, commits["hit"], commits["base"], 60).returncode == 0
+    path = os.path.join(env["HOME"], ".agents", "review-mining", "evals", "cases.jsonl")
+    before = open(path).read()
+    refused = {
+        "a commit with no parent": escape(env, repo, "HEAD", "cart.py", 5),
+        "a REF that isn't a commit": escape(env, repo, "no-such-ref"),
+        "a file not in REF": escape(env, repo, "HEAD", "missing.py", 1),
+        "a line past the end": escape(env, repo, "HEAD", "cart.py", 201),
+        "line 0": escape(env, repo, "HEAD", "cart.py", 0),
+    }
+    for why, out in refused.items():
+        assert out.returncode != 0 and out.stderr.strip(), f"{why} is refused with a reason: {out}"
+        assert "added a bug case" not in out.stdout, why
+    assert "no parent" in refused["a commit with no parent"].stderr, refused["a commit with no parent"]
+    assert open(path).read() == before, "a refusal writes nothing"
+    pinned = git(repo, "for-each-ref", "--format=%(objectname)", "refs/review-evals/").split()
+    assert pinned == [commits["hit"]], f"nor pins the commit it found: {pinned}"
+
+
+def a_failed_pin_writes_nothing(base):
+    env, repo, commits, _ = setup(base)
+    git(repo, "update-ref", "refs/review-evals", commits["base"])  # a ref where the pins' directory goes
+    out = escape(env, repo, "HEAD")
+    assert out.returncode != 0 and "couldn't pin" in out.stderr, out
+    assert "added a bug case" not in out.stdout and cases(env) == [], "a case whose commit isn't pinned isn't recorded"
+
+
 for test in kit_home.selected((adds_each_case_once, refuses_cases_it_cant_replay, scores_hits_misses_and_false_alarms,
                                scores_only_what_comes_before_the_suspected_heading,
                                cases_with_the_same_review_share_one_pass, a_worktree_left_behind_is_an_error,
                                a_failed_review_is_an_error_not_a_miss, refuses_a_limit_below_one,
-                               records_where_a_bug_came_from, reports_recall_per_source_and_limits_each)):
+                               records_where_a_bug_came_from, reports_recall_per_source_and_limits_each,
+                               records_the_commit_that_last_wrote_a_line,
+                               records_the_merge_commit_with_the_pull_request_title, a_second_run_adds_nothing,
+                               refuses_a_line_it_cant_place, a_failed_pin_writes_nothing)):
     base = tempfile.mkdtemp(prefix="agents-test-review-eval-")
     try:
         test(base)
