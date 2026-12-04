@@ -664,6 +664,29 @@ out=$(HOME="$home" AGENTS_SKIP_LAUNCHD=1 "$kit/install.sh" --yes 2>&1)
 chmod 755 "$home/.pi/agent/extensions"
 check "a link it can't remove is a warning naming it, and the run goes on" \
   'grep -q "warn  couldn.t remove $home/.pi/agent/extensions/agents-kit.ts" <<<"$out" && [ ! -L "$home/.pi/agent/AGENTS.md" ] && grep -qx "Done." <<<"$out"'
+# The global instructions are instructions.md: a root AGENTS.md or CLAUDE.md would load them twice in the kit's repository.
+instruction_links=("$home/.claude/CLAUDE.md" "$home/.codex/AGENTS.md")
+mkdir -p "$home/.claude" "$home/.codex"
+instructions_linked() {
+  local path; for path in "${instruction_links[@]}"; do
+    [ "$(readlink "$path")" = "$kit/instructions.md" ] && grep -qx "# Global instructions" "$path" || return 1
+  done
+}
+rm -f "${instruction_links[@]}"
+HOME="$home" AGENTS_SKIP_LAUNCHD=1 "$kit/install.sh" --yes >/dev/null 2>&1
+check "install links both harnesses' instructions to instructions.md, and the kit's root has no AGENTS.md or CLAUDE.md" \
+  'instructions_linked && [ ! -e "$kit/AGENTS.md" ] && [ ! -e "$kit/CLAUDE.md" ]'
+# An older kit linked both to the root AGENTS.md, which a pull without an install leaves missing.
+for path in "${instruction_links[@]}"; do ln -sfn "$kit/AGENTS.md" "$path"; done
+doctor=$(HOME="$home" AGENTS_SKIP_LAUNCHD=1 "$kit/install.sh" --doctor 2>&1)
+check "--doctor warns about each link to the old AGENTS.md, and leaves both" \
+  'grep -qF "warn  $home/.claude/CLAUDE.md should link to $kit/instructions.md" <<<"$doctor" \
+   && grep -qF "warn  $home/.codex/AGENTS.md should link to $kit/instructions.md" <<<"$doctor" \
+   && [ "$(readlink "$home/.claude/CLAUDE.md")" = "$kit/AGENTS.md" ] && [ "$(readlink "$home/.codex/AGENTS.md")" = "$kit/AGENTS.md" ]'
+out=$(HOME="$home" AGENTS_SKIP_LAUNCHD=1 "$kit/install.sh" --yes 2>&1)
+check "install replaces both links to the old AGENTS.md with links to instructions.md" \
+  'instructions_linked && grep -qF "fix   $home/.claude/CLAUDE.md -> $kit/instructions.md" <<<"$out" \
+   && grep -qF "fix   $home/.codex/AGENTS.md -> $kit/instructions.md" <<<"$out"'
 # Back to the kit's own list: the uninstall checks below count links into the kit.
 echo "$external_before" > "$kit/skills.external"
 rm -f "$kit/skills/chosen" "$home/.claude/skills/chosen" "$home/.codex/skills/chosen"
@@ -786,6 +809,8 @@ basename "$stuck" .plist > "$home/stuck"
 pi_links  # a machine that never ran install.sh again after Pi support went
 out=$(HOME="$home" "$kit/uninstall.sh" --yes 2>&1)
 check "uninstall.sh --yes removes every link into the kit, Pi's from an older install too" '[ "$(kit_links)" = 0 ] && [ ! -L "$home/.pi/agent/AGENTS.md" ]'
+check "the instructions links to instructions.md among them" \
+  '! [ -L "$home/.claude/CLAUDE.md" ] && ! [ -L "$home/.codex/AGENTS.md" ] && grep -qF "$home/.claude/CLAUDE.md (link to instructions.md)" <<<"$out"'
 check "and the kit plugin with its marketplace" '[ -z "$(market_path)" ] && [ "$(kit_plugin_state)" = absent ]'
 check "and the kit's hooks and status line from Claude Code and Codex" \
   '! grep -qF "/.agents/" "$S" "$home/.codex/hooks.json"'
@@ -802,6 +827,10 @@ check "and printing no errors" '! echo "$out" | grep -qiE "unbound|error|No such
 : > "$home/stuck"
 check "a second run removes the job that was still loaded, then finds nothing" \
   'HOME="$home" "$kit/uninstall.sh" --yes >/dev/null 2>&1 && HOME="$home" "$kit/uninstall.sh" --yes 2>&1 | grep -q "Nothing of the kit is wired in"'
+for path in "${instruction_links[@]}"; do ln -sfn "$kit/AGENTS.md" "$path"; done
+out=$(HOME="$home" "$kit/uninstall.sh" --yes 2>&1)
+check "uninstall.sh removes instructions links an older kit made to its AGENTS.md, now missing" \
+  '! [ -L "$home/.claude/CLAUDE.md" ] && ! [ -L "$home/.codex/AGENTS.md" ] && grep -qF "$home/.codex/AGENTS.md (link to AGENTS.md)" <<<"$out"'
 HOME="$home" claude plugin marketplace add "$home/other-market" >/dev/null 2>&1
 out=$(HOME="$home" "$kit/uninstall.sh" --yes 2>&1)
 check "a marketplace named agents-kit that isn't the kit is left to its owner" \

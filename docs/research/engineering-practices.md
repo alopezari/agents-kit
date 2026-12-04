@@ -1,10 +1,10 @@
 # Practices from real engineers, applied to coding agents
 
-Working list for deciding what goes into `~/.agents/AGENTS.md`. Each practice has:
+Working list for deciding what goes into `~/.agents/instructions.md`. Each practice has:
 - **Rule:** phrased so an agent can follow it and a reviewer can check it.
 - **Source:** who it comes from.
 - **Why for agents:** the typical agent failure it corrects.
-- **Status:** ✅ already in AGENTS.md · ➕ candidate · 🔧 better enforced by tooling than prose.
+- **Status:** ✅ already in instructions.md · ➕ candidate · 🔧 better enforced by tooling than prose.
 
 Filter: only practices that change the behavior of a current model. Principles models already follow unprompted, or that are too vague to check ("clean code", "SOLID"), are out.
 

@@ -93,7 +93,7 @@ function main() {
     harnesses: match(framework, /\*\*(\d+) harnesses\*\*/, "the harness count"),
     guard_rules: String(guardRules),
     stacks: match(framework, /\*\*(\d+) stacks\*\*/, "the stack count"),
-    review_comments: match(read("AGENTS.md"), /analysis of ~([\d,]+) human code-review comments/, "the review comment count"),
+    review_comments: match(read("instructions.md"), /analysis of ~([\d,]+) human code-review comments/, "the review comment count"),
     // The landing page shows seven rules by name.
     more_rules: String(guardRules - 7),
   };

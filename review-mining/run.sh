@@ -1,6 +1,6 @@
 #!/bin/bash
 # Monthly review mining: fetch new human review comments, have Claude classify
-# them and propose AGENTS.md changes as a diff. Never edits AGENTS.md itself.
+# them and propose instructions.md changes as a diff. Never edits instructions.md itself.
 set -euo pipefail
 
 # Resolved: Claude Code matches its permission rules against a file's resolved path, and ~/.agents may be a link.
@@ -72,7 +72,7 @@ Inputs (read them from disk):
 - $RUN/comments.jsonl: $COUNT human review comments from GitHub since $SINCE (id, repo, pr, path, reviewer, body, hunk).
 - $RUN/agent-prs.txt: "repo pr" lines for PRs whose description says an AI agent wrote them.
 - $BASE/taxonomy.md: category codes.
-- $HOME/.agents/AGENTS.md: the current global instructions.
+- $HOME/.agents/instructions.md: the current global instructions.
 - $HOME/.agents/research/review-findings.md: the previous analysis, when a profile provides one.
 - $HOME/.agents/logs/hooks.jsonl: every hook block/nudge (hook, decision, session, cwd, detail).
 - $HOME/.agents/logs/quality.jsonl: one line per review lens or test type run (tier, findings/confirmed or issues, secs, model, for a lens the outcomes of its findings, and for a test "flake": true when it hit a flake), per escape follow-pr logged, per branch rename (kind "rename": name is the old branch, to the new one; not a perspective), and per push to an open PR (kind "pr": name is the PR number, with that change's size, tests touched and deleted, verify verdict, red check, diff coverage, weakened tests and structure: complexity added and removed, new clones; outcomes.json joins the last one before the merge to each PR as its signals), and per decision page written with CI settled (kind "merge-shadow": name is the PR number, with its head, verdict, tier, would_merge and the reasons a fixed auto-merge rule would not have merged it; outcomes.json's merge_shadow sets them against what happened).
@@ -100,7 +100,7 @@ Steps:
    b. a deterministic check: a semgrep rule in $HOME/.agents/repos/_shared/wordpress.semgrep.yml or a repo's verify script under $HOME/.agents/repos/ (write each rule to $RUN/rules/<name>.yml, a synthetic example it must flag to $RUN/rules/<name>.bad.<ext> and one it must not flag to $RUN/rules/<name>.good.<ext>, and put the rule in the proposal as a diff. You can't run semgrep: when you finish, run.sh checks each rule against its examples and adds the results to the proposal. Never edit the kit's files);
    c. a regression or property test the team could add;
    d. required evidence in the review lenses ($HOME/.agents/skills/kit-review/lenses.md);
-   e. a sentence in AGENTS.md, only when nothing above fits. Keep AGENTS.md short.
+   e. a sentence in instructions.md, only when nothing above fits. Keep instructions.md short.
 4. From quality.jsonl, add a short "Review and test perspectives" section: per lens and test type, how often triage selected it, findings vs confirmed findings, and time. Take the test-type counts from test-types.json, not from quality.jsonl's raw names: per canonical type, runs, runs with an issue, issues and time (secs covers only its timed_runs: give time per timed run, and how many runs logged none), with flaky runs reported separately (a flake is a test that failed, then passed on a rerun without a code change, and is never an issue: a flaky run counts as a run with an issue only when it also found a real one), and name any unknown types it lists. If test-types.json is missing, say test statistics are unavailable and point at $RUN/test-types.log. The spec lens is the spec's second reading: it runs with every spec, not from triage, so it has no trigger to tighten. Lines named correctness-recheck are the review's re-check rounds, not triage selections: report them apart from correctness. Its lines carry the spec's number of acceptance criteria: set specs outside 3–6 against the rest by C.requirement escapes on the same branch, and propose making the lint fail outside that range only when the gap shows across several PRs. Lines logged since the Change map existed also carry map_items, its number of items (0 for none): compare confirmed Correctness findings per PR with a map against PRs without one, joining a spec logged on a session branch to its PR through the rename lines, and leave out lines without the field. Lens lines with a "shared" field measure the cross-model pass: from those lines only, per lens and per reviewer role (harness claude-code with model codex is Codex as the second reader; harness codex with model claude the reverse), give each family's confirmed findings the other didn't report (confirmed minus shared) and minutes per such finding, writing "none unique" instead of dividing by zero; a line without the field is unknown overlap, never zero. Lens lines logged since outcomes existed carry an outcomes object (not the merged-PR outcomes of outcomes.json), what became of each finding (fixed, wrong, intentional, minor, pre-existing, open, uncertain): per lens and model, over the lines that carry it, give the noise rate (the sum of wrong plus intentional over the sum of findings), the pre-existing share and the minor share over the same sum, n/a when that sum is 0, and how many lines had no outcomes. A lens or model whose noise stays high across several PRs gets a proposed fix to its questions in lenses.md; a high pre-existing share means reviewers read old code instead of the change. Recommend dropping or merging a perspective with no confirmed findings over ~20 runs, and tightening a trigger (in ~/.agents/bin/triage) that fires often with nothing found. Propose these as diffs.
    Also from quality.jsonl, add a short "Spec risk predictions" section: per branch, its lens and test rows' spec_tier and diff_tier (rows without a spec_tier had no prediction), how often the diff came out above the spec, by tier pair, with example branches. A spec "low" under a "standard" diff is expected for a small behavior change; a diff "high" under a lower spec is a missed prediction. When one pair keeps recurring, propose a change to the tier rules in kit-spec's SKILL.md.
    From build-ab.jsonl and sessions-all.json, add a short "Build model A/B" section: the first build of a change goes to
@@ -188,9 +188,9 @@ Steps:
    high <=45), user corrections right after a kit step (spec, review, validate, a hook), and repeated health-report
    problems. For each, propose the smallest fix: narrow a rule, fix a tool, change a budget, or drop a step.
    End with "What works": the kit steps with evidence of catching real problems, so they are not removed by mistake.
-5. Write $RUN/proposal.md in English: a short summary, the numbers, the evidence for each proposed change with 2-3 example comment ids, and the proposed change as a unified diff against $HOME/.agents/AGENTS.md. If nothing is worth changing, say so.
+5. Write $RUN/proposal.md in English: a short summary, the numbers, the evidence for each proposed change with 2-3 example comment ids, and the proposed change as a unified diff against $HOME/.agents/instructions.md. If nothing is worth changing, say so.
 
-Do not edit AGENTS.md or any file outside $RUN. Do not call GitHub or any other remote service. Never name reviewers.
+Do not edit instructions.md or any file outside $RUN. Do not call GitHub or any other remote service. Never name reviewers.
 EOF
 
 cd "$RUN"

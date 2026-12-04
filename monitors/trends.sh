@@ -17,7 +17,7 @@ codex_model=$(grep -E '^(model|model_reasoning_effort) *=' "$HOME/.codex/config.
 prompt=$(cat <<PROMPT
 You are scouting for changes that matter to a personal coding-agent kit. Today is $(date +%F).
 
-The kit lives in $K (read README.md first, then AGENTS.md, skills/*/SKILL.md, hooks/, bin/, install.sh as needed).
+The kit lives in $K (read README.md first, then instructions.md, skills/*/SKILL.md, hooks/, bin/, install.sh as needed).
 It runs the same instructions, skills and hooks on Claude Code and Codex CLI.
 Work context from the user's profiles:
 $context
@@ -44,7 +44,7 @@ Write the report in English, as Markdown, and print it as your final answer and 
 - "## Already in the kit": one line per candidate you left out for that reason, with the file:line that shows it.
 - "## Breaking or risky changes": anything that could make a hook, adapter or skill silently stop working, with the file it affects.
 - "## New models": if a new model shipped for any harness, recommend re-running the prompt audit
-  (/claude-api prompt-audit on AGENTS.md and skills/) and say what to test.
+  (/claude-api prompt-audit on instructions.md and skills/) and say what to test.
 - "## Watch list": things too early to adopt.
 Every claim needs a link. Mark anything you could not confirm. Propose; never edit files.
 PROMPT

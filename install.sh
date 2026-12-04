@@ -141,7 +141,7 @@ version=$(cat "$KIT/VERSION")
 echo "agents-kit $version"
 echo "Profiles"
 # A profile is layered in by symlinks into the kit's git-ignored slots, so every path the hooks,
-# skills and AGENTS.md use stays the same with or without it.
+# skills and instructions.md use stays the same with or without it.
 if [ -n "$NEW_PROFILE" ]; then
   current=$(readlink "$KIT/profiles/$(basename "$NEW_PROFILE")" 2>/dev/null || true)
   [ -n "$current" ] && [ "$current" != "$NEW_PROFILE" ] \
@@ -386,7 +386,7 @@ status_line_runner() {
 
 if command -v claude >/dev/null || [ -d "$HOME/.claude" ]; then
   echo "Claude Code"
-  link "$KIT/AGENTS.md" "$HOME/.claude/CLAUDE.md"
+  link "$KIT/instructions.md" "$HOME/.claude/CLAUDE.md"
   skills "$HOME/.claude/skills"
   S="$HOME/.claude/settings.json"; settings_file "$S" '{}'
   if usable_json "$S" "the baseline settings, the kit's hooks, the status line and the kit plugin"; then
@@ -422,7 +422,7 @@ if command -v codex >/dev/null || [ -d "$HOME/.codex" ]; then
     fi
     warn "codex does not run ($(head -1 <<<"$codex_out")): the review's cross-model pass and the spec's second reading need it. Reinstall Codex or relink it."
   fi
-  link "$KIT/AGENTS.md" "$HOME/.codex/AGENTS.md"
+  link "$KIT/instructions.md" "$HOME/.codex/AGENTS.md"
   skills "$HOME/.codex/skills"
   H="$HOME/.codex/hooks.json"; settings_file "$H" '{"hooks":{}}'
   baseline "$HOME/.codex/config.toml" "$KIT/adapters/codex/config.baseline.toml"
