@@ -19,9 +19,9 @@ jobs:
     # The kit targets macOS: launchd, BSD tools, Homebrew.
     runs-on: macos-latest
     timeout-minutes: 30
-    # The three slowest sections get a runner each; rest is everything else, so a new section runs without editing this.
-    # decision-report has one because its tests run in a pool: on a 3-core runner tests/run.sh starts it only once
-    # nothing else is running, which took rest to 24 minutes.
+    # hooks, install and decision-report get a runner each; rest is everything else, so a new section runs without
+    # editing this. decision-report has one because its tests run in a pool: on a 3-core runner tests/run.sh starts a
+    # pooled section only once nothing else is running, which took rest to 24 minutes.
     strategy:
       fail-fast: false
       matrix:
