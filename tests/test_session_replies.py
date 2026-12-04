@@ -52,8 +52,8 @@ for pattern in READ_OR_PUBLISHED:
         failed += [f"{os.path.relpath(path, KIT)}:{n}: {line.strip()[:110]}" for n, line in enumerate(lines, 1)
                    if AS_HEADING.search(line)]
 
-agents = open(os.path.join(KIT, "instructions.md")).read()
-communication = agents.split("\n## Communication", 1)[1].split("\n## ", 1)[0]
+instructions = open(os.path.join(KIT, "instructions.md")).read()
+communication = instructions.split("\n## Communication", 1)[1].split("\n## ", 1)[0]
 failed += [f"instructions.md Communication: {line.strip()[:110]}" for line in communication.splitlines()
            if PLAIN.search(line)]
 print(("FAIL a fixed reply heading is still named:\n     " + "\n     ".join(failed)) if failed

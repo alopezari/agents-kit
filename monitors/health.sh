@@ -73,6 +73,10 @@ for tpl in "$K"/launchd/*.plist "$K"/profiles/*/launchd/*.plist; do
   seen+="$label "
   launchctl list "$label" >/dev/null 2>&1 || problems+=("launchd job $label is not loaded; run ~/.agents/install.sh.")
 done
+for link in "$HOME/.claude/CLAUDE.md" "$HOME/.codex/AGENTS.md"; do
+  [ -L "$link" ] && [ ! -e "$link" ] \
+    && problems+=("$link links to $(readlink "$link"), which is missing: sessions load no global instructions; run ~/.agents/install.sh.")
+done
 [ -s "$K/monitors/state/review-mining.err.log" ] && [ "$(days_since "$K/monitors/state/review-mining.err.log")" -lt 8 ] \
   && notes+=("review-mining wrote to its error log this week: $(tail -1 "$K/monitors/state/review-mining.err.log")")
 

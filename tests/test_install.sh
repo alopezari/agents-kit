@@ -675,7 +675,7 @@ instructions_linked() {
 rm -f "${instruction_links[@]}"
 HOME="$home" AGENTS_SKIP_LAUNCHD=1 "$kit/install.sh" --yes >/dev/null 2>&1
 check "install links both harnesses' instructions to instructions.md, and the kit's root has no AGENTS.md or CLAUDE.md" \
-  'instructions_linked && [ ! -e "$kit/AGENTS.md" ] && [ ! -e "$kit/CLAUDE.md" ]'
+  'instructions_linked && [ ! -e "$kit/AGENTS.md" ] && [ ! -L "$kit/AGENTS.md" ] && [ ! -e "$kit/CLAUDE.md" ] && [ ! -L "$kit/CLAUDE.md" ]'
 # An older kit linked both to the root AGENTS.md, which a pull without an install leaves missing.
 for path in "${instruction_links[@]}"; do ln -sfn "$kit/AGENTS.md" "$path"; done
 doctor=$(HOME="$home" AGENTS_SKIP_LAUNCHD=1 "$kit/install.sh" --doctor 2>&1)
@@ -810,7 +810,8 @@ pi_links  # a machine that never ran install.sh again after Pi support went
 out=$(HOME="$home" "$kit/uninstall.sh" --yes 2>&1)
 check "uninstall.sh --yes removes every link into the kit, Pi's from an older install too" '[ "$(kit_links)" = 0 ] && [ ! -L "$home/.pi/agent/AGENTS.md" ]'
 check "the instructions links to instructions.md among them" \
-  '! [ -L "$home/.claude/CLAUDE.md" ] && ! [ -L "$home/.codex/AGENTS.md" ] && grep -qF "$home/.claude/CLAUDE.md (link to instructions.md)" <<<"$out"'
+  '! [ -L "$home/.claude/CLAUDE.md" ] && ! [ -L "$home/.codex/AGENTS.md" ] && grep -qF "$home/.claude/CLAUDE.md (link to instructions.md)" <<<"$out" \
+   && grep -qF "$home/.codex/AGENTS.md (link to instructions.md)" <<<"$out"'
 check "and the kit plugin with its marketplace" '[ -z "$(market_path)" ] && [ "$(kit_plugin_state)" = absent ]'
 check "and the kit's hooks and status line from Claude Code and Codex" \
   '! grep -qF "/.agents/" "$S" "$home/.codex/hooks.json"'
@@ -830,7 +831,8 @@ check "a second run removes the job that was still loaded, then finds nothing" \
 for path in "${instruction_links[@]}"; do ln -sfn "$kit/AGENTS.md" "$path"; done
 out=$(HOME="$home" "$kit/uninstall.sh" --yes 2>&1)
 check "uninstall.sh removes instructions links an older kit made to its AGENTS.md, now missing" \
-  '! [ -L "$home/.claude/CLAUDE.md" ] && ! [ -L "$home/.codex/AGENTS.md" ] && grep -qF "$home/.codex/AGENTS.md (link to AGENTS.md)" <<<"$out"'
+  '! [ -L "$home/.claude/CLAUDE.md" ] && ! [ -L "$home/.codex/AGENTS.md" ] && grep -qF "$home/.claude/CLAUDE.md (link to AGENTS.md)" <<<"$out" \
+   && grep -qF "$home/.codex/AGENTS.md (link to AGENTS.md)" <<<"$out"'
 HOME="$home" claude plugin marketplace add "$home/other-market" >/dev/null 2>&1
 out=$(HOME="$home" "$kit/uninstall.sh" --yes 2>&1)
 check "a marketplace named agents-kit that isn't the kit is left to its owner" \
