@@ -75,7 +75,7 @@ Inputs (read them from disk):
 - $HOME/.agents/AGENTS.md: the current global instructions.
 - $HOME/.agents/research/review-findings.md: the previous analysis, when a profile provides one.
 - $HOME/.agents/logs/hooks.jsonl: every hook block/nudge (hook, decision, session, cwd, detail).
-- $HOME/.agents/logs/quality.jsonl: one line per review lens or test type run (tier, findings/confirmed or issues, secs, model, for a lens the outcomes of its findings, and for a test "flake": true when it hit a flake), per escape follow-pr logged, per branch rename (kind "rename": name is the old branch, to the new one; not a perspective), and per push to an open PR (kind "pr": name is the PR number, with that change's size, tests touched and deleted, verify verdict, red check, diff coverage, weakened tests and structure: complexity added and removed, new clones; outcomes.json joins the last one before the merge to each PR as its signals).
+- $HOME/.agents/logs/quality.jsonl: one line per review lens or test type run (tier, findings/confirmed or issues, secs, model, for a lens the outcomes of its findings, and for a test "flake": true when it hit a flake), per escape follow-pr logged, per branch rename (kind "rename": name is the old branch, to the new one; not a perspective), and per push to an open PR (kind "pr": name is the PR number, with that change's size, tests touched and deleted, verify verdict, red check, diff coverage, weakened tests and structure: complexity added and removed, new clones; outcomes.json joins the last one before the merge to each PR as its signals), and per decision page written with CI settled (kind "merge-shadow": name is the PR number, with its head, verdict, tier, would_merge and the reasons a fixed auto-merge rule would not have merged it; outcomes.json's merge_shadow sets them against what happened).
 - $HOME/.agents/logs/build-ab.jsonl: A/B test of the build's model (one assign event per branch: repo, branch, tier, model, harness).
 - $RUN/sessions.json: my last 200 agent sessions (harness, model, effort, tokens, advisor_calls, prompts, correction_signals).
 - $RUN/sessions-all.json: the same for every session, read for the A/B's builds.
@@ -154,6 +154,15 @@ Steps:
      first review, real follow-ups) between baseline and since_kit, with the PR counts. Few PRs since the kit make
      any difference noise; say so instead of drawing a conclusion. The baseline counts every PR; the kit numbers can't
      beat it by excluding hard ones.
+   Add a "Merge shadow" section from merge_shadow in outcomes.json: whether a fixed auto-merge rule would have merged
+   each PR without me, set against what happened. Report coverage first (recorded_prs and lines, how many would and
+   would not merge, and how many are unread: an unread PR is never agreement or a clean outcome). Then the agreement
+   (would merge and merged at the recorded head) and the disagreements: would merge but merged at a later head or
+   closed without a merge, and would not merge but merged at the recorded head with no follow-up (missed), with the
+   count per reason. List the would-merge PRs with a confirmed escape or a fix or revert candidate apart, by URL, judging
+   each candidate as the Escapes section does, never folded into the agreement count. Say what the data supports and
+   how many PRs it rests on; a handful proves nothing. You never recommend switching a real auto-merge on: that
+   decision is mine, from this evidence.
    Add a "Review evals" section from evals.txt: per model and lens, the two recalls and Important findings per clean
    case beside the previous run's, and which sets of cases (escapes, review-caught, clean) were the same. Read the
    two recalls apart, never summed: escape recall is how often the reviewer rediscovers known escapes; review-caught

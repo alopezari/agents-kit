@@ -11,8 +11,9 @@ as a lens matrix and regressions as a matrix; a fact the notes leave out is left
 follows the system's light or dark theme. A check that failed or did not run shows its outcome open and its
 log, video and script folded below it. Figures the notes name are embedded in place, and an SVG is only ever an image. An animated figure is a scene file: its allowlisted shapes, text and timing are validated and compiled here into inline SVG and CSS,
 with no-script controls, and a refused one costs only that figure. References
-link: the PR, its commits and file:line to GitHub, https URLs, and local reports and evidence by file://. A branch that
-answers a question instead of shipping a change gets the investigation page, below.
+link: the PR, its commits and file:line to GitHub, https URLs, and local reports and evidence by file://. Once the PR's
+CI has a result, it logs a merge-shadow line to quality.jsonl: whether a fixed auto-merge rule would have merged it,
+and why not; it merges nothing. A branch that answers a question instead of shipping a change gets the investigation page, below.
 
 When the decision notes hold a `Mode: investigation` line outside fenced blocks, it writes the investigation page
 instead, for a branch that answers a question rather than ships a change, in the change page's look and themes. Its
@@ -40,6 +41,18 @@ message, url, repo, pr, verdict, ci). Each channel is cut at 10 seconds and its 
 its printed path and the exit code don't depend on them. The last event (PR, head, verdict, CI) and the channels it
 reached are kept beside the page, under its name with .notice.json for .html: an unchanged event isn't sent again, a
 failed channel is tried again on the next write.
+
+At the same moment it appends a "merge-shadow" line to the kit's logs/quality.jsonl (ts, host, owner/repo as remote,
+PR number as name, head, verdict, tier, would_merge, reasons), unless the PR's last such line has the same head,
+would_merge and reasons. It merges, pushes and reverts nothing. would_merge is true only when every condition holds,
+each failing one a reason: the host/owner is in a profile's personal-repos.txt (else "shared repository"), the
+verdict is Ready to merge ("verdict: <verdict>"), CI and verify passed ("ci: <word>", "verify: <word>"), the review
+stamp is current and the validation's current or not needed ("review: <word>", "validation: <word>"), and no Not
+proven gap, decision or Open finding is left ("not proven: <n>", "decisions: <n>", "open findings: <n>"). Only when
+all of them hold does it run ~/.agents/bin/triage --json (cut at 60 seconds): a tier other than low is "tier: <tier>",
+a failing triage "tier: unknown"; otherwise the tier is null. A failing triage or append is one line on stderr; the
+page, its printed path and the exit code don't change, and the next page write tries the line again. It reads
+GitHub only through the page's own calls. review-mining/outcomes.py sets these calls against what happened.
 """
 import base64
 import contextlib
@@ -56,6 +69,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.parse
 from types import SimpleNamespace
 
@@ -63,6 +77,7 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "hooks"))
 import phase_switches  # noqa: E402
 import review_stamp  # noqa: E402
+from design_files import personal_owners  # noqa: E402
 
 sys.dont_write_bytecode = True  # loading the scripts below would leave bin/__pycache__ behind
 
@@ -218,6 +233,7 @@ CI_NOTICES = {"PASS": ("passed", "CI passed"), "FAIL": ("failed", "CI failed"), 
               "CI phase off": ("off", "CI phase switched off")}  # the CI words a decision waits for: the notice's `ci` and its text
 DESKTOP_NOTICE = ("-e", "on run argv", "-e", "display notification (item 2 of argv) with title (item 1 of argv)", "-e", "end run", "--")
 PROFILES = os.environ.get("AGENTS_PROFILES_DIR") or os.path.expanduser("~/.agents/profiles")
+TRIAGE_TIMEOUT = 60  # as quality-log waits for it
 
 
 def esc(text):
@@ -3063,7 +3079,7 @@ def build(page_path, evidence):
     for kind in kinds:
         texts[kind], whys[kind] = read_report(paths[kind])
     if texts["decision-notes"] is not None and review_stamp.is_investigation(texts["decision-notes"]):
-        return build_investigation(page_path, page, off, phases_error, paths, texts, whys), None
+        return build_investigation(page_path, page, off, phases_error, paths, texts, whys), None, None
     c = read_change(page, page_path, evidence, off, phases_error, paths, texts, whys)
     c.changed = changed_files(c.base)
 
@@ -3088,7 +3104,9 @@ def build(page_path, evidence):
     title = c.notes_title or (c.pr["title"] if c.pr else None) or (c.spec_title.group(1) if c.spec_title else c.branch)
     change = f'<section class="sec"><h2>The change</h2><div class="ps">{problem}{fix}</div>{drawn}</section>'
     main = hero(c, title, stops, calls, notes) + change + testing + review + limits + decide
-    return change_document(title, main, change_footer(c), c.page.scene_style()), notice_event(c, verdict_of_change(stops, calls))
+    verdict = verdict_of_change(stops, calls)
+    notice = notice_event(c, verdict)
+    return change_document(title, main, change_footer(c), c.page.scene_style()), notice, (c, verdict) if notice else None
 
 
 def page_head(title, style):
@@ -3657,6 +3675,78 @@ def notice_event(c, verdict):
     return payload, {"pr": c.pr["number"], "head": c.pr["headRefOid"], "verdict": verdict, "ci": ci}
 
 
+def triage_tier():
+    """The change's tier as `triage --json` gives it. Raises RuntimeError when triage fails."""
+    try:
+        out = subprocess.run([os.path.expanduser("~/.agents/bin/triage"), "--json"], capture_output=True, text=True, timeout=TRIAGE_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise RuntimeError(f"triage didn't run: {error}") from None
+    if out.returncode:
+        said = out.stderr.strip().splitlines()
+        raise RuntimeError(f"triage exited {out.returncode}" + (f": {said[-1]}" if said else ""))
+    try:
+        tier = json.loads(out.stdout)["tier"]
+    except (ValueError, KeyError, TypeError):
+        tier = None
+    if not isinstance(tier, str):
+        raise RuntimeError("triage printed no tier")
+    return tier
+
+
+def merge_shadow_call(c, verdict):
+    """(the triage tier or None, each reason a fixed auto-merge rule would not merge the PR), the PR merging when there is none.
+    Triage runs only once every other condition holds."""
+    url = quality_log_cli.PR_URL.match(c.pr.get("url") or "")
+    try:
+        personal = bool(url) and f'{url["host"]}/{url["remote"].partition("/")[0]}'.lower() in personal_owners()
+    except (OSError, UnicodeDecodeError):  # a profile that can't be read can't show the repository is personal
+        personal = False
+    reasons = [] if personal else ["shared repository"]
+    if verdict != "Ready to merge":
+        reasons.append(f"verdict: {verdict}")
+    if c.ci_word != "PASS":
+        reasons.append(f"ci: {c.ci_word}")
+    if c.verify_word != "PASS":
+        reasons.append(f"verify: {c.verify_word or 'missing'}")
+    if c.stamps["review"] != "current":
+        reasons.append(f"review: {c.stamps['review']}")
+    if c.stamps["validate"] not in ("current", "not needed"):
+        reasons.append(f"validation: {c.stamps['validate']}")
+    reasons += [f"{name}: {len(items)}" for name, items in (("not proven", c.not_proven), ("decisions", c.decisions), ("open findings", c.open_items))
+                if items]
+    if reasons:
+        return None, reasons
+    try:
+        tier = triage_tier()
+    except RuntimeError as error:
+        print(f"decision-report: merge shadow: {error}; the tier is unknown", file=sys.stderr)
+        return None, ["tier: unknown"]
+    return tier, [] if tier == "low" else [f"tier: {tier}"]
+
+
+def record_merge_shadow(c, verdict):
+    """Append to quality.jsonl whether the fixed auto-merge rule would merge the PR at its head, unless the PR's last
+    merge-shadow line made the same call on the same head. It only records: nothing is merged."""
+    url = quality_log_cli.PR_URL.match(c.pr.get("url") or "")
+    if not url:
+        raise RuntimeError(f"the PR URL {c.pr.get('url')!r} names no repository")
+    tier, reasons = merge_shadow_call(c, verdict)
+    record = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S+0000", time.gmtime()), "kind": "merge-shadow", "name": c.pr["number"],
+              "repo": review_stamp.repo_name(), "branch": c.branch, "host": url["host"], "remote": url["remote"], "head": c.pr["headRefOid"],
+              "verdict": verdict, "tier": tier, "would_merge": not reasons, "reasons": reasons}
+    try:
+        window, _ = quality_log_window()
+    except FileNotFoundError:
+        window = b""
+    last = last_line_for(window, "merge-shadow", c.pr["number"], url["host"], url["remote"]) or {}
+    if all(last.get(key) == record[key] for key in ("head", "would_merge", "reasons")):
+        return
+    log = review_stamp.quality_log()
+    os.makedirs(os.path.dirname(log), exist_ok=True)
+    with open(log, "a") as fh:
+        fh.write(json.dumps(record) + "\n")
+
+
 def channel_failure(command, label, stdin, stderr):
     """Why one channel failed, or None. A profile's stderr is dropped unread (it may hold its service's token), osascript's names the error."""
     try:
@@ -3729,7 +3819,7 @@ def main():
         with contextlib.suppress(FileNotFoundError):
             os.remove(page)  # even a kill mid-build leaves no older page
         os.chdir(review_stamp.git("rev-parse", "--show-toplevel"))
-        document, notice = build(page, evidence)
+        document, notice, shadow = build(page, evidence)
         write_atomically(page, document)
     except BaseException as error:  # no page beats an older one taken for the current one
         with contextlib.suppress(FileNotFoundError):
@@ -3739,6 +3829,11 @@ def main():
         sys.exit(f"decision-report: no page written, {page} removed: {type(error).__name__}: {error}")
     if notice:
         send_notice(page, *notice)
+    if shadow:
+        try:
+            record_merge_shadow(*shadow)
+        except (OSError, RuntimeError) as error:  # RuntimeError: git timing out while quality_log() finds the main checkout
+            print(f"decision-report: merge shadow not recorded: {error}; the next page write tries again", file=sys.stderr)
     print(page)
 
 

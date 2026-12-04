@@ -3,11 +3,13 @@
 import kit_home  # noqa: F401  (first: refuses to test another checkout)
 import base64
 import concurrent.futures
+import contextlib
 import datetime
 import html
 import importlib.machinery
 import importlib.util
 import html.parser
+import io
 import json
 import multiprocessing
 import os
@@ -17,6 +19,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+import types
 import urllib.parse
 
 KIT = os.path.realpath(os.path.expanduser("~/.agents"))
@@ -5758,6 +5761,171 @@ def the_sample_profile_notify_logs_the_event(base):
         assert fh.read() == "shop #7: Ready to merge — CI passed https://github.com/o/shop/pull/7\n"
 
 
+SHADOW_FIELDS = {"ts", "kind", "host", "remote", "name", "head", "verdict", "tier", "would_merge", "reasons"}
+FAILED_TRIAGE = "#!/bin/sh\necho 'triage: git diff failed' >&2\nexit 1\n"
+LOW_TRIAGE = "#!/bin/sh\necho '{\"tier\": \"low\"}'\n"
+
+
+def shadow_lines(log):
+    """The quality log's merge-shadow lines, each checked for every field the record carries."""
+    if not os.path.exists(log):
+        return []
+    with open(log) as fh:
+        lines = [line for line in map(json.loads, fh) if line.get("kind") == "merge-shadow"]
+    for line in lines:
+        assert SHADOW_FIELDS <= set(line), line
+        assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+0000", line["ts"]), line
+        assert (line["host"], line["remote"], line["name"]) == ("github.com", "o/shop", 7), line
+    return lines
+
+
+def personal_owner(base, owner="github.com/o"):
+    put(os.path.join(base, "profiles", "me", "personal-repos.txt"), f"# mine\n{owner}\n")
+
+
+def home_with_triage(base, script):
+    """A HOME like the worker's whose ~/.agents/bin/triage is `script`: the shadow asks triage once every other condition holds."""
+    agents = os.path.join(base, "home", ".agents")
+    if not os.path.isdir(agents):
+        os.makedirs(os.path.join(agents, "bin"))
+        os.makedirs(os.path.join(agents, "repos"))
+        for entry in set(os.listdir(KIT)) - {"approvals", "logs", "repos", "bin"}:
+            os.symlink(os.path.join(KIT, entry), os.path.join(agents, entry))
+        for entry in set(os.listdir(os.path.join(KIT, "bin"))) - {"triage"}:
+            os.symlink(os.path.join(KIT, "bin", entry), os.path.join(agents, "bin", entry))
+    put(os.path.join(agents, "bin", "triage"), script)
+    os.chmod(os.path.join(agents, "bin", "triage"), 0o755)
+    return os.path.join(base, "home")
+
+
+def mergeable_branch(base):
+    """ready_branch with nothing left for the shadow's rule to name but the tier: a personal owner, no decision, Open finding or gap."""
+    repo, _, gh = ready_branch(base, notes=READY_NOTES.partition("## Decisions")[0])
+    report_edit(repo, "review", next(line for line in READY_REVIEW.splitlines() if line.startswith("Open:")) + "\n", "")
+    report_edit(repo, "review", "| Tests | claude | 1 | 1 | open=1 |", "| Tests | claude | 1 | 1 | fixed=1 |")
+    report_edit(repo, "validation", f"## Not proven\n\n{READY_GAP}\n", "")
+    stamp(repo, "review", "validate")
+    personal_owner(base)
+    return repo, gh
+
+
+def a_merge_shadow_line_is_written_once_per_head_and_call(base):
+    repo, _, gh = ready_branch(base)
+    first_head = gh["pr"]["headRefOid"]
+    run = gh["checks"][first_head]["check_runs"][0]
+    counts = []
+    for step in ("ci pending", "first", "same", "new call", "new head"):
+        run.update(status="in_progress", conclusion=None) if step == "ci pending" else run.update(status="completed", conclusion="success")
+        if step == "new call":
+            personal_owner(base)
+        if step == "new head":
+            git(repo, "commit", "--allow-empty", "-m", "Say it again")
+            gh["pr"]["headRefOid"] = git(repo, "rev-parse", "HEAD")
+            gh["checks"] = {gh["pr"]["headRefOid"]: {"check_runs": [run]}}
+            stamp(repo, "review", "validate")
+        page_written(repo, notice_run(repo, base, gh))
+        counts.append(len(shadow_lines(QUALITY_LOG)))
+    assert counts == [0, 1, 1, 2, 3], counts
+    first, call, moved = shadow_lines(QUALITY_LOG)
+    shared = ["shared repository", "not proven: 1", "decisions: 1", "open findings: 1"]
+    assert (first["head"], first["verdict"], first["tier"], first["would_merge"], first["reasons"]) == (first_head, "Ready to merge", None, False, shared), first
+    assert (call["head"], call["would_merge"], call["reasons"]) == (first_head, False, shared[1:]), call
+    assert (moved["head"], moved["would_merge"]) == (gh["pr"]["headRefOid"], False) and moved["head"] != first_head, moved
+
+
+def the_merge_shadow_rule_names_each_failing_condition(base):
+    loader = importlib.machinery.SourceFileLoader("decision_report_shadow", os.path.join(KIT, "bin", "decision-report"))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    stamps = lambda review="current", validate="current": {"review": review, "validate": validate}  # noqa: E731
+    cases = {
+        "all pass": ({}, "low", []),
+        "validation not needed": ({"stamps": stamps(validate="not needed")}, "low", []),
+        "shared": ({"owners": set()}, None, ["shared repository"]),
+        "another owner": ({"owners": {"github.com/other"}}, None, ["shared repository"]),
+        "the owner on another host": ({"owners": {"ghe.example.com/o"}}, None, ["shared repository"]),
+        "unreadable profiles": ({"owners": OSError("Permission denied")}, None, ["shared repository"]),
+        "your call": ({"verdict": "Your call"}, None, ["verdict: Your call"]),
+        "not ready": ({"verdict": "Not ready to merge"}, None, ["verdict: Not ready to merge"]),
+        "ci failed": ({"ci_word": "FAIL"}, None, ["ci: FAIL"]),
+        "no ci": ({"ci_word": "no CI"}, None, ["ci: no CI"]),
+        "ci off": ({"ci_word": "CI phase off"}, None, ["ci: CI phase off"]),
+        "verify checked nothing": ({"verify_word": "checked nothing"}, None, ["verify: checked nothing"]),
+        "verify off": ({"verify_word": "phase off"}, None, ["verify: phase off"]),
+        "verify missing": ({"verify_word": None}, None, ["verify: missing"]),
+        "review off": ({"stamps": stamps(review="phase off")}, None, ["review: phase off"]),
+        "review stale": ({"stamps": stamps(review="stale")}, None, ["review: stale"]),
+        "validation off": ({"stamps": stamps(validate="phase off")}, None, ["validation: phase off"]),
+        "validation missing": ({"stamps": stamps(validate="missing")}, None, ["validation: missing"]),
+        "not proven": ({"not_proven": [("a gap", {}, "a gap")] * 2}, None, ["not proven: 2"]),
+        "a decision": ({"decisions": [{"raw": "Keep it", "title": "Keep it"}]}, None, ["decisions: 1"]),
+        "open findings": ({"open_items": [(1, "a finding", {}, [], "a finding")] * 3}, None, ["open findings: 3"]),
+        "standard tier": ({"tier": "standard"}, "standard", ["tier: standard"]),
+        "high tier": ({"tier": "high"}, "high", ["tier: high"]),
+        "triage fails": ({"tier": RuntimeError("triage exited 1")}, None, ["tier: unknown"]),
+        "two at once": ({"verdict": "Your call", "ci_word": "no CI"}, None, ["verdict: Your call", "ci: no CI"]),
+    }
+    for name, (change, tier, reasons) in cases.items():
+        change = dict(change)
+        owners, answer, verdict = change.pop("owners", {"github.com/o"}), change.pop("tier", "low"), change.pop("verdict", "Ready to merge")
+        asked = []
+
+        def personal_owners(owners=owners):
+            if isinstance(owners, Exception):
+                raise owners
+            return owners
+
+        def triage_tier(answer=answer):
+            asked.append(name)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        module.personal_owners, module.triage_tier = personal_owners, triage_tier
+        c = types.SimpleNamespace(**{"pr": {"number": 7, "url": "https://github.com/o/shop/pull/7"}, "ci_word": "PASS", "verify_word": "PASS",
+                                     "stamps": stamps(), "not_proven": [], "decisions": [], "open_items": [], **change})
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said):
+            got = module.merge_shadow_call(c, verdict)
+        assert got == (tier, reasons), (name, got)
+        assert asked == ([name] if all(reason.startswith("tier: ") for reason in reasons) else []), (name, asked)
+        assert len(said.getvalue().splitlines()) == (1 if name == "triage fails" else 0), (name, said.getvalue())
+
+
+def the_merge_shadow_reads_github_only_through_the_pages_calls(base):
+    repo, _, gh = ready_branch(base)
+    page_written(repo, notice_run(repo, base, gh))
+    assert len(shadow_lines(QUALITY_LOG)) == 1
+    with open(os.path.join(base, "calls.log")) as fh:
+        calls = fh.read().splitlines()
+    pages_calls = re.compile(rf"pr view --json number,url,title,headRefOid,state,mergeCommit|api .*commits/{gh['pr']['headRefOid']}/(check-runs|status).*")
+    assert calls and all(pages_calls.fullmatch(call) for call in calls), calls
+
+
+def a_failing_triage_or_log_costs_no_page_and_the_line_is_written_later(base):
+    repo, gh = mergeable_branch(base)
+    home = home_with_triage(base, FAILED_TRIAGE)
+    log = os.path.join(home, ".agents", "logs", "quality.jsonl")
+    os.makedirs(log)  # a directory where the log goes: the append fails
+    env = {**fake_gh(base, gh), "FAKE_PAGE": page_of(repo), "HOME": home}
+    out = sh(repo, REPORTS, "html", env=env)
+    page_written(repo, out)
+    said = out.stderr.splitlines()
+    assert len(said) == 2 and "triage" in said[0] and log in said[1], out.stderr
+    assert desktop_calls(base) == [{"args": desktop_args("shop #7: Ready to merge", "CI passed"), "page": True}], desktop_calls(base)
+    os.rmdir(log)
+    home_with_triage(base, LOW_TRIAGE)
+    out = sh(repo, REPORTS, "html", env=env)
+    page_written(repo, out)
+    assert out.stderr == "", out.stderr
+    [line] = shadow_lines(log)
+    assert (line["verdict"], line["tier"], line["would_merge"], line["reasons"]) == ("Ready to merge", "low", True, []), line
+
+
+SHADOW_TESTS = (a_merge_shadow_line_is_written_once_per_head_and_call, the_merge_shadow_rule_names_each_failing_condition,
+                the_merge_shadow_reads_github_only_through_the_pages_calls, a_failing_triage_or_log_costs_no_page_and_the_line_is_written_later)
+
+
 NOTICE_TESTS = (an_open_pr_with_a_ci_result_notifies_once_the_page_is_written, nothing_is_sent_while_the_decision_is_not_ready_or_not_the_owners,
                 an_unchanged_event_is_sent_once_and_any_change_sends_again, each_profile_notify_gets_the_event_as_json,
                 a_failing_desktop_costs_no_other_channel_and_is_tried_again, no_osascript_costs_no_other_channel_and_no_channel_says_so,
@@ -5815,7 +5983,7 @@ TESTS = kit_home.selected((writes_the_page_with_its_csp_and_prints_its_path, bou
                      a_failed_checks_raw_evidence_folds_but_its_outcome_stays_open,
                      a_log_and_its_video_show_as_tabs_log_first_unless_passed, a_second_video_of_the_same_stem_stays_beside_the_tabs,
                      a_log_or_video_alone_or_with_another_stem_is_not_tabs,
-                     a_replay_says_so_and_a_check_without_a_video_is_your_call) + REDESIGN_TESTS + GUARD_TESTS + DIAGRAM_TESTS + NOTICE_TESTS)
+                     a_replay_says_so_and_a_check_without_a_video_is_your_call) + REDESIGN_TESTS + GUARD_TESTS + DIAGRAM_TESTS + NOTICE_TESTS + SHADOW_TESTS)
 
 
 def run_test(test):
