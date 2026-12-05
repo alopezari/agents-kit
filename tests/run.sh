@@ -13,6 +13,7 @@
 cd "$(dirname "$0")" || exit 2
 export PYTHONDONTWRITEBYTECODE=1  # the tests import hooks and tools: no __pycache__ left in the checkout
 unset AGENTS_SUITE_ONLY  # the tests --only names (kit_home.selected); a run without --only runs every test
+unset AGENTS_QUALITY_LOG AGENTS_REVIEW_CASES  # a skill eval's run would send the tests' rows to its own files
 # The tests reach the kit through ~/.agents. Run from another checkout, re-run under a HOME holding only .agents,
 # linked to it, as the verify overlay does. Its tests see no install outside .agents, so the doctor is skipped.
 if [ "$(cd .. && pwd -P)" != "$(cd "$HOME/.agents" 2>/dev/null && pwd -P)" ]; then

@@ -109,6 +109,12 @@ def a_named_log_takes_the_rows(base):
     assert entries(home) == [], "the kit's own log stays untouched"
     assert log(home, "test", "e2e", "--issues", "0").returncode == 0 and len(entries(home)) == 1, \
         "without the variable the row goes to the kit's log"
+    elsewhere = os.path.join(base, "elsewhere")
+    os.makedirs(elsewhere)
+    relative = {**env, "AGENTS_QUALITY_LOG": os.path.relpath(named, elsewhere)}
+    assert subprocess.run([os.path.join(home, ".agents", "bin", "quality-log"), "test", "e2e", "--issues", "0"],
+                          cwd=elsewhere, env=relative, capture_output=True).returncode == 0
+    assert len(open(named).readlines()) == 2, "a relative path names the same log, read from where it was set"
 
 
 def a_session_on_a_worktree_logs_to_the_main_checkout(base):

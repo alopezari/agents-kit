@@ -114,13 +114,13 @@ The hooks log to the branch checkout's `logs/` (not in git), so the last lines s
 
 ## Testing a skill change
 
-`tests/` checks the scripts a skill calls, not whether an agent following its edited SKILL.md still takes its key steps. `bin/skill-eval` runs `claude -p` on a small fixture once with the skill as it is on `origin/main` and once as it is in your working tree, and scores the steps in `evals/skills/<skill>.json` (kit-review and kit-validate) from each transcript's tool calls and the fixture's end state:
+`tests/` checks the scripts a skill calls, not whether an agent following its edited SKILL.md still takes its key steps. `bin/skill-eval` runs `claude -p` on a small fixture with the skill as it is on `origin/main` and as it is in your working tree, `--reps` times each (once by default), and scores the steps in `evals/skills/<skill>.json` (kit-review and kit-validate) from each transcript's tool calls and the fixture's end state:
 
 ```bash
 ~/.agents-worktree-<name>/bin/skill-eval run --skill kit-review --reps 3
 ```
 
-It exits 1 naming each step the working tree hits less often than the base, and prints the worst-case cost before the first call (`--max-budget-usd`, 5 by default, caps each call). These are paid runs on your own login: nothing in CI or launchd calls it. The kit installed at `~/.agents` must honor `AGENTS_QUALITY_LOG` and `AGENTS_REVIEW_CASES`, so the agent's quality rows and review cases go to the run directory it prints instead of yours.
+It exits 1 naming each step the working tree hits less often than the base, and prints the worst-case cost before the first call (`--max-budget-usd`, 5 by default, caps each call). These are paid runs on your own login: nothing in CI or launchd calls it. The kit installed at `~/.agents` must honor `AGENTS_QUALITY_LOG` and `AGENTS_REVIEW_CASES`, so the agent's quality rows and review cases go to the run directory it prints instead of yours. During a run it installs the fixture's overlay at `~/.agents/repos/skill-eval-fixture/` and removes it at the end, and it refuses to start when that directory holds anything it didn't put there.
 
 ## Not in git
 

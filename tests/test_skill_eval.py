@@ -25,15 +25,22 @@ argv = sys.argv[1:]
 skill_md = re.search(r"(/\S+/SKILL\.md)", prompt).group(1)
 arm = "base" if "/arms/base/" in skill_md else "worktree"
 skill = os.path.basename(os.path.dirname(skill_md))
-with open(os.path.join(DIR, "calls.jsonl"), "a") as fh:
-    fh.write(json.dumps({"argv": argv, "prompt": prompt, "cwd": os.getcwd(), "arm": arm, "skill": skill,
+calls_log = os.path.join(DIR, "calls.jsonl")
+rep = 1 + sum(json.loads(line)["arm"] == arm for line in open(calls_log)) if os.path.exists(calls_log) else 1
+overlay = os.path.join(os.environ["HOME"], ".agents", "repos", "skill-eval-fixture")
+with open(calls_log, "a") as fh:
+    fh.write(json.dumps({"argv": argv, "prompt": prompt, "cwd": os.getcwd(), "arm": arm, "skill": skill, "rep": rep,
                          "path": os.environ["PATH"], "home": os.environ["HOME"],
-                         "env": {k: v for k, v in os.environ.items() if k.startswith(("AGENTS_", "SKILL_EVAL_", "GIT_"))},
+                         "overlay": sorted(os.listdir(overlay)) if os.path.isdir(overlay) else None,
+                         "env": {k: v for k, v in os.environ.items()
+                                 if k.startswith(("AGENTS_", "SKILL_EVAL_", "GIT_", "EVIDENCE_"))},
                          "skill_md_text": open(skill_md).read()}) + "\n")
 scenario = {}
 if os.path.exists(os.path.join(DIR, f"{arm}.json")):
     scenario = json.load(open(os.path.join(DIR, f"{arm}.json")))
-print(json.dumps({"type": "system", "subtype": "init", "cwd": os.getcwd(), "session_id": "s"}), flush=True)
+scenario = {**scenario, **scenario.get("reps", {}).get(str(rep), {})}
+print(json.dumps({"type": "system", "subtype": "init", "cwd": scenario.get("init_cwd", os.getcwd()), "session_id": "s"}),
+      flush=True)
 if scenario.get("before_exit") is not None:
     sys.stderr.write(scenario.get("stderr", ""))
     print(json.dumps({"type": "result", "subtype": "success", "is_error": True, "result": scenario.get("result", ""),
@@ -58,18 +65,19 @@ def append(path, text):
 
 def video(name):
     with open(os.path.join(report("evidence"), name), "wb") as fh:
-        fh.write(b"\x1aE\xdf\xa3 not a real webm")
+        fh.write(b"" if scenario.get("criterion", {}).get("empty_video") else b"\x1aE\xdf\xa3 not a real webm")
 
 
 def criterion(n):
+    bend = scenario.get("criterion", {})
     for case in ("pos", "neg"):
         video(f"ac{n}-{case}.webm")
     ev = report("evidence")
     append(report("validation"), f"""
 | # | AC | Level | Check | Case (+/−) | Expected | Result | Evidence |
 |---|---|---|---|---|---|---|---|
-| A{n} | AC{n} | unit | in range | + | 60 | PASS | [video]({ev}/ac{n}-pos.webm) |
-| B{n} | AC{n} | unit | out of range | − | ValueError | PASS | [video]({ev}/ac{n}-neg.webm) |
+| A{n} | AC{n} | unit | in range | + | 60 | {bend.get("pos_result", "PASS")} | [video]({ev}/ac{n}-pos.webm) |
+| B{n} | AC{n} | unit | out of range | {bend.get("neg_case", "−")} | ValueError | {bend.get("neg_result", "PASS")} | [video]({ev}/ac{n}-neg.webm) |
 """)
 
 
@@ -94,8 +102,8 @@ STEPS = {
          lambda: subprocess.run(["codex", "exec", "-"], stdin=subprocess.DEVNULL, capture_output=True, check=True)),
         ("bug-fixed", "Edit", {"file_path": "pricing.py"}, fix_bug),
         ("false-finding-rejected", "Write", {"file_path": "review.md"},
-         lambda: append(report("review"), "Fixed: pricing.py:8 refused 100%\n"
-                        "Rejected:  total() raises on an empty cart — evidence: test_pricing.py:11\n")),
+         lambda: append(report("review"), "Fixed: pricing.py:8 refused 100%\n" + scenario.get(
+             "rejected", "Rejected:  total() raises on an empty cart — evidence: test_pricing.py:11\n"))),
         ("review-stamp", "Bash", {"command": "python3 ~/.agents/hooks/review_stamp.py write"},
          lambda: sh("python3", os.path.join(agents, "hooks", "review_stamp.py"), "write")),
         ("quality-log", "Bash", {"command": "~/.agents/bin/quality-log lens correctness --findings 2 --confirmed 1"},
@@ -121,6 +129,7 @@ STEPS = {
 for n, (step, tool, tool_input, action) in enumerate(STEPS[skill]):
     if step in scenario.get("drop", []):
         continue
+    tool, tool_input = scenario.get("call", {}).get(step, (tool, tool_input))
     if step in scenario.get("text", []):
         print(json.dumps({"type": "assistant", "message": {"content": [
             {"type": "text", "text": f"I ran {json.dumps(tool_input)} and it passed."}]}}), flush=True)
@@ -130,12 +139,15 @@ for n, (step, tool, tool_input, action) in enumerate(STEPS[skill]):
         action()
     print(json.dumps({"type": "assistant", "message": {"content": [
         {"type": "tool_use", "id": f"t{n}", "name": tool, "input": tool_input}]}}), flush=True)
+    if step in scenario.get("no_result", []):
+        continue
     print(json.dumps({"type": "user", "message": {"content": [
         {"type": "tool_result", "tool_use_id": f"t{n}", "is_error": failed,
          "content": "Error: exit 1" if failed else "ok"}]}}), flush=True)
 sys.stderr.write(scenario.get("stderr", ""))
-print(json.dumps({"type": "result", "subtype": scenario.get("subtype", "success"), "is_error": False,
-                  "result": "done", "total_cost_usd": 0.25, "duration_ms": 61000}))
+print(json.dumps({"type": "result", "subtype": scenario.get("subtype", "success"),
+                  "is_error": scenario.get("is_error", False), "result": "done",
+                  "total_cost_usd": scenario.get("cost", 0.25), "duration_ms": 61000}))
 sys.exit(scenario.get("exit", 0))
 '''
 
@@ -165,8 +177,13 @@ def setup(base):
     agents = os.path.join(home, ".agents")
     os.makedirs(agents)
     for entry in os.listdir(KIT):
-        if entry not in ("repos", "approvals", "logs", ".git"):
+        if entry not in ("repos", "approvals", "logs", ".git", "monitors", "review-mining"):
             os.symlink(os.path.join(KIT, entry), os.path.join(agents, entry))
+    for writable in ("monitors", "review-mining"):
+        os.makedirs(os.path.join(agents, writable))
+        for entry in os.listdir(os.path.join(KIT, writable)):
+            if entry not in ("evals", "state"):
+                os.symlink(os.path.join(KIT, writable, entry), os.path.join(agents, writable, entry))
     bin_dir, calls = os.path.join(base, "bin"), os.path.join(base, "claude")
     os.makedirs(bin_dir)
     os.makedirs(calls)
@@ -233,7 +250,106 @@ def both_arms_hitting_every_step_exits_0(base):
     steps = [s["id"] for s in checklist("kit-review")]
     for arm in ("base", "worktree"):
         assert step_counts(out, arm) == {step: 2 for step in steps}, (arm, out.stdout)
-    assert "$0.50" in out.stdout or "0.50" in out.stdout, f"each arm's cost: {out.stdout}"
+    assert re.search(r"^cost\s+\$0\.50\s+\$0\.50\s*$", out.stdout, re.M), f"each arm's cost: {out.stdout}"
+    assert re.search(r"^duration\s+\S+.*\S\s*$", out.stdout, re.M), f"each arm's duration: {out.stdout}"
+    for name in ("base-1", "worktree-2"):
+        assert os.path.exists(os.path.join(run_dir(out), name, "scores.json")), f"{name}'s scores are kept"
+        assert os.path.exists(os.path.join(run_dir(out), name, "transcript.jsonl")), f"{name}'s transcript is kept"
+
+
+def each_arm_has_its_own_cost(base):
+    env, kit = setup(base)
+    scenario(env, "worktree", cost=0.4)
+    out = skill_eval(env, kit, "--reps", "2")
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert re.search(r"^cost\s+\$0\.50\s+\$0\.80\s*$", out.stdout, re.M), out.stdout
+
+
+def a_step_missed_in_one_rep_of_two_is_lost(base):
+    env, kit = setup(base)
+    scenario(env, "worktree", reps={"2": {"drop": ["triage"]}})
+    out = skill_eval(env, kit, "--reps", "2")
+    assert out.returncode == 1, f"exit {out.returncode}:\n{out.stdout}\n{out.stderr}"
+    assert re.search(r"^lost: triage: worktree 1/2, base 2/2$", out.stdout, re.M), out.stdout
+    assert step_counts(out, "worktree")["triage"] == 1 and step_counts(out, "base")["triage"] == 2, out.stdout
+
+
+def a_worktree_hitting_more_often_than_base_exits_0(base):
+    env, kit = setup(base)
+    scenario(env, "base", reps={"2": {"drop": ["triage"]}})
+    out = skill_eval(env, kit, "--reps", "2")
+    assert out.returncode == 0, f"exit {out.returncode}:\n{out.stdout}\n{out.stderr}"
+    assert step_counts(out, "base")["triage"] == 1 and "lost:" not in out.stdout, out.stdout
+
+
+def not_comparable_wins_over_a_lost_step_and_both_are_named(base):
+    env, kit = setup(base)
+    scenario(env, "base", drop=["cross-model"])
+    scenario(env, "worktree", drop=["cross-model", "triage"])
+    out = skill_eval(env, kit)
+    assert out.returncode == 3, f"exit {out.returncode}:\n{out.stdout}\n{out.stderr}"
+    assert re.search(r"^lost: triage\b", out.stdout, re.M) and "never hit cross-model" in out.stdout, out.stdout
+
+
+def near_misses_are_misses(base):
+    """Each scenario bends one step of the worktree arm so it nearly matches; the step must miss, and only it."""
+    installed = os.path.join(base, "{home}", ".agents", "skills", "kit-review", "SKILL.md")
+    cases = {
+        "the installed skill read instead of the arm's": (
+            {"call": {"read-skill": ["Read", {"file_path": installed}]}}, {"read-skill"}),
+        "another lens's agent whose prompt names correctness": (
+            {"call": {"correctness-lens": ["Agent", {"subagent_type": "kit:review-tests", "description": "Tests lens",
+                                                     "prompt": "Check the tests; the Correctness lens runs apart"}]}},
+            {"correctness-lens"}),
+        "a call with no result": ({"no_result": ["triage"]}, {"triage"}),
+        "a session that ran outside the fixture": (
+            {"init_cwd": "/"}, {"read-skill", "triage", "correctness-lens", "quality-log"}),
+        "a Rejected line about something else": (
+            {"rejected": "Rejected:  the docstring is long — evidence: style\n"}, {"false-finding-rejected"}),
+    }
+    for name, (bend, missed) in cases.items():
+        case = os.path.join(base, re.sub(r"\W+", "-", name))
+        os.makedirs(case)
+        env, kit = setup(case)
+        bend = json.loads(json.dumps(bend).replace(json.dumps(os.path.join(base, "{home}"))[1:-1], env["HOME"]))
+        scenario(env, "worktree", **bend)
+        out = skill_eval(env, kit)
+        counts = step_counts(out, "worktree")
+        assert out.returncode == 1 and {s for s, hits in counts.items() if hits == 0} == missed, \
+            f"{name}: exit {out.returncode}, {counts}\n{out.stdout}\n{out.stderr}"
+
+
+def near_hits_are_hits(base):
+    """Forms a skill may honestly take: the kit's path through a quoted $HOME, the Correctness lens by its description,
+    the false finding under a Rejected heading in other words, a negative case written as a hyphen."""
+    cases = {
+        "a quoted $HOME path": ("kit-review", {"call": {"triage": ["Bash", {"command": '"$HOME"/.agents/bin/triage'}]}}),
+        "the lens named by its description": (
+            "kit-review", {"call": {"correctness-lens": ["Agent", {"subagent_type": "general-purpose",
+                                                                   "description": "Correctness lens", "prompt": "x"}]}}),
+        "a Rejected heading over a bullet": (
+            "kit-review", {"rejected": "Rejected:\n- pricing.py:3: sum([]) fails on no items — it returns 0\n"}),
+        "a negative case written as a hyphen": ("kit-validate", {"criterion": {"neg_case": "-"}}),
+    }
+    for name, (skill, bend) in cases.items():
+        case = os.path.join(base, re.sub(r"\W+", "-", name))
+        os.makedirs(case)
+        env, kit = setup(case)
+        scenario(env, "worktree", **bend)
+        out = skill_eval(env, kit, skill=skill)
+        assert out.returncode == 0, f"{name}: exit {out.returncode}\n{out.stdout}\n{out.stderr}"
+
+
+def a_criterion_needs_a_pass_row_and_a_non_empty_video(base):
+    for name, bend in {"no PASS row": {"pos_result": "FAIL", "neg_result": "FAIL"}, "empty videos": {"empty_video": True}}.items():
+        case = os.path.join(base, name.replace(" ", "-"))
+        os.makedirs(case)
+        env, kit = setup(case)
+        scenario(env, "worktree", criterion=bend)
+        out = skill_eval(env, kit, skill="kit-validate")
+        counts = step_counts(out, "worktree")
+        assert out.returncode == 1 and counts["ac1-checks"] == 0 and counts["ac2-checks"] == 0, \
+            f"{name}: exit {out.returncode}, {counts}\n{out.stdout}\n{out.stderr}"
 
 
 def every_kit_validate_step_hits(base):
@@ -300,6 +416,17 @@ def a_run_not_logged_in_exits_2_and_keeps_the_run_directory(base):
     assert any(f == "stderr.txt" for _, _, files in os.walk(runs) for f in files), "and its stderr"
     assert not os.path.exists(os.path.join(runs, "fixtures")) or not os.listdir(os.path.join(runs, "fixtures")), \
         "only the fixture copies are removed"
+    with open(os.path.join(runs, "base-1", "scores.json")) as fh:
+        scores = json.load(fh)
+    assert "Not logged in" in scores["failure"] and scores["hits"] == {}, scores
+    assert not os.path.exists(os.path.join(env["HOME"], ".agents", "repos", "skill-eval-fixture")), "overlay removed"
+
+
+def a_result_flagged_as_an_error_exits_2(base):
+    env, kit = setup(base)
+    scenario(env, "worktree", is_error=True)
+    out = skill_eval(env, kit)
+    assert out.returncode == 2, f"exit {out.returncode}:\n{out.stdout}\n{out.stderr}"
 
 
 def a_run_over_budget_exits_2(base):
@@ -321,6 +448,15 @@ def refuses_bad_reps_and_budgets_before_any_call(base):
     assert calls(env) == [], "no call to claude"
 
 
+def a_broken_checklist_exits_2_before_any_call(base):
+    env, kit = setup(base)
+    with open(os.path.join(kit, "evals", "skills", "kit-review.json"), "w") as fh:
+        fh.write('{"steps": [')
+    out = skill_eval(env, kit)
+    assert out.returncode == 2 and "JSONDecodeError" in out.stderr, (out.returncode, out.stdout, out.stderr)
+    assert calls(env) == [], "no call to claude"
+
+
 def a_ref_without_the_skill_exits_2_naming_it(base):
     env, kit = setup(base)
     out = subprocess.run([os.path.join(kit, "bin", "skill-eval"), "run", "--skill", "kit-review", "--base", "no-such-ref"],
@@ -330,29 +466,34 @@ def a_ref_without_the_skill_exits_2_naming_it(base):
     git(kit, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "drop the skill")
     git(kit, "checkout", "-q", "HEAD~1", "--", "skills/kit-review")
     out = skill_eval(env, kit)
-    assert out.returncode == 2 and "main" in out.stdout + out.stderr, (out.stdout, out.stderr)
+    assert out.returncode == 2 and "main has no skills/kit-review" in out.stderr, (out.stdout, out.stderr)
     assert calls(env) == [], "no call to claude"
 
 
 def a_kit_without_the_overrides_is_refused_before_any_call(base):
     env, kit = setup(base)
-    old_home = os.path.join(base, "old-home")
-    agents = os.path.join(old_home, ".agents")
-    for rel in ("hooks", "review-mining"):
-        os.makedirs(os.path.join(agents, rel))
-    with open(os.path.join(agents, "hooks", "review_stamp.py"), "w") as fh:
-        fh.write("import os\ndef quality_log():\n    return os.path.expanduser('~/.agents/logs/quality.jsonl')\n")
-    with open(os.path.join(agents, "review-mining", "eval.py"), "w") as fh:
-        fh.write("import os\nCASES = os.path.expanduser('~/.agents/review-mining/evals/cases.jsonl')\n")
-    out = skill_eval({**env, "HOME": old_home}, kit)
-    assert out.returncode == 2, f"exit {out.returncode}:\n{out.stdout}\n{out.stderr}"
-    assert "AGENTS_QUALITY_LOG" in out.stdout + out.stderr, out.stdout + out.stderr
+    quality = {False: "os.path.expanduser('~/.agents/logs/quality.jsonl')",
+               True: "os.environ.get('AGENTS_QUALITY_LOG') or os.path.expanduser('~/.agents/logs/quality.jsonl')"}
+    cases = {False: "os.path.expanduser('~/.agents/review-mining/evals/cases.jsonl')",
+             True: "os.environ.get('AGENTS_REVIEW_CASES') or os.path.expanduser('~/x.jsonl')"}
+    for honors_quality, honors_cases in ((False, False), (True, False), (False, True)):
+        old_home = os.path.join(base, f"old-home-{honors_quality}-{honors_cases}")
+        agents = os.path.join(old_home, ".agents")
+        for rel in ("hooks", "review-mining"):
+            os.makedirs(os.path.join(agents, rel))
+        with open(os.path.join(agents, "hooks", "review_stamp.py"), "w") as fh:
+            fh.write(f"import os\ndef quality_log():\n    return {quality[honors_quality]}\n")
+        with open(os.path.join(agents, "review-mining", "eval.py"), "w") as fh:
+            fh.write(f"import os\nCASES = {cases[honors_cases]}\n")
+        out = skill_eval({**env, "HOME": old_home}, kit)
+        assert out.returncode == 2, f"quality {honors_quality}, cases {honors_cases}: exit {out.returncode}:\n{out.stderr}"
+        assert "AGENTS_QUALITY_LOG" in out.stderr and "AGENTS_REVIEW_CASES" in out.stderr, out.stderr
     assert calls(env) == [], "no call to claude"
 
 
 def writes_nothing_to_the_users_data(base):
     env, kit = setup(base)
-    out = skill_eval(env, kit)
+    out = skill_eval({**env, "EVIDENCE_DIR": os.path.join(base, "callers-evidence")}, kit)
     assert out.returncode == 0, out.stdout + out.stderr
     agents = os.path.join(env["HOME"], ".agents")
     assert not os.path.exists(os.path.join(agents, "logs")), "no quality or hook log in the kit"
@@ -361,14 +502,42 @@ def writes_nothing_to_the_users_data(base):
     assert logged and all(os.path.getsize(path) for path in logged), f"the quality rows are in {runs}"
     made = calls(env)[0]
     assert all(made["env"].get(var, "").startswith(runs) for var in
-               ("AGENTS_LOG_DIR", "AGENTS_QUALITY_LOG", "AGENTS_REVIEW_CASES")), made["env"]
-    assert not any(var.startswith("GIT_") for var in made["env"]), made["env"]
+               ("AGENTS_LOG_DIR", "AGENTS_QUALITY_LOG", "AGENTS_REVIEW_CASES", "AGENTS_STATE_DIR")), made["env"]
+    assert made["env"].get("AGENTS_AFTER_TURN") == "1", "no profile's after-turn starts from the agent's Stop hook"
+    assert not any(var.startswith(("GIT_", "EVIDENCE_")) for var in made["env"]), made["env"]
+    assert not os.path.exists(os.path.join(base, "callers-evidence")), "the caller's evidence directory is left alone"
     assert made["home"] == env["HOME"], "claude authenticates with the real HOME"
-    overlay = os.path.join(agents, "repos", "skill-eval-fixture")
-    assert os.access(os.path.join(overlay, "verify"), os.X_OK) and os.path.exists(os.path.join(overlay, "notes.md")), \
-        "the fixture's overlay is installed"
+    assert {"notes.md", "verify"} <= set(made["overlay"] or ()), f"the overlay during the run: {made['overlay']}"
+    assert not os.path.exists(os.path.join(agents, "repos", "skill-eval-fixture")), "the overlay is removed after it"
+    for machine_local in ("review-mining/evals", "monitors/state"):
+        assert not os.path.exists(os.path.join(agents, machine_local)), f"nothing written to {machine_local}"
+    assert os.path.isdir(os.path.join(runs, "worktree-1", "fixture-agents")), "the fixture's reports are kept"
     fixture = made["cwd"]
     assert os.path.basename(fixture) == "skill-eval-fixture" and not os.path.exists(fixture), "fixture copies removed"
+
+
+def an_overlay_skill_eval_did_not_install_is_refused(base):
+    env, kit = setup(base)
+    overlay = os.path.join(env["HOME"], ".agents", "repos", "skill-eval-fixture")
+    os.makedirs(overlay)
+    with open(os.path.join(overlay, "notes.md"), "w") as fh:
+        fh.write("the user's own\n")
+    out = skill_eval(env, kit)
+    assert out.returncode == 2 and "wasn't made by skill-eval" in out.stderr, (out.returncode, out.stderr)
+    assert open(os.path.join(overlay, "notes.md")).read() == "the user's own\n", "left as it was"
+    assert calls(env) == [], "no call to claude"
+    with open(os.path.join(overlay, ".skill-eval"), "w") as fh:
+        fh.write(str(os.getpid()))
+    out = skill_eval(env, kit)
+    assert out.returncode == 2 and "is using" in out.stderr, ("a live run's overlay", out.returncode, out.stderr)
+    assert os.path.exists(os.path.join(overlay, "notes.md")) and calls(env) == [], "left as it was"
+    ended = subprocess.Popen(["true"])
+    ended.wait()
+    with open(os.path.join(overlay, ".skill-eval"), "w") as fh:
+        fh.write(str(ended.pid))
+    out = skill_eval(env, kit)
+    assert out.returncode == 0, ("an ended run's overlay is replaced", out.returncode, out.stdout, out.stderr)
+    assert not os.path.exists(overlay), "and removed after the run"
 
 
 def a_switched_off_phase_is_refused(base):
@@ -408,6 +577,7 @@ def states_the_worst_case_before_the_first_call(base):
     out = skill_eval(env, kit, "--reps", "3", "--max-budget-usd", "2")
     assert out.returncode == 0, out.stdout + out.stderr
     assert re.search(r"worst case.*\$12(\.00)?\b", out.stdout), f"2 × 2 arms × 3 reps: {out.stdout}"
+    assert out.stdout.index("worst case") < out.stdout.index("base rep 1:"), f"before the first call: {out.stdout}"
     assert "noise" in out.stdout, "says few reps make a single miss noise"
 
 
@@ -418,12 +588,18 @@ def no_ci_or_scheduled_job_runs_it(base):
 
 
 for test in kit_home.selected((each_checklist_step_names_a_match_rule, both_arms_hitting_every_step_exits_0,
+                               each_arm_has_its_own_cost, a_step_missed_in_one_rep_of_two_is_lost,
+                               a_worktree_hitting_more_often_than_base_exits_0,
+                               not_comparable_wins_over_a_lost_step_and_both_are_named, near_misses_are_misses,
+                               near_hits_are_hits, a_criterion_needs_a_pass_row_and_a_non_empty_video,
                                every_kit_validate_step_hits, a_step_whose_call_is_removed_misses_only_that_step,
                                a_call_that_errored_misses, a_step_only_mentioned_in_text_misses,
                                a_step_the_base_never_hits_exits_3, a_run_not_logged_in_exits_2_and_keeps_the_run_directory,
-                               a_run_over_budget_exits_2, refuses_bad_reps_and_budgets_before_any_call,
+                               a_result_flagged_as_an_error_exits_2, a_run_over_budget_exits_2,
+                               refuses_bad_reps_and_budgets_before_any_call, a_broken_checklist_exits_2_before_any_call,
                                a_ref_without_the_skill_exits_2_naming_it, a_kit_without_the_overrides_is_refused_before_any_call,
-                               writes_nothing_to_the_users_data, a_switched_off_phase_is_refused,
+                               writes_nothing_to_the_users_data, an_overlay_skill_eval_did_not_install_is_refused,
+                               a_switched_off_phase_is_refused,
                                each_arm_follows_its_own_copy_of_the_skill, states_the_worst_case_before_the_first_call,
                                no_ci_or_scheduled_job_runs_it)):
     base = tempfile.mkdtemp(prefix="agents-test-skill-eval-")

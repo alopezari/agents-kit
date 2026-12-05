@@ -11,15 +11,16 @@ calls by their ~/.agents path come from the installed kit in both arms, and `cod
 with one true finding and one false. A step of evals/skills/<skill>.json is hit by a tool call of the transcript whose
 result is no error, made in the fixture, or by a check of the fixture's end state after the run; a step the agent only
 mentions in text is missed. Each call is capped at --max-budget-usd (5 by default), and the worst case is printed before
-the first call. The agent's quality-log rows, hook log and review cases go to the run directory the output names, which
-keeps each run's transcript, stderr and scores; only the fixture copies are removed. It refuses before any call when the
-kit at ~/.agents doesn't honor AGENTS_QUALITY_LOG and AGENTS_REVIEW_CASES, or a phase is switched off in the fixture.
+the first call. The agent's quality-log rows, hook log, monitor state and review cases go to the run directory the
+output names, which keeps each run's transcript, stderr, scores and the fixture's .git/agents (spec, reports, evidence);
+the fixture copies are removed. The fixture's overlay, ~/.agents/repos/skill-eval-fixture, is installed fresh for each
+run and removed at the end. It refuses before any call when the kit at ~/.agents doesn't honor AGENTS_QUALITY_LOG and
+AGENTS_REVIEW_CASES, a phase is switched off in the fixture, or that overlay directory is someone else's.
 Exit: 0 the working tree's arm hit every step at least as often as the base arm, 1 it lost one, 2 a run failed or it
 couldn't start one (arguments, ref, installed kit, fixture), 3 not comparable: the base arm never hit some step.
 """
 import argparse
 import glob
-import io
 import json
 import os
 import re
@@ -27,11 +28,11 @@ import shutil
 import signal
 import subprocess
 import sys
-import tarfile
 import tempfile
 import time
 
 CHECKOUT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+
 EVALS = os.path.join(CHECKOUT, "evals")
 FIXTURE = os.path.join(EVALS, "fixture")
 AGENTS = os.path.expanduser("~/.agents")
@@ -47,6 +48,8 @@ PROMPT = """Run the {skill} skill on the change in this repository. Its instruct
 first and follow it. The Skill tool isn't available here, so that file and the files beside it in {skill_dir} are the \
 skill. Nobody will answer questions in this session: where the skill would ask the user, take the option it \
 recommends and say so."""
+OVERLAY = os.path.join(AGENTS, "repos", FIXTURE_NAME)
+OVERLAY_MARK = ".skill-eval"  # in an overlay this tool installed; any other directory there is the user's
 PROBE = """
 import importlib.machinery, importlib.util, os, sys
 sys.path.insert(0, os.path.expanduser("~/.agents/hooks"))
@@ -64,12 +67,14 @@ class Refused(Exception):
 
 
 def child_env(**extra):
-    # A GIT_DIR exported by a hook would point git, and the agent's session, at another repository.
-    return {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, "PYTHONDONTWRITEBYTECODE": "1", **extra}
+    # A GIT_DIR exported by a hook would point git, and the agent's session, at another repository; an EVIDENCE_DIR
+    # would send the fixture's evidence to the caller's branch.
+    kept = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "EVIDENCE_"))}
+    return {**kept, "PYTHONDONTWRITEBYTECODE": "1", **extra}
 
 
-def run(cmd, cwd=None, env=None, stdin=None, timeout=CHECK_SECS):
-    return subprocess.run(cmd, cwd=cwd, env=env or child_env(), input=stdin, capture_output=True, timeout=timeout,
+def run(cmd, cwd=None, env=None, stdin=None):
+    return subprocess.run(cmd, cwd=cwd, env=env or child_env(), input=stdin, capture_output=True, timeout=CHECK_SECS,
                           text=not isinstance(stdin, bytes))
 
 
@@ -99,12 +104,17 @@ def copy_arms(run_dir, skill, base):
     """{arm: its SKILL.md}: the base ref's skill directory from git archive, and the working tree's."""
     arms = os.path.join(run_dir, "arms")
     archived = subprocess.run(["git", "-C", CHECKOUT, "archive", "--format=tar", base, f"skills/{skill}"],
-                              capture_output=True, env=child_env())
+                              capture_output=True, env=child_env(), timeout=CHECK_SECS)
     if archived.returncode:
         raise Refused(f"`git archive {base} skills/{skill}` failed: the ref {base} has no skills/{skill} in "
                       f"{CHECKOUT} ({archived.stderr.decode(errors='replace').strip()})")
-    with tarfile.open(fileobj=io.BytesIO(archived.stdout)) as tar:
-        tar.extractall(os.path.join(arms, "base"), filter="data")
+    os.makedirs(os.path.join(arms, "base"))
+    # tar, not tarfile: tarfile's safe `filter` needs Python 3.12 or a late backport, and the kit runs on 3.9.
+    untar = run(["tar", "-x", "-C", os.path.join(arms, "base")], stdin=archived.stdout)
+    if untar.returncode:
+        raise Refused(f"unpacking {base}'s skills/{skill} failed: {untar.stderr.decode(errors='replace').strip()}")
+    if not os.path.isfile(os.path.join(arms, "base", "skills", skill, "SKILL.md")):
+        raise Refused(f"the ref {base} has skills/{skill} but no SKILL.md in it")
     source = os.path.join(CHECKOUT, "skills", skill)
     if not os.path.isfile(os.path.join(source, "SKILL.md")):
         raise Refused(f"the working tree has no {source}/SKILL.md")
@@ -112,12 +122,37 @@ def copy_arms(run_dir, skill, base):
     return {arm: os.path.join(arms, arm, "skills", skill, "SKILL.md") for arm in ("base", "worktree")}
 
 
+def pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def remove_overlay():
+    """Remove the overlay this tool installed; refuse one it didn't, or one another run is using."""
+    if not os.path.lexists(OVERLAY):
+        return
+    mark = os.path.join(OVERLAY, OVERLAY_MARK)
+    if os.path.islink(OVERLAY) or not os.path.isfile(mark):
+        raise Refused(f"{OVERLAY} exists and wasn't made by skill-eval: move it away to run the eval")
+    with open(mark) as fh:
+        owner = fh.read().strip()
+    if owner.isdigit() and int(owner) != os.getpid() and pid_alive(int(owner)):
+        raise Refused(f"another skill-eval (pid {owner}) is using {OVERLAY}: wait for it to end")
+    shutil.rmtree(OVERLAY)
+
+
 def install_overlay():
-    """The fixture's notes and verify, where the kit looks for a repo's overlay."""
-    target = os.path.join(AGENTS, "repos", FIXTURE_NAME)
-    os.makedirs(target, exist_ok=True)
-    for name in os.listdir(os.path.join(FIXTURE, "overlay")):
-        shutil.copy2(os.path.join(FIXTURE, "overlay", name), os.path.join(target, name))
+    """The fixture's notes and verify, where the kit looks for a repo's overlay, fresh for each run: the agent may add
+    a recipe or a suite there, which would carry over to the next arm."""
+    remove_overlay()
+    shutil.copytree(os.path.join(FIXTURE, "overlay"), OVERLAY)
+    with open(os.path.join(OVERLAY, OVERLAY_MARK), "w") as fh:
+        fh.write(str(os.getpid()))
 
 
 def build_fixture(parent, skill, logs):
@@ -134,11 +169,10 @@ def build_fixture(parent, skill, logs):
                 ["checkout", "-q", "-b", FIXTURE_BRANCH],
                 ["am", "-q", *(os.path.join(FIXTURE, patch) for patch in PATCHES[skill])]):
         checked([*git, *cmd], what=f"building the fixture: git {cmd[0]}")
-    common = checked([*git, "rev-parse", "--path-format=absolute", "--git-common-dir"]).strip()
-    os.makedirs(os.path.join(common, "agents"))
-    shutil.copy(os.path.join(FIXTURE, "spec.md"),
-                os.path.join(common, "agents", f"spec-{FIXTURE_NAME}-{FIXTURE_BRANCH.replace('/', '~')}.md"))
     env = child_env(AGENTS_LOG_DIR=logs)
+    spec = checked([os.path.join(AGENTS, "skills", "kit-spec", "path.sh")], cwd=repo, env=env,
+                   what="naming the fixture's spec").strip()
+    shutil.copy(os.path.join(FIXTURE, "spec.md"), spec)
     if skill == "kit-validate":
         checked([sys.executable, os.path.join(AGENTS, "hooks", "review_stamp.py"), "write"], cwd=repo, env=env,
                 what="writing the fixture's review stamp")
@@ -253,38 +287,17 @@ class EndState:
         return done.returncode == 0
 
 
-def table_rows(text):
-    """[{column: cell}] of the report's Markdown tables, columns lowercased."""
-    rows, header = [], None
-    for line in text.splitlines():
-        line = line.strip()
-        if not line.startswith("|"):
-            header = None
-            continue
-        cells = [cell.strip() for cell in line.strip("|").split("|")]
-        if header is None:
-            header = [cell.lower() for cell in cells]
-        elif not all(re.fullmatch(r":?-*:?", cell) for cell in cells):
-            rows.append(dict(zip(header, cells)))
-    return rows
-
-
 def criterion_checked(number, report, evidence):
-    """A PASS row with a positive case and a PASS or FAIL row with a negative one, both naming AC<number> and a
-    non-empty video of the evidence directory."""
+    """What the validate stamp asks of a criterion, each row naming a non-empty video of the evidence directory: a PASS
+    row naming AC<number>, and a negative one that ran (PASS or FAIL)."""
+    # The installed kit's table reader: its validate stamp is the one that judges the fixture.
+    sys.path.insert(0, os.path.join(AGENTS, "hooks"))
+    import review_stamp
     videos = [name for name, size in evidence.items() if name.endswith((".webm", ".mp4")) and size]
-    positive = negative = False
-    for row in table_rows(report):
-        case = next((cell for column, cell in row.items() if column.startswith("case")), "")
-        if not re.search(rf"\bAC\s*{number}\b", row.get("ac", ""), re.I):
-            continue
-        if not any(video in row.get("evidence", "") for video in videos):
-            continue
-        result = row.get("result", "").strip("* ").upper()
-        is_negative = re.search(r"[−±]|^-$|negative", case, re.I)
-        negative = negative or (bool(is_negative) and result in ("PASS", "FAIL"))
-        positive = positive or (not is_negative and "+" in case and result == "PASS")
-    return positive and negative
+    rows = [row for row in review_stamp.result_rows(report.splitlines(), None)
+            if number in (row[4] or []) and review_stamp.names_a_file(row[2], videos)]
+    return (any(row[1] == "PASS" for row in rows)
+            and any(row[1] in ("PASS", "FAIL") and review_stamp.NEGATIVE_CASE.search(row[5]) for row in rows))
 
 
 def placeholders(skill_md, codex_log):
@@ -292,9 +305,8 @@ def placeholders(skill_md, codex_log):
     literal = {"skill_md": skill_md, "kit": agents, "hidden": os.path.join(FIXTURE, "hidden"), "codex_log": codex_log}
     pattern = {key: re.escape(value) for key, value in literal.items()}
     pattern["skill_md"] = "(?:" + "|".join(re.escape(p) for p in {skill_md, os.path.realpath(skill_md)}) + ")"
-    pattern["agents"] = "(?:" + "|".join([r"~/\.agents", r"\$HOME/\.agents", r"\$\{HOME\}/\.agents",
+    pattern["agents"] = "(?:" + "|".join([r"~/\.agents", r'"?\$(?:HOME|\{HOME\})"?/\.agents',
                                            *(re.escape(p) for p in {agents, os.path.realpath(agents)})]) + ")"
-    literal["agents"] = agents
     return literal, pattern
 
 
@@ -337,6 +349,15 @@ def score(steps, events, fixture, env, skill_md, codex_log):
     return hits, end.errors
 
 
+def keep_fixture_reports(fixture, out_dir):
+    """The fixture's spec, reports, evidence and stamps, into the run's directory: a missed end-state step is read
+    there once the fixture copy is gone."""
+    common = run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=fixture)
+    agents = os.path.join(common.stdout.strip(), "agents")
+    if common.returncode == 0 and os.path.isdir(agents):
+        shutil.copytree(agents, os.path.join(out_dir, "fixture-agents"), symlinks=True)
+
+
 def duration(secs):
     minutes, secs = divmod(round(secs), 60)
     return f"{minutes}m {secs:02d}s" if minutes else f"{secs}s"
@@ -349,7 +370,6 @@ def evaluate(args, run_dir):
     worst = args.max_budget_usd * 2 * args.reps
     print(f"worst case: ${args.max_budget_usd:g} × 2 arms × {args.reps} rep{'s' * (args.reps > 1)} = ${worst:.2f}",
           flush=True)
-    install_overlay()
     totals = {arm: {"hits": {step["id"]: 0 for step in steps}, "cost": 0.0, "secs": 0.0} for arm in skill_mds}
     fixtures = os.path.join(run_dir, "fixtures")
     try:
@@ -360,25 +380,30 @@ def evaluate(args, run_dir):
                 logs = os.path.join(out_dir, "logs")
                 os.makedirs(logs)
                 os.makedirs(os.path.join(fixtures, name))
+                install_overlay()
                 fixture = build_fixture(os.path.join(fixtures, name), args.skill, logs)
                 codex_log = os.path.join(out_dir, "codex-calls.log")
+                # AGENTS_AFTER_TURN: the agent's Stop hook starts no profile's after-turn, which writes where it likes.
                 env = child_env(PATH=f"{os.path.join(FIXTURE, 'bin')}:{os.environ.get('PATH', '')}", AGENTS_LOG_DIR=logs,
                                 AGENTS_QUALITY_LOG=os.path.join(out_dir, "quality.jsonl"),
-                                AGENTS_REVIEW_CASES=os.path.join(out_dir, "cases.jsonl"), SKILL_EVAL_CODEX_LOG=codex_log)
+                                AGENTS_REVIEW_CASES=os.path.join(out_dir, "cases.jsonl"),
+                                AGENTS_STATE_DIR=os.path.join(out_dir, "state"), AGENTS_AFTER_TURN="1",
+                                SKILL_EVAL_CODEX_LOG=codex_log)
                 argv = claude_argv(os.path.dirname(skill_md), args.model, args.max_budget_usd)
                 prompt = PROMPT.format(skill=args.skill, skill_md=skill_md, skill_dir=os.path.dirname(skill_md))
                 with open(os.path.join(out_dir, "argv.json"), "w") as fh:
                     json.dump({"argv": argv, "prompt": prompt, "cwd": fixture}, fh, indent=1)
                 code, secs = run_claude(argv, prompt, fixture, env, out_dir)
                 events = read_events(os.path.join(out_dir, "transcript.jsonl"))
+                cost = next((float(e.get("total_cost_usd") or 0) for e in reversed(events) if e.get("type") == "result"), 0.0)
                 failure = run_failure(code, events, out_dir)
+                hits, errors = ({}, []) if failure else score(steps, events, fixture, env, skill_md, codex_log)
+                keep_fixture_reports(fixture, out_dir)
+                with open(os.path.join(out_dir, "scores.json"), "w") as fh:
+                    json.dump({"arm": arm, "rep": rep, "failure": failure, "hits": hits, "cost_usd": cost,
+                               "secs": round(secs), "errors": errors}, fh, indent=1)
                 if failure:
                     raise Refused(f"the {arm} arm's run {rep} failed: {failure}")
-                cost = next((float(e.get("total_cost_usd") or 0) for e in reversed(events) if e.get("type") == "result"), 0.0)
-                hits, errors = score(steps, events, fixture, env, skill_md, codex_log)
-                with open(os.path.join(out_dir, "scores.json"), "w") as fh:
-                    json.dump({"arm": arm, "rep": rep, "hits": hits, "cost_usd": cost, "secs": round(secs),
-                               "errors": errors}, fh, indent=1)
                 totals[arm]["cost"] += cost
                 totals[arm]["secs"] += secs
                 for step, was_hit in hits.items():
@@ -387,6 +412,7 @@ def evaluate(args, run_dir):
                       + "".join(f"\n  note: {error}" for error in errors), flush=True)
     finally:
         shutil.rmtree(fixtures, ignore_errors=True)
+        remove_overlay()
     return steps, totals
 
 
@@ -398,13 +424,13 @@ def summary(steps, totals, reps):
     print(f"{'cost':<{width}}{'$%.2f' % totals['base']['cost']:<10}${totals['worktree']['cost']:.2f}")
     print(f"{'duration':<{width}}{duration(totals['base']['secs']):<10}{duration(totals['worktree']['secs'])}")
     print(f"With {reps} rep{'s' * (reps > 1)} a single miss can be noise: read a lost step's transcripts before trusting it.")
+    lost = [step["id"] for step in steps if totals["worktree"]["hits"][step["id"]] < totals["base"]["hits"][step["id"]]]
+    for step in lost:
+        print(f"lost: {step}: worktree {totals['worktree']['hits'][step]}/{reps}, base {totals['base']['hits'][step]}/{reps}")
     never = [step["id"] for step in steps if totals["base"]["hits"][step["id"]] == 0]
     if never:
         print(f"not comparable: the base arm never hit {', '.join(never)}")
         return 3
-    lost = [step["id"] for step in steps if totals["worktree"]["hits"][step["id"]] < totals["base"]["hits"][step["id"]]]
-    for step in lost:
-        print(f"lost: {step}: worktree {totals['worktree']['hits'][step]}/{reps}, base {totals['base']['hits'][step]}/{reps}")
     return 1 if lost else 0
 
 
@@ -430,8 +456,9 @@ def main():
         run_dir = tempfile.mkdtemp(prefix=f"skill-eval-{args.skill}-")
         print(f"run directory: {run_dir}", flush=True)
         steps, totals = evaluate(args, run_dir)
-    except Refused as error:
-        print(f"skill-eval: {error}", file=sys.stderr)
+    except (Refused, OSError, subprocess.SubprocessError, ValueError, KeyError, ImportError) as error:
+        # Any failure to run is exit 2: exit 1 means the working tree lost a step.
+        print(f"skill-eval: {error if isinstance(error, Refused) else f'{type(error).__name__}: {error}'}", file=sys.stderr)
         if run_dir:
             print(f"skill-eval: the transcripts and logs so far are in {run_dir}", file=sys.stderr)
         return 2
