@@ -41,26 +41,32 @@ def read(repo, rel):
 
 
 def make_repo(base):
-    """A repository with committed src.txt and other.txt, an edit to src.txt that isn't committed, an untracked
-    new.txt, and the ignored deps/data.txt and .env."""
+    """A repository with committed src.txt, other.txt and pkg/sub/mod.txt, an edit to src.txt that isn't committed, an
+    untracked new.txt, the ignored dependency node_modules/data.txt, the ignored .env and an ignored pkg/__pycache__."""
     repo = os.path.join(base, "repo")
     os.makedirs(repo)
     git(repo, "init", "-q", "-b", "main")
     git(repo, "config", "user.email", "t@example.com")
     git(repo, "config", "user.name", "t")
-    write(repo, ".gitignore", "deps/\n.env\n")
+    write(repo, ".gitignore", "node_modules/\n.env\n__pycache__/\n")
     write(repo, "src.txt", "limit = 10\n")
     write(repo, "other.txt", "unchecked = 1\n")
+    write(repo, "pkg/sub/mod.txt", "module\n")
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "init")
     write(repo, "src.txt", "limit = 11\n")
     write(repo, "new.txt", "new\n")
-    write(repo, "deps/data.txt", "dep\n")
+    write(repo, "node_modules/data.txt", "dep\n")
+    write(repo, "pkg/__pycache__/stale.pyc", "stale\n")
     write(repo, ".env", "SECRET=1\n")
     return repo
 
 
-GOOD_TEST = "grep -q 'limit = 11' src.txt && test -f new.txt && test -f deps/data.txt && test -f .env"
+# Reads what a copy must hold and writes into an ignored cache directory a copy must share with neither the checkout
+# nor the other copies.
+GOOD_TEST = ("grep -q 'limit = 11' src.txt && test -f new.txt && grep -q dep node_modules/data.txt && test -f .env"
+             " && test -f pkg/sub/mod.txt && test ! -e pkg/__pycache__ && mkdir pkg/__pycache__"
+             " && echo written > pkg/__pycache__/out")
 
 
 def mutant(name, old="limit = 11", new="limit = 12", file="src.txt", test=GOOD_TEST):
@@ -97,30 +103,38 @@ def a_killed_mutant_and_a_survivor_are_reported_and_the_checkout_is_untouched(ba
     assert re.search(r"^FAIL mutant loose survived$", proc.stdout, re.M), proc.stdout
     assert proc.returncode == 1, proc.returncode
     assert snapshot(repo) == before
+    from_subdirectory, _ = run(base, [mutant("bound")], repo=repo, cwd=os.path.join(repo, "pkg", "sub"))
+    assert f"PASS mutant bound killed by {GOOD_TEST}" in from_subdirectory.stdout.splitlines(), from_subdirectory.stdout
+    assert snapshot(repo) == before
 
 
 def the_copy_holds_uncommitted_edits_untracked_files_and_the_ignored_paths(base):
-    # GOOD_TEST reads the edit (limit = 11), new.txt, deps/data.txt and .env, so a copy without any of them has a
-    # failing baseline instead of a kill.
-    proc, _ = run(base, [mutant("m")])
+    # GOOD_TEST reads the edit (limit = 11), new.txt, node_modules/data.txt, .env and the nested file, and fails when
+    # the ignored cache is there or shared, so a copy that gets any of it wrong has a failing baseline, not a kill.
+    proc, _ = run(base, [mutant("m"), mutant("n", old="module", new="changed", file="pkg/sub/mod.txt",
+                                             test=GOOD_TEST + " && ! grep -q changed pkg/sub/mod.txt")], "--jobs", "2")
     assert "PASS mutant m killed by" in proc.stdout, proc.stdout
+    assert "PASS mutant n killed by" in proc.stdout, proc.stdout
     assert proc.returncode == 0, (proc.returncode, proc.stdout)
 
 
 def a_mutant_cannot_change_a_file_linked_from_the_checkout(base):
     repo = make_repo(base)
-    proc, _ = run(base, [mutant("dep", old="dep", new="changed", file="deps/data.txt")], repo=repo)
+    proc, _ = run(base, [mutant("dep", old="dep", new="changed", file="node_modules/data.txt")], repo=repo)
     assert re.search(r"^FAIL mutant dep could not be applied: ", proc.stdout, re.M), proc.stdout
-    assert read(repo, "deps/data.txt") == "dep\n"
+    assert read(repo, "node_modules/data.txt") == "dep\n"
     assert proc.returncode == 1
 
 
 def a_mutant_that_does_not_apply_is_never_killed(base):
     repo = make_repo(base)
     write(repo, "twice.txt", "x = 1\nx = 1\n")
+    write(base, "outside.txt", "limit = 11\n")  # applies cleanly, so only the outside check refuses it
     proc, _ = run(base, [mutant("absent", old="nowhere"), mutant("twice", old="x = 1", new="x = 2", file="twice.txt",
                                                                    test="test -f twice.txt"),
-                         mutant("nofile", file="missing.txt"), mutant("outside", file="../x.txt")], repo=repo)
+                         mutant("nofile", file="missing.txt"),
+                         mutant("outside", file=os.path.join(base, "outside.txt"))], repo=repo)
+    assert read(base, "outside.txt") == "limit = 11\n"
     for name in ("absent", "twice", "nofile", "outside"):
         assert re.search(rf"^FAIL mutant {name} could not be applied: \S", proc.stdout, re.M), proc.stdout
     assert "PASS" not in proc.stdout
@@ -134,6 +148,36 @@ def a_test_that_fails_without_the_mutant_is_not_a_kill(base):
     assert re.search(r"^FAIL mutant missing: its test fails without the mutant$", proc.stdout, re.M), proc.stdout
     assert re.search(r"^PASS mutant ok killed by ", proc.stdout, re.M), proc.stdout
     assert proc.returncode == 1
+
+
+def a_copy_that_cannot_be_prepared_is_not_applied_and_the_run_goes_on(base):
+    repo = make_repo(base)
+    write(repo, "locked.txt", "secret\n")
+    os.chmod(os.path.join(repo, "locked.txt"), 0)
+    try:
+        proc, _ = run(base, [mutant("m"), mutant("n", old="unchecked = 1", new="unchecked = 2", file="other.txt")],
+                      repo=repo)
+    finally:
+        os.chmod(os.path.join(repo, "locked.txt"), 0o600)
+    for name in ("m", "n"):
+        assert re.search(rf"^FAIL mutant {name} could not be applied: .*could not be prepared: .*locked\.txt",
+                         proc.stdout, re.M), proc.stdout
+    assert re.search(r"^note: 0 of 2 mutants killed, 0 not run, in \d+ s$", proc.stdout, re.M), proc.stdout
+    assert proc.returncode == 1, (proc.returncode, proc.stderr)
+
+
+def each_test_command_runs_once_as_a_baseline_and_each_copy_is_removed_after_use(base):
+    log = os.path.join(base, "runs.log")
+    count = f"ls -d \"$TMPDIR\"/agents-mutants-*/copy-* | grep -vc '[.]log$' >> {log}"
+    one, other = f"{count} && ! grep -q 'limit = 12' src.txt", f"{count} && true && ! grep -q 'limit = 12' src.txt"
+    tmpdir = os.path.join(base, "tmp")
+    os.makedirs(tmpdir)
+    proc, _ = run(base, [mutant("a", test=one), mutant("b", test=one), mutant("c", test=other)], "--jobs", "1",
+                  tmpdir=tmpdir)
+    assert proc.returncode == 0, (proc.returncode, proc.stdout, proc.stderr)
+    copies = [int(line) for line in open(log)]
+    assert len(copies) == 2 + 3, f"expected 2 baselines and 3 mutants, the tests ran {len(copies)} times"
+    assert max(copies) == 1, f"with one job, up to {max(copies)} copies were on disk at once"
 
 
 def concurrency(base, jobs):
@@ -176,21 +220,32 @@ def gone_soon(pids):
     return not any(alive(p) for p in pids)
 
 
+def kill_left(pids_file):
+    for pid in (open(pids_file).read().split() if os.path.exists(pids_file) else ()):
+        try:
+            os.kill(int(pid), signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
 def a_hanging_mutant_is_stopped_with_its_process_group_and_its_copy_removed(base):
     tmpdir = os.path.join(base, "tmp")
     os.makedirs(tmpdir)
     pids = os.path.join(base, "pids")
     hang = f"if grep -q 'limit = 12' src.txt; then sleep 60 & a=$!; sleep 60 & b=$!; echo $$ $a $b > {pids}; wait; fi"
     started = time.time()
-    proc, _ = run(base, [mutant("hang", test=hang), mutant("later", test=hang)], "--jobs", "1", "--deadline", "1",
-                  tmpdir=tmpdir)
-    assert re.search(r"^NOT RUN mutant hang: past the 1 s deadline$", proc.stdout, re.M), proc.stdout
-    assert re.search(r"^NOT RUN mutant later: past the 1 s deadline$", proc.stdout, re.M), proc.stdout
-    assert time.time() - started < 15
-    assert proc.returncode == 3, (proc.returncode, proc.stdout)
-    assert re.search(r"^note: 0 of 2 mutants killed, 2 not run, in \d+ s$", proc.stdout, re.M), proc.stdout
-    assert gone_soon([int(p) for p in open(pids).read().split()]), "a process of the test's group is still running"
-    assert os.listdir(tmpdir) == [], os.listdir(tmpdir)
+    try:
+        proc, _ = run(base, [mutant("hang", test=hang), mutant("later", test=hang)], "--jobs", "1", "--deadline", "3",
+                      tmpdir=tmpdir)
+        assert re.search(r"^NOT RUN mutant hang: past the 3 s deadline$", proc.stdout, re.M), proc.stdout
+        assert re.search(r"^NOT RUN mutant later: past the 3 s deadline$", proc.stdout, re.M), proc.stdout
+        assert time.time() - started < 15
+        assert proc.returncode == 3, (proc.returncode, proc.stdout)
+        assert re.search(r"^note: 0 of 2 mutants killed, 2 not run, in \d+ s$", proc.stdout, re.M), proc.stdout
+        assert gone_soon([int(p) for p in open(pids).read().split()]), "a process of the test's group is still running"
+        assert os.listdir(tmpdir) == [], os.listdir(tmpdir)
+    finally:
+        kill_left(pids)
 
 
 def a_hanging_baseline_leaves_its_mutants_not_run(base):
@@ -203,25 +258,41 @@ def a_hanging_baseline_leaves_its_mutants_not_run(base):
     assert os.listdir(tmpdir) == [], os.listdir(tmpdir)
 
 
-def ctrl_c_stops_the_tests_removes_the_copies_and_exits_130(base):
+def stop_with(base, signum):
+    """Three mutants with --jobs 1 whose tests hang, stopped by `signum` once the first one's test is running."""
     repo = make_repo(base)
     tmpdir = os.path.join(base, "tmp")
     os.makedirs(tmpdir)
     pids = os.path.join(base, "pids")
     hang = f"if grep -q 'limit = 12' src.txt; then sleep 60 & echo $! > {pids}; wait; fi"
     listing = os.path.join(base, "mutants.json")
-    write(base, "mutants.json", json.dumps([mutant("hang", test=hang)]))
-    proc = subprocess.Popen([MUTANTS, "run", listing], cwd=repo, env={**os.environ, "TMPDIR": tmpdir},
+    write(base, "mutants.json", json.dumps([mutant(name, test=hang) for name in ("first", "second", "third")]))
+    proc = subprocess.Popen([MUTANTS, "run", listing, "--jobs", "1"], cwd=repo, env={**os.environ, "TMPDIR": tmpdir},
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    for _ in range(100):
-        if os.path.exists(pids) and open(pids).read().strip():
-            break
-        time.sleep(0.1)
-    proc.send_signal(signal.SIGINT)
-    proc.communicate(timeout=15)
-    assert proc.returncode == 130, proc.returncode
-    assert gone_soon([int(open(pids).read())]), "the test's child is still running"
-    assert os.listdir(tmpdir) == [], os.listdir(tmpdir)
+    try:
+        for _ in range(100):
+            if os.path.exists(pids) and open(pids).read().strip():
+                break
+            time.sleep(0.1)
+        proc.send_signal(signum)
+        out, err = proc.communicate(timeout=15)
+        assert proc.returncode == 128 + signum, (proc.returncode, out, err)
+        for name in ("first", "second", "third"):
+            assert re.search(rf"^NOT RUN mutant {name}: interrupted$", out, re.M), out
+        assert re.search(r"^note: 0 of 3 mutants killed, 3 not run, in \d+ s$", out, re.M), out
+        assert gone_soon([int(open(pids).read())]), "the test's child is still running"
+        assert os.listdir(tmpdir) == [], os.listdir(tmpdir)
+    finally:
+        proc.kill()
+        kill_left(pids)
+
+
+def ctrl_c_stops_the_tests_reports_each_mutant_and_exits_130(base):
+    stop_with(base, signal.SIGINT)
+
+
+def sigterm_stops_the_tests_reports_each_mutant_and_exits_143(base):
+    stop_with(base, signal.SIGTERM)
 
 
 def the_exit_code_is_0_when_every_mutant_is_killed(base):
@@ -247,7 +318,8 @@ def a_survivor_next_to_a_not_run_mutant_exits_1(base):
 def bad_arguments_exit_2(base):
     repo = make_repo(base)
     assert run(base, [mutant("m")], "--jobs", "0", repo=repo)[0].returncode == 2
-    assert run(base, [mutant("m")], "--deadline", "0", repo=repo)[0].returncode == 2
+    for deadline in ("0", "nan", "inf"):
+        assert run(base, [mutant("m")], "--deadline", deadline, repo=repo)[0].returncode == 2, deadline
     assert subprocess.run([MUTANTS], capture_output=True).returncode == 2
     assert subprocess.run([MUTANTS, "run"], capture_output=True).returncode == 2
 
@@ -306,11 +378,14 @@ for test in kit_home.selected((a_killed_mutant_and_a_survivor_are_reported_and_t
                                a_mutant_cannot_change_a_file_linked_from_the_checkout,
                                a_mutant_that_does_not_apply_is_never_killed,
                                a_test_that_fails_without_the_mutant_is_not_a_kill,
+                               a_copy_that_cannot_be_prepared_is_not_applied_and_the_run_goes_on,
+                               each_test_command_runs_once_as_a_baseline_and_each_copy_is_removed_after_use,
                                with_one_job_the_mutants_run_one_at_a_time,
                                with_three_jobs_the_mutants_run_three_at_a_time,
                                a_hanging_mutant_is_stopped_with_its_process_group_and_its_copy_removed,
                                a_hanging_baseline_leaves_its_mutants_not_run,
-                               ctrl_c_stops_the_tests_removes_the_copies_and_exits_130,
+                               ctrl_c_stops_the_tests_reports_each_mutant_and_exits_130,
+                               sigterm_stops_the_tests_reports_each_mutant_and_exits_143,
                                the_exit_code_is_0_when_every_mutant_is_killed,
                                the_exit_code_is_1_when_a_mutant_survived_or_was_not_applied,
                                a_survivor_next_to_a_not_run_mutant_exits_1, bad_arguments_exit_2,
