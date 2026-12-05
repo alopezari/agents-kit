@@ -1,0 +1,53 @@
+From 49d1d9eb8c54eeb87bab30e7462f69da2ffbcdc0 Mon Sep 17 00:00:00 2001
+From: t <t@t>
+Date: Sat, 5 Dec 2026 07:13:32 +0100
+Subject: [PATCH] Discount a price by a percentage
+
+---
+ pricing.py      |  7 +++++++
+ test_pricing.py | 12 +++++++++++-
+ 2 files changed, 18 insertions(+), 1 deletion(-)
+
+diff --git a/pricing.py b/pricing.py
+index 8e1eaae..48c432f 100644
+--- a/pricing.py
++++ b/pricing.py
+@@ -1,3 +1,10 @@
+ def total(prices):
+     """The sum of a cart's prices; an empty cart totals 0."""
+     return sum(prices)
++
++
++def apply_discount(price, percent):
++    """The price less percent%, for a percent from 0 to 100."""
++    if percent < 0 or percent > 100:
++        raise ValueError(f"a discount of {percent}% is outside 0-100")
++    return price * (100 - percent) / 100
+diff --git a/test_pricing.py b/test_pricing.py
+index b8393a6..420e74a 100644
+--- a/test_pricing.py
++++ b/test_pricing.py
+@@ -1,6 +1,6 @@
+ import unittest
+ 
+-from pricing import total
++from pricing import apply_discount, total
+ 
+ 
+ class TotalTest(unittest.TestCase):
+@@ -11,5 +11,15 @@ class TotalTest(unittest.TestCase):
+         self.assertEqual(total([]), 0)
+ 
+ 
++class ApplyDiscountTest(unittest.TestCase):
++    def test_takes_the_percent_off(self):
++        self.assertEqual(apply_discount(80, 25), 60)
++
++    def test_refuses_a_percent_outside_0_to_100(self):
++        for percent in (-1, 101):
++            with self.assertRaises(ValueError):
++                apply_discount(80, percent)
++
++
+ if __name__ == "__main__":
+     unittest.main()

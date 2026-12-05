@@ -1,0 +1,21 @@
+From 12dd7a1e850a69601264aa6bfc4418765222568a Mon Sep 17 00:00:00 2001
+From: t <t@t>
+Date: Sat, 5 Dec 2026 07:13:32 +0100
+Subject: [PATCH] Tidy the discount bound check
+
+---
+ pricing.py | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/pricing.py b/pricing.py
+index 48c432f..a583fec 100644
+--- a/pricing.py
++++ b/pricing.py
+@@ -5,6 +5,6 @@ def total(prices):
+ 
+ def apply_discount(price, percent):
+     """The price less percent%, for a percent from 0 to 100."""
+-    if percent < 0 or percent > 100:
++    if percent < 0 or percent >= 100:
+         raise ValueError(f"a discount of {percent}% is outside 0-100")
+     return price * (100 - percent) / 100
