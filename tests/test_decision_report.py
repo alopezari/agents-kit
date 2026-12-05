@@ -3213,8 +3213,8 @@ def assert_verdict(markup, word, *words):
 
 # AC1, and the owner's order: Testing before Code review
 
-PAGE_ORDER = ("<h1", 'class="lead"', 'class="verdict"', 'class="rail"', 'id="problem"', 'id="fix"', 'id="testing"', 'id="review"', 'id="limits"',
-              'id="decide"', "<footer")
+PAGE_ORDER = ("<h1", 'class="verdict"', 'id="verdict-why"', 'class="box gaps"', 'class="box yours"', 'class="lead"', 'class="rail"', 'id="problem"',
+              'id="fix"', 'id="testing"', 'id="review"', 'id="limits"', 'id="decide"', "<footer")
 
 
 def assert_page_order(markup):
@@ -3222,21 +3222,158 @@ def assert_page_order(markup):
     assert -1 not in at and at == sorted(at), dict(zip(PAGE_ORDER, at))
 
 
+def first_screen(markup):
+    found = re.search(r'<header class="hero">(.*?)</header>', markup, re.S)
+    assert found, "no first screen"
+    return found.group(1)
+
+
+def assert_first_screen_holds_only_its_parts(markup):
+    """The title, the verdict box, Why this verdict and the block of gaps and decisions, with nothing between or after them."""
+    hero = first_screen(markup)
+    assert re.fullmatch(r'<h1>[^<]*</h1><div class="verdict-box \w+">.*?</div><details class="why" id="verdict-why">.*?</details>'
+                        r'<div class="first"><div class="box gaps">.*?</div><div class="box yours">.*</div></div>', hero, re.S), hero[:800]
+    for part in ('class="lead"', 'class="rail"', 'class="three"', "<section"):
+        assert part not in hero, f"{part} is on the first screen"
+
+
+def brief_of(markup, kind):
+    """[(line, its links)] of the first screen's gaps or decisions, the "N more" line included."""
+    box = re.search(rf'<div class="box {kind}">(.*?)</div>', first_screen(markup), re.S)
+    assert box, f"no {kind} on the first screen"
+    return [(text(line), re.findall(r'href="#([^"]+)"', line)) for line in re.findall(r"<li\b[^>]*>(.*?)</li>", box.group(1), re.S)]
+
+
 def the_page_holds_its_parts_in_order(base):
     repo, _, gh = ready_branch(base)
     _, markup = generate(repo, base, gh)
     assert_page_order(markup)
+    assert_first_screen_holds_only_its_parts(markup)
     assert "<h1>Each coupon counts once</h1>" in markup
     assert "A shopper who refreshes the cart keeps one discount." in text(re.search(r'<p class="lead">.*?</p>', markup, re.S).group(0))
     assert list(rail_of(markup)) == ["Spec", "Review", "Validate", "CI", "Your call"], rail_of(markup)
     assert list(cards_of(markup)) == ["Stability", "Your experience", "Undo"], cards_of(markup)
+    assert markup.index('class="rail"') < markup.index('class="three"') < markup.index('id="problem"'), "the cards left their place after the rail"
+    assert brief_of(markup, "gaps") == [("The receipt on a thermal printer Worst case: support answers a question", ["limits"])], brief_of(markup, "gaps")
+    assert brief_of(markup, "yours") == [("1. Keep the refused-coupon log line Recommendation: A, since support reads it.", ["d1"])], brief_of(markup, "yours")
 
 
 def a_branch_with_nothing_still_has_its_parts_in_order(base):
     repo = new_repo(base)
     _, markup = generate(repo, base)
     assert_page_order(markup)
+    assert_first_screen_holds_only_its_parts(markup)
+    assert brief_of(markup, "gaps") == [] and brief_of(markup, "yours") == [], (brief_of(markup, "gaps"), brief_of(markup, "yours"))
+    block = text(first_screen(markup)[first_screen(markup).index('<div class="first">'):])
+    assert re.fullmatch(r"Not proven unavailable no report at \S+validation-\S+\.md\. No gap can be read from it\. Your decisions No decisions needed\.", block), block
     assert_verdict(markup, "Not ready")
+
+
+# AC2: the first screen's lists stay short and never hide a blocker
+
+def ready_with_gaps(base, count=7, blocking=()):
+    """The clean branch with `count` gaps, each two sentences long; the numbers in `blocking` marked as blocking."""
+    gaps = "\n".join(f"- Gap {n} leaves the cart unchecked. The rest of gap {n}. — If it goes wrong: the total drifts {n} — Worst case: a refund {n}"
+                     f" — Checked by: P1{' — Blocking: yes' if n in blocking else ''}" for n in range(1, count + 1))
+    repo, _, gh = ready_branch(base)
+    report_edit(repo, "validation", READY_GAP, gaps)
+    stamp(repo, "validate")
+    return repo, gh
+
+
+def gap_line(n, blocking=False):
+    return (f"{'Blocks ' if blocking else ''}Gap {n} leaves the cart unchecked. Worst case: a refund {n}", ["limits"])
+
+
+def past_five_gaps_the_rest_is_one_link(base):
+    repo, gh = ready_with_gaps(base)
+    lines = brief_of(generate(repo, base, gh)[1], "gaps")
+    assert lines == [gap_line(n) for n in range(1, 6)] + [("2 more", ["limits"])], lines
+
+
+def five_gaps_need_no_more_link(base):
+    repo, gh = ready_with_gaps(base, count=5)
+    lines = brief_of(generate(repo, base, gh)[1], "gaps")
+    assert lines == [gap_line(n) for n in range(1, 6)], lines
+
+
+def a_blocking_gap_comes_first_and_is_never_hidden(base):
+    repo, gh = ready_with_gaps(base, blocking=(7,))
+    lines = brief_of(generate(repo, base, gh)[1], "gaps")
+    assert lines == [gap_line(7, True)] + [gap_line(n) for n in range(1, 5)] + [("2 more", ["limits"])], lines
+    here = in_dir(base, "six")
+    repo, gh = ready_with_gaps(here, blocking=(2, 3, 4, 5, 6, 7))
+    lines = brief_of(generate(repo, here, gh)[1], "gaps")
+    assert lines == [gap_line(n, True) for n in range(2, 8)] + [("1 more", ["limits"])], lines
+
+
+def past_five_decisions_the_rest_is_one_link(base):
+    decisions = "".join(f"- Choice {n} on the cart\n  Options: A keep; B drop\n  Cost: A costs {n}.\n  Recommendation: A, for reason {n}.\n  Accepts: A.\n" for n in range(1, 7))
+    repo, _, gh = ready_branch(base, notes=READY_NOTES[:READY_NOTES.index("## Decisions")] + "## Decisions\n" + decisions)
+    lines = brief_of(generate(repo, base, gh)[1], "yours")
+    assert lines == [(f"{n}. Choice {n} on the cart Recommendation: A, for reason {n}.", [f"d{n}"]) for n in range(1, 6)] + [("1 more", ["decide"])], lines
+    here = in_dir(base, "blocking")
+    decisions = decisions.replace("for reason 6.\n  Accepts: A.\n", "for reason 6.\n  Accepts: A.\n  Blocking: yes\n")
+    repo, _, gh = ready_branch(here, notes=READY_NOTES[:READY_NOTES.index("## Decisions")] + "## Decisions\n" + decisions)
+    lines = brief_of(generate(repo, here, gh)[1], "yours")
+    assert lines == [("Blocks 6. Choice 6 on the cart Recommendation: A, for reason 6.", ["d6"])] + [
+        (f"{n}. Choice {n} on the cart Recommendation: A, for reason {n}.", [f"d{n}"]) for n in range(1, 5)] + [("1 more", ["decide"])], lines
+
+
+def an_unreadable_validation_names_no_gap_as_absent(base):
+    repo, _, gh = ready_branch(base)
+    os.remove(path_of(repo, "validation"))
+    box = re.search(r'<div class="box gaps">(.*?)</div>', first_screen(generate(repo, base, gh)[1]), re.S).group(1)
+    assert "No gap recorded" not in box and "No gap can be read from it" in text(box), text(box)
+
+
+def a_long_worst_case_or_recommendation_keeps_its_line_short(base):
+    repo, _, gh = ready_branch(base)
+    report_edit(repo, "validation", "Worst case: support answers a question", "Worst case: support answers a question. Then the shop prints a new receipt by hand")
+    stamp(repo, "validate")
+    decision = re.search(r"  Recommendation: (.*)\n", READY_NOTES).group(1)
+    report_edit(repo, "decision-notes", f"  Recommendation: {decision}\n", f"  Recommendation: {decision} Then a second sentence explains it\n")
+    markup = generate(repo, base, gh)[1]
+    assert brief_of(markup, "gaps") == [("The receipt on a thermal printer Worst case: support answers a question.", ["limits"])], brief_of(markup, "gaps")
+    assert brief_of(markup, "yours") == [(f"1. Keep the refused-coupon log line Recommendation: {decision}", ["d1"])], brief_of(markup, "yours")
+    assert "new receipt by hand" in text(page_part(markup, "limits")) and "second sentence explains" in text(page_part(markup, "decide")), "the full entries lost their text"
+
+def a_line_ends_its_sentence_outside_links_and_after_bold(base):
+    repo, _, gh = ready_branch(base)
+    report_edit(repo, "validation", "Worst case: support answers a question", "Worst case: **Refunds fail.** Support must recreate orders")
+    stamp(repo, "validate")
+    report_edit(repo, "decision-notes", "  Recommendation: A, since support reads it.\n",
+                "  Recommendation: [Keep the fallback. It preserves refunds](https://example.com/refunds). Then explain it\n")
+    markup = generate(repo, base, gh)[1]
+    assert brief_of(markup, "gaps") == [("The receipt on a thermal printer Worst case: Refunds fail.", ["limits"])], brief_of(markup, "gaps")
+    lines = brief_of(markup, "yours")
+    assert lines == [("1. Keep the refused-coupon log line Recommendation: Keep the fallback. It preserves refunds https://example.com/refunds .", ["d1"])], lines
+    assert 'href="https://example.com/refunds"' in first_screen(markup), "the link lost its target"
+
+def a_check_that_did_not_run_shows_its_first_sentence(base):
+    repo, _, gh = ready_branch(base)
+    report_edit(repo, "validation", "| Tampered total refused | − | exit 1 | PASS |", "| Tampered total refused. The cart posts a forged total and the server answers 400 | − | exit 1 | NOT RUN |")
+    stamp(repo, "validate")
+    markup = generate(repo, base, gh)[1]
+    lines = brief_of(markup, "gaps")
+    assert lines[1:] == [("A2 did not run: Tampered total refused. Worst case: Impact not recorded", ["limits"])], lines
+    assert text(re.search(r'<div class="box gaps"><h2>(.*?)</h2>', markup).group(1)) == "Not proven 2", "the heading doesn't count its lines"
+    assert "forged total" in text(page_part(markup, "limits")), "the table lost the check's full text"
+
+
+# AC3: every link on a full page lands on an id the page holds once
+
+def every_link_lands_on_one_id(base):
+    repo, gh = ready_with_gaps(base, blocking=(7,))
+    report_edit(repo, "decision-notes", "  Accepts: A.\n", "  Accepts: A.\n" + "".join(f"- Choice {n}\n  Recommendation: A.\n" for n in range(2, 8)))
+    _, markup = generate(repo, base, gh)
+    page_ids = re.findall(r'<[^>]*\bid="([^"]+)"', markup)
+    assert len(page_ids) == len(set(page_ids)), sorted({one for one in page_ids if page_ids.count(one) > 1})
+    targets = set(re.findall(r'href="#([^"]+)"', markup))
+    assert {"limits", "decide", "d1", "d5"} <= targets, sorted(targets)  # the first screen's lines and its "N more" links
+    assert chips_in(first_screen(markup)), "no chip on the verdict"
+    missing = sorted(target for target in targets if target not in page_ids)
+    assert not missing, missing
 
 
 # AC2: one test per verdict rule, each breaking one input of a clean branch
@@ -3425,12 +3562,12 @@ def an_unreadable_guide_is_your_call(base):
     assert_verdict(markup, "Your call", "checks guide")
 
 
-def the_first_screen_holds_no_status_tokens(base):
+def the_page_top_holds_no_separators_and_the_cards_one_sentence(base):
     repo, _, gh = ready_branch(base)
     report_edit(repo, "validation", "| exit 1 | PASS |", "| exit 1 | **FAIL** |")
     _, markup = generate(repo, base, gh)
     first = re.search(r'<header class="hero">(.*?)</header>', markup, re.S).group(1)
-    first = re.sub(r'<details[^>]*id="verdict-why".*?</details>', "", first, flags=re.S)  # a fold, past the first screen
+    first = re.sub(r'<details[^>]*id="verdict-why".*?</details>', "", first, flags=re.S) + standing_of(markup)  # the fold is past the first screen
     assert not re.search(r" [·|•] ", text(first)), text(first)
     assert cards_of(markup), "no cards to read"
     for label, body in cards_of(markup).items():
@@ -4526,6 +4663,8 @@ def the_sentinels_still_mean_nothing_to_say(base):
     markup = generate(repo, base, gh)[1]
     assert_verdict(markup, "Ready")
     assert text(page_part(markup, "limits")).startswith("Not proven No gap recorded."), text(page_part(markup, "limits"))[:200]
+    gaps_box = re.search(r'<div class="box gaps">(.*?)</div>', first_screen(markup), re.S).group(1)
+    assert text(gaps_box) == "Not proven No gap recorded.", text(gaps_box)
     for n, word in enumerate(("None", "None.", "Nothing to decide.", "N/A")):
         here = os.path.join(base, str(n))
         repo, _, gh = ready_branch(here, notes=READY_NOTES[:READY_NOTES.index("## Decisions")] + f"## Decisions\n{word}\n")
@@ -4709,15 +4848,19 @@ def a_not_run_check_is_not_counted_as_run(base):
 
 
 def a_panel_row_holds_no_nested_link(base):
-    notes = READY_NOTES.replace("To undo: Revert the pull request.", "To undo: Revert https://github.com/acme/shop/pull/7 now.")
+    notes = READY_NOTES.replace("To undo: Revert the pull request.", "To undo: Revert https://github.com/acme/shop/pull/7 now.").replace(
+        "- Keep the refused-coupon log line\n", "- Keep the refused-coupon log line from https://github.com/acme/shop/pull/8\n")
     repo, _, gh = ready_branch(base, notes=notes)
+    report_edit(repo, "validation", "- The receipt on a thermal printer —", "- The receipt from https://github.com/acme/shop/pull/9 on a thermal printer —")
+    stamp(repo, "validate")
     markup = generate(repo, base, gh)[1]
-    first_screen = markup[:markup.index('<section class="sec"')]
-    assert "pull/7" in first_screen, "the undo line isn't on the first screen"
+    above_sections = markup[:markup.index('<section class="sec"')]
+    assert "pull/7" in above_sections, "the undo line isn't above the sections"
+    assert "pull/8" in first_screen(markup) and "pull/9" in first_screen(markup), "the decision or the gap isn't on the first screen"
     inside = 0
-    for tag in re.findall(r"<a\b|</a>", first_screen):
+    for tag in re.findall(r"<a\b|</a>", above_sections):
         inside += 1 if tag == "<a" else -1
-        assert inside in (0, 1), "a link sits inside another link on the first screen"
+        assert inside in (0, 1), "a link sits inside another link above the sections"
 
 
 def a_funnel_with_no_counts_shows_no_zeros(base):
@@ -5034,12 +5177,14 @@ def the_player_names_its_controls_for_any_state(base):
 GUARD_TESTS = (no_ci_and_the_ci_phase_off_are_not_stops, a_failed_verify_is_not_ready_and_one_that_checked_nothing_is_your_call, a_verify_that_left_a_run_out_is_your_call_until_a_green_suite_run_stands_in, each_missing_impact_field_is_your_call, every_old_way_of_naming_a_gap_is_listed, a_real_gap_starting_with_none_or_nothing_is_kept, the_sentinels_still_mean_nothing_to_say, every_way_of_writing_blocking_blocks, blocking_no_does_not_block, a_decision_starting_with_merge_keeps_its_blocking_mark, a_second_decisions_heading_adds_to_the_first, an_unreadable_report_is_your_call, evidence_on_another_commit_is_your_call, evidence_that_names_no_commit_is_your_call, a_check_whose_only_evidence_is_a_video_is_not_flagged_for_freshness, a_lens_that_failed_is_your_call_unless_switched_off, a_report_with_no_lenses_table_does_not_say_every_lens_ran, a_test_type_marked_not_run_is_your_call, a_merged_or_closed_pr_is_not_ready, evidence_outside_the_directory_is_your_call, criteria_no_check_names_are_your_call, the_rule_on_the_page_says_what_the_code_does, the_rail_and_cards_come_from_their_sources, the_rail_turns_on_a_failure_and_on_missing_sources, a_not_run_check_is_not_counted_as_run, a_panel_row_holds_no_nested_link, a_funnel_with_no_counts_shows_no_zeros, a_caught_planted_bug_and_a_survivor_look_different, an_output_that_cannot_be_read_is_your_call, a_huge_svg_costs_no_time, a_check_naming_no_file_is_your_call, a_screenshot_is_not_claimed_to_cover_a_commit, a_full_gap_named_with_an_old_label_counts_once, the_same_old_gap_in_a_section_and_on_a_line_counts_once, a_wrapped_open_line_keeps_its_blocking_mark, a_reviewer_that_failed_on_a_not_run_line_is_your_call, a_re_check_round_skipped_for_no_fixes_stays_ready, an_eval_case_not_recorded_is_no_failed_reviewer, an_eval_case_beside_a_failed_reviewer_still_counts_it, a_re_check_whose_reviewer_failed_is_your_call, a_rail_step_is_not_passed_when_it_holds_the_verdicts_reason, no_decisions_needed_is_no_decision, a_result_the_page_cannot_read_is_your_call, a_huge_count_costs_no_time_and_breaks_nothing, animated_svg_stays_still_however_it_is_written, a_figure_past_its_limit_never_links_to_a_page, a_deeply_nested_scene_costs_only_itself, refused_scenes_share_the_embed_budget, only_the_first_scenes_start_playing_and_a_page_holds_a_bounded_number, a_mismatched_fence_forges_no_heading, the_phone_rule_for_commands_is_on_every_page, every_disclosure_shows_it_opens, the_player_names_its_controls_for_any_state)
 
 
-REDESIGN_TESTS = (the_page_holds_its_parts_in_order, a_branch_with_nothing_still_has_its_parts_in_order, a_clean_branch_reads_ready, a_failed_ci_is_not_ready,
+REDESIGN_TESTS = (the_page_holds_its_parts_in_order, an_unreadable_validation_names_no_gap_as_absent, a_check_that_did_not_run_shows_its_first_sentence, a_line_ends_its_sentence_outside_links_and_after_bold, a_long_worst_case_or_recommendation_keeps_its_line_short, a_branch_with_nothing_still_has_its_parts_in_order, past_five_gaps_the_rest_is_one_link,
+                  five_gaps_need_no_more_link, a_blocking_gap_comes_first_and_is_never_hidden, past_five_decisions_the_rest_is_one_link, every_link_lands_on_one_id,
+                  a_clean_branch_reads_ready, a_failed_ci_is_not_ready,
                   a_missing_ci_is_not_ready, a_branch_without_a_pr_is_not_ready, a_fail_row_is_not_ready, a_failed_guide_step_is_not_ready, a_missing_review_is_not_ready,
                   a_stale_review_is_not_ready, a_missing_validation_is_not_ready, a_stale_validation_is_not_ready, stale_evidence_is_not_ready,
                   a_local_head_past_the_pr_is_not_ready, a_blocking_open_finding_is_not_ready, a_blocking_gap_is_not_ready, a_blocking_decision_is_not_ready,
                   a_not_run_row_is_your_call, an_open_finding_without_its_impact_is_your_call, a_gap_without_its_impact_is_your_call, a_phase_off_never_blocks,
-                  an_unreadable_guide_is_your_call, missing_decision_notes_are_your_call, the_first_screen_holds_no_status_tokens, the_problem_carries_its_fact_sheet, a_background_comes_before_the_problem,
+                  an_unreadable_guide_is_your_call, missing_decision_notes_are_your_call, the_page_top_holds_no_separators_and_the_cards_one_sentence, the_problem_carries_its_fact_sheet, a_background_comes_before_the_problem,
                   missing_facts_are_left_out, the_solution_carries_its_fact_sheet_and_map, a_blank_regression_check_reads_not_checked, the_skills_document_the_new_notes,
                   a_figure_embeds_in_place, an_svg_stays_an_inert_image, a_figure_series_is_a_static_strip, a_single_image_is_not_a_series,
                   an_svg_with_its_own_motion_holds_still, print_shows_the_folds_content, a_lost_frame_costs_that_frame,
@@ -5074,10 +5219,16 @@ def rail_of(markup):
             re.findall(r'<li class="(\w+)">.*?<span class="nm">(.*?)</span><span class="say"><b>(.*?)</b>(.*?)</span></a>', found.group(1), re.S)}
 
 
+def standing_of(markup):
+    """The lead, the rail and the cards, between the first screen and The change."""
+    found = re.search(r'</header><div class="standing">(.*?)</div><section class="sec">', markup, re.S)
+    assert found, "no lead, rail and cards after the first screen"
+    return found.group(1)
+
+
 def cards_of(markup):
     """{title: sentence}, the short cards under the rail."""
-    hero_markup = re.search(r'<header class="hero">.*?</header>', markup, re.S).group(0)
-    return {text(title): text(body) for title, body in re.findall(r'<div class="box[^"]*"><h2>(.*?)</h2><p>(.*?)</p></div>', hero_markup, re.S)}
+    return {text(title): text(body) for title, body in re.findall(r'<div class="box[^"]*"><h2>(.*?)</h2><p>(.*?)</p></div>', standing_of(markup), re.S)}
 
 
 def chips_in(markup):
@@ -5207,7 +5358,7 @@ def the_verdict_lists_each_reason_as_a_chip_led_by_its_name(base):
     assert box.group(1) == "pass" and not chips_in(box.group(2)), box.group(0)
 
 
-def the_hero_keeps_stability_experience_and_undo_short(base):
+def the_cards_keep_stability_experience_and_undo_short(base):
     repo, _, gh = ready_branch(base)
     cards = cards_of(generate(repo, base, gh)[1])
     assert cards == {"Stability": "It adds one check on the cart path, and a refused coupon leaves the total as it was.",
@@ -5217,7 +5368,7 @@ def the_hero_keeps_stability_experience_and_undo_short(base):
     repo, _, gh = ready_branch(here, notes=notes)
     markup = generate(repo, here, gh)[1]
     assert cards_of(markup) == {}, cards_of(markup)
-    assert "Not recorded" not in re.search(r'<header class="hero">.*?</header>', markup, re.S).group(0), "an empty optional field is still drawn"
+    assert "Not recorded" not in standing_of(markup), "an empty optional field is still drawn"
 
 
 def the_cut_blocks_are_gone_and_the_absences_that_matter_stay(base):
@@ -5446,7 +5597,7 @@ def the_verdict_shows_eight_chips_then_a_count(base):
 
 
 DIAGRAM_TESTS = (the_rail_reads_each_phase_from_its_source, the_rail_never_shows_skipped_or_unread_work_as_passed, criterion_links_land_when_the_coverage_table_does_not_fit,
-                 the_verdict_lists_each_reason_as_a_chip_led_by_its_name, the_hero_keeps_stability_experience_and_undo_short,
+                 the_verdict_lists_each_reason_as_a_chip_led_by_its_name, the_cards_keep_stability_experience_and_undo_short,
                  the_cut_blocks_are_gone_and_the_absences_that_matter_stay, the_test_map_draws_one_row_per_layer_with_named_chips,
                  the_review_matrix_counts_each_lens_and_says_unknown, the_regression_matrix_chips_a_check_with_a_result,
                  before_and_after_are_paired_only_when_recorded, a_criterion_is_shown_by_its_text, both_themes_follow_the_system,

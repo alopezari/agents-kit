@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Write the branch's decision page: one local HTML page, built from the spec, the agent's decision notes, the reports,
 the evidence and the pull request's CI, for one question: is this PR safe to merge, or is something missing that could
-compromise system stability or the user's experience? Its first screen holds the claim, a verdict that comes only from
-recorded values (Not ready, Your call or Ready) with a chip for each reason, a rail of spec, review, validate and CI
-ending on your call, and short stability, experience and undo cards. Sections follow in order (the problem and the
-solution as cards with a headline and key facts and the agent's prose folded, testing, code review, not proven, your decisions), each open,
+compromise system stability or the user's experience? Its first screen holds only the claim, a verdict that comes only
+from recorded values (Not ready, Your call or Ready) with a chip for each reason, and two short lists, what isn't proven
+and your decisions: a line each (a gap's first sentence and worst case, a decision's title and recommendation) linking
+to its full entry, blockers first and never hidden, and past five lines the rest as one link. Then the lead, a rail of
+spec, review, validate and CI ending on your call, and short stability, experience and undo cards. Sections follow in
+order (the problem and the solution as cards with a headline and key facts and the agent's prose folded, testing, code
+review, the full not proven and your decisions), each open,
 with long lists folded behind their count; then a footer with merge and ship, the reports as annexes, the pull request's
 quality signals from quality.jsonl and its identifiers. Testing is drawn as a test map of named checks per layer, review
 as a lens matrix and regressions as a matrix; a fact the notes leave out is left off unless the field is required. It
@@ -523,8 +526,8 @@ def file_href(path):
 
 
 def state(word, tone):
-    """A state word, set in mono and colored by tone: ok (proven), need (needs the owner), dim (not run, not recorded),
-    neutral (a finding: what was found, neither good nor bad)."""
+    """A state word, set in mono and colored by tone: ok (proven), need (needs the owner), fail (blocks the merge),
+    dim (not run, not recorded), neutral (a finding: what was found, neither good nor bad)."""
     return f'<span class="st {tone}">{esc(word)}</span>'
 
 
@@ -1101,10 +1104,11 @@ def nit_list(entry):
 
 
 def first_sentence(text):
-    """(the first sentence, the rest): the sentence ends at a stop followed by a space and a capital, outside code spans."""
-    for found in re.finditer(r"`[^`\n]*`|[.!?](?=\s+[A-Z(`*])|(?<=\s)— verify:", text):
-        if not found.group(0).startswith("`"):
-            end = found.start() + (found.group(0) in ".!?")
+    """(the first sentence, the rest): the sentence ends at a stop, with any emphasis closing it, followed by a space and
+    a capital, outside code spans and links."""
+    for found in re.finditer(r"`[^`\n]*`|\[[^\[\]\n]*\]\([^)\s]*\)|[.!?][*_]*(?=\s+[A-Z(`*\[])|(?<=\s)— verify:", text):
+        if not found.group(0).startswith(("`", "[")):
+            end = found.end() if found.group(0)[0] in ".!?" else found.start()
             return text[:end].rstrip(), text[end:].strip()
     return text, ""
 
@@ -2566,16 +2570,29 @@ def short_then_rest(page, words):
 
 
 def limit_rows(c):
-    """Each gap: (gap html, fields). Named gaps, then checks that didn't run and criteria without a check, none of them with an invented impact."""
+    """Each gap: (gap html, its first-screen line without links, fields, whether it blocks). Named gaps, then checks that
+    didn't run and criteria without a check, none of them with an invented impact."""
     page = c.page
     named = c.not_proven
-    rows = [(short_then_rest(page, gap), fields) for gap, fields, _ in named]
+    rows = [(short_then_rest(page, gap), page.inline(first_sentence(" ".join(gap.split()))[0], links=False), fields, is_blocking(raw))
+            for gap, fields, raw in named]
     said = {word.strip(".-") for gap, *_ in named for word in re.findall(r"[\w.-]+", gap)}
     for row in c.rows:
         if row["result"] == "NOT RUN" and row["id"] not in said:
-            rows.append((f'<code>{esc(row["id"])}</code> did not run: {page.inline(row["check"], links=False)}', {}))
-    rows += [(f"No check proves “{esc(criterion_words(c.criteria_said, n).rstrip('.'))}”", {}) for n in c.uncovered]
+            said_as = f'<code>{esc(row["id"])}</code> did not run: '
+            rows.append((said_as + page.inline(row["check"], links=False),
+                         said_as + page.inline(first_sentence(" ".join(row["check"].split()))[0], links=False), {}, False))
+    for n in c.uncovered:
+        gap = f"No check proves “{esc(criterion_words(c.criteria_said, n).rstrip('.'))}”"
+        rows.append((gap, gap, {}, False))
     return rows
+
+
+NO_GAP = "No gap recorded."
+
+
+def unreadable_validation(c):
+    return f'<p>{source_html(c, "validation", "validate")}. No gap can be read from it.</p>'
 
 
 def limits_section(c):
@@ -2586,12 +2603,12 @@ def limits_section(c):
         table = stack_table(("Not proven for real", "If it goes wrong", "Worst case", "Checked by"), [
             "<tr>" + impact_cell("Not proven for real", gap) + impact_cell("If it goes wrong", cell_of(fields, "If it goes wrong"))
             + impact_cell("Worst case", cell_of(fields, "Worst case"))
-            + impact_cell("Checked by", inline(fields["Checked by"]) if fields.get("Checked by") else "Not recorded") + "</tr>" for gap, fields in rows])
+            + impact_cell("Checked by", inline(fields["Checked by"]) if fields.get("Checked by") else "Not recorded") + "</tr>" for gap, _, fields, _ in rows])
         intro = "<p>Each row is a gap, what it would mean for you if the code is wrong there, and how it gets checked. A test proves only the path it ran.</p>"
     else:
-        table, intro = "", "<p>No gap recorded.</p>"
+        table, intro = "", f"<p>{NO_GAP}</p>"
     if not c.validation_ok:
-        intro = f'<p>{source_html(c, "validation", "validate")}. No gap can be read from it.</p>'
+        intro = unreadable_validation(c)
     guide = ""
     if c.guide and c.texts["checks-guide"] is not None:
         guide = f'<details class="more"><summary><b>The steps to check this yourself</b></summary><div class="inner">{c.page.markdown(c.texts["checks-guide"], "guide")}</div></details>'
@@ -2620,6 +2637,39 @@ def decide_section(c):
         articles.append(f'<article class="decision"><h3 id="d{n}">{n}. {page.inline(decision["title"])}</h3>{extra}{options}'
                         f"<p><strong>Cost:</strong> {said('Cost')}</p><p><strong>Recommendation:</strong> {said('Recommendation')}</p>{accepts}</article>")
     return section("decide", "Your decisions", "".join(articles))
+
+
+# The first screen's short lists
+
+FIRST_SCREEN_LINES = 5  # past it, a first-screen list ends on one "N more" link
+
+
+def brief_list(lines, href):
+    """Each line (html, whether it blocks) as a list item: blockers first and always shown, then the rest up to FIRST_SCREEN_LINES."""
+    ordered = [line for line, blocks in lines if blocks] + [line for line, blocks in lines if not blocks]
+    shown = max(FIRST_SCREEN_LINES, sum(blocks for _, blocks in lines))
+    more = f'<li class="more"><a href="#{href}">{len(ordered) - shown} more</a></li>' if len(ordered) > shown else ""
+    return '<ul class="brief">' + "".join(f"<li>{line}</li>" for line in ordered[:shown]) + more + "</ul>"
+
+
+def first_screen_lists(c):
+    """What isn't proven, then your decisions: a line each, linking to its full entry below."""
+    page = c.page
+    blocks = lambda blocking: state("Blocks", "fail") + " " if blocking else ""  # noqa: E731
+    lead = lambda words: page.inline(first_sentence(" ".join(words.split()))[0])  # noqa: E731
+    gaps = [(f'{blocks(blocking)}<a href="#limits">{line}</a><span class="d">Worst case: '
+             f'{lead(fields["Worst case"]) if fields.get("Worst case") else state(IMPACT_NOT_RECORDED, "dim")}</span>', blocking)
+            for _, line, fields, blocking in limit_rows(c)]
+    decisions = [(f'{blocks(is_blocking(decision["raw"]))}<a href="#d{n}">{n}. {page.inline(decision["title"], links=False)}</a><span class="d">Recommendation: '
+                  f'{lead(decision["Recommendation"]) if decision.get("Recommendation") else not_recorded_word()}</span>', is_blocking(decision["raw"]))
+                 for n, decision in enumerate(c.decisions, 1)]
+
+    def box(kind, title, lines, href, empty, note=""):
+        count = f' <span class="n">{len(lines)}</span>' if lines else ""
+        return f'<div class="box {kind}"><h2>{title}{count}</h2>{note}' + (brief_list(lines, href) if lines else "" if note else f"<p>{empty}</p>") + "</div>"
+    unread = "" if c.validation_ok else unreadable_validation(c)
+    return ('<div class="first">' + box("gaps", "Not proven", gaps, "limits", NO_GAP, unread)
+            + box("yours", "Your decisions", decisions, "decide", "No decisions needed.") + "</div>")
 
 
 # The verdict, the rail and the cards
@@ -2921,6 +2971,7 @@ def reason_chip(href, phrase, is_stop, named=None):
 
 
 def hero(c, title, stops, calls, notes):
+    """(the first screen: the claim, the verdict and the short lists of gaps and decisions; then the lead, the rail and the cards)."""
     page = c.page
     word = verdict_of_change(stops, calls)
     reasons = stops or calls
@@ -2950,8 +3001,9 @@ def hero(c, title, stops, calls, notes):
     cards = "".join(f'<div class="box {kind}"><h2>{label}</h2><p>{page.inline(first_sentence(" ".join(said.split()))[0], links=False)}</p></div>'
                     for label, kind, said in said_of if said and said.strip())
     lead = c.lead or (c.goal.group(1) if c.goal else "") or (first_paragraph(c.texts["pr-body"]) if c.texts["pr-body"] else "") or first_paragraph(c.problem_text)
-    return (f'<header class="hero"><h1>{esc(title)}</h1><p class="lead">{page.inline(lead) if lead else "Not recorded."}</p>{verdict}{why}'
-            f'{rail(c, stops, calls)}' + (f'<div class="three">{cards}</div>' if cards else "") + "</header>")
+    return (f'<header class="hero"><h1>{esc(title)}</h1>{verdict}{why}{first_screen_lists(c)}</header>',
+            f'<div class="standing"><p class="lead">{page.inline(lead) if lead else "Not recorded."}</p>{rail(c, stops, calls)}'
+            + (f'<div class="three">{cards}</div>' if cards else "") + "</div>")
 
 
 # The footer: what's left after the merge, the reports, the ids
@@ -3104,7 +3156,8 @@ def build(page_path, evidence):
     stops, calls, notes = verdict_reasons(c)
     title = c.notes_title or (c.pr["title"] if c.pr else None) or (c.spec_title.group(1) if c.spec_title else c.branch)
     change = f'<section class="sec"><h2>The change</h2><div class="ps">{problem}{fix}</div>{drawn}</section>'
-    main = hero(c, title, stops, calls, notes) + change + testing + review + limits + decide
+    first_screen, standing = hero(c, title, stops, calls, notes)
+    main = first_screen + standing + change + testing + review + limits + decide
     verdict = verdict_of_change(stops, calls)
     notice = notice_event(c, verdict)
     return change_document(title, main, change_footer(c), c.page.scene_style()), notice, (c, verdict) if notice else None
@@ -3459,9 +3512,9 @@ code{font:400 max(.86em,12.5px) var(--mono);background:var(--sunk);padding:.06em
 .vh{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 .ok{color:var(--pass)}.need{color:var(--wait)}.fail{color:var(--fail)}.dim{color:var(--faint)}
 .st{font:600 12px/1.5 var(--mono);padding:0 .35rem;border:1px solid currentColor;border-radius:4px;white-space:nowrap}
-.st.ok{color:var(--pass)}.st.need{color:var(--wait)}.st.dim{color:var(--faint);border-style:dashed}.st.neutral{color:var(--soft)}
+.st.ok{color:var(--pass)}.st.need{color:var(--wait)}.st.fail{color:var(--fail)}.st.dim{color:var(--faint);border-style:dashed}.st.neutral{color:var(--soft)}
 .src,.by,.meta{color:var(--soft);font-size:13px}.by{color:var(--faint)}
-.hero{display:grid;gap:16px}
+.hero,.standing{display:grid;gap:16px}
 .lead{font-size:16px;color:var(--soft);max-width:55ch}
 .verdict-box{--k:var(--pass);background:var(--k);color:var(--bg);border-radius:var(--r);padding:14px 16px;display:grid;gap:10px}
 .verdict-box.fail{--k:var(--fail)}.verdict-box.wait{--k:var(--wait)}.verdict-box.ans{--k:var(--you)}
@@ -3502,6 +3555,12 @@ a.lc:hover{box-shadow:inset 0 0 0 1px var(--k)}
 .box{--c:var(--line);background:var(--card);border:1px solid var(--line);border-top:3px solid var(--c);border-radius:var(--r);padding:11px 13px;min-width:0}
 .box h2,.box h3{font-size:13px;color:var(--c);margin:0 0 3px}
 .box p{font-size:14px}
+.first{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.box.gaps{--c:var(--wait)}.box.yours{--c:var(--you)}.box h2 .n{font:400 12px var(--mono);color:var(--faint);margin-inline-start:4px}
+.brief{list-style:none;margin:4px 0 0;padding:0;font-size:14px}
+.brief li{padding:6px 0;border-top:1px solid var(--line)}.brief li:first-child{border-top:0;padding-top:2px}
+.brief a{font-weight:600}.brief .d{display:block;color:var(--soft);font-size:13px}
+.brief .more a{color:var(--blue)}
 .box.stab{--c:var(--teal)}.box.exp{--c:var(--violet)}.box.undo{--c:var(--blue)}.box.prob{--c:var(--rose)}.box.sol{--c:var(--pass)}
 .box.hyp{--c:var(--faint);display:grid;grid-template-columns:minmax(0,1fr);gap:8px}.box.hyp>h3{font-size:16px;color:var(--text);margin:0}
 .box.for{--c:var(--teal)}.box.against{--c:var(--violet)}.box.for>h4,.box.against>h4{font-size:13px;color:var(--c);margin:0 0 3px}
@@ -3638,7 +3697,7 @@ body{padding:24px 16px 48px}
 .rail li::after{top:36px;bottom:0;inset-inline:15px auto;width:2px;height:auto}
 .rail a{display:grid;grid-template-columns:32px minmax(0,1fr);gap:0 12px}
 .rail .dot{grid-row:span 2;margin:0}
-.three,.ps{grid-template-columns:minmax(0,1fr)}
+.three,.ps,.first{grid-template-columns:minmax(0,1fr)}
 .map .row,.map.criteria .row{grid-template-columns:minmax(0,1fr);gap:4px}
 .facts,.check dl{grid-template-columns:minmax(0,1fr)}.facts dt{border-bottom:0;padding-bottom:0}.facts dd{padding-top:.1rem}
 .grid-impact.stack thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
