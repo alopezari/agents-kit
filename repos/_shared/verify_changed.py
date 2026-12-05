@@ -138,18 +138,23 @@ def link_ignored_dirs(root, tmp):
         src, dst = os.path.join(root, rel), os.path.join(tmp, rel)
         if os.path.lexists(dst) or not os.path.isdir(src):
             continue
-        os.makedirs(os.path.dirname(dst), exist_ok=True)
-        if os.path.basename(rel) != "vendor":
-            os.symlink(src, dst)
-            continue
-        os.makedirs(dst)
-        for entry in os.listdir(src):
-            if entry in ("composer", "autoload.php", "bin"):
-                copy = shutil.copytree if os.path.isdir(os.path.join(src, entry)) else shutil.copy2
-                copy(os.path.join(src, entry), os.path.join(dst, entry), symlinks=True) if copy is shutil.copytree \
-                    else copy(os.path.join(src, entry), os.path.join(dst, entry))
-            else:
-                os.symlink(os.path.join(src, entry), os.path.join(dst, entry))
+        link_ignored_dir(src, dst)
+
+
+def link_ignored_dir(src, dst):
+    """Mirror one ignored directory at `dst`: a symlink, or for a vendor/ the copied Composer files beside links."""
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    if os.path.basename(dst) != "vendor":
+        os.symlink(src, dst)
+        return
+    os.makedirs(dst)
+    for entry in os.listdir(src):
+        if entry in ("composer", "autoload.php", "bin"):
+            copy = shutil.copytree if os.path.isdir(os.path.join(src, entry)) else shutil.copy2
+            copy(os.path.join(src, entry), os.path.join(dst, entry), symlinks=True) if copy is shutil.copytree \
+                else copy(os.path.join(src, entry), os.path.join(dst, entry))
+        else:
+            os.symlink(os.path.join(src, entry), os.path.join(dst, entry))
 
 
 @contextlib.contextmanager

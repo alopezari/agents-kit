@@ -122,6 +122,8 @@ The hooks log to the branch checkout's `logs/` (not in git), so the last lines s
 
 It exits 1 naming each step the working tree hits less often than the base, and prints the worst-case cost before the first call (`--max-budget-usd`, 5 by default, caps each call). These are paid runs on your own login: nothing in CI or launchd calls it. The kit installed at `~/.agents` must honor `AGENTS_QUALITY_LOG` and `AGENTS_REVIEW_CASES`, so the agent's quality rows and review cases go to the run directory it prints instead of yours. During a run it installs the fixture's overlay at `~/.agents/repos/skill-eval-fixture/` and removes it at the end, and it refuses to start when that directory holds anything it didn't put there, or while another run is going.
 
+`bin/mutants run <list.json>` is what kit-validate's mutation step runs for hand-written mutants: it applies each `{name, file, old, new, test}` to its own copy of the working tree, runs the tests a few at a time (`--jobs`) and stops at `--deadline` seconds (300 by default), printing a PASS, FAIL or NOT RUN line per mutant. A mutant it couldn't run is not proven.
+
 ## Not in git
 
 `logs/`, `backups/`, `research/`, `approvals/`, `monitors/state/`, `review-mining/runs/`, `review-mining/baseline.json` and `usage/*.json` hold local, possibly private data; `site/dist/` is the built website. Profiles are linked in and never committed here.

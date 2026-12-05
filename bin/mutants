@@ -1,0 +1,357 @@
+#!/usr/bin/env python3
+"""Run a validation's hand-written mutants in parallel under a time limit, so the mutation step ends at its time box.
+
+  mutants run <mutants.json> [--jobs N] [--deadline SECONDS]
+
+The list is a JSON array of {"name", "file", "old", "new", "test"}, all strings: `old` must occur exactly once in `file`
+(a path from the repository root), `new` replaces it, and `test` is a shell command run from the copy's root that exits
+non-zero when the tests notice. Each mutant gets its own copy of the working tree's content (tracked files with their
+uncommitted edits, untracked files and ignored files such as .env), with the ignored dependency directories (vendor/,
+node_modules/, .venv/, venv/) linked from the checkout as verify's red check links them. Other ignored directories,
+build output and caches, are left out, so parallel copies never share what a test writes and the checkout is never
+changed; a mutant naming a file in a linked directory is refused. Before any mutant, each distinct `test` runs once on
+an unmutated copy: a test that fails there is a broken setup, not a kill. Commands run up to --jobs at a time (half
+the machine's cores, at least 1, at most 4, by default) in their own process group, and the whole run stops at
+--deadline seconds (300 by default): no command starts after it, what is still running is killed with its group, its
+copy removed, and every mutant not decided is NOT RUN, which the validation counts as not proven. Ctrl-C, SIGTERM and
+SIGHUP stop the same way.
+Prints `PASS mutant <name> killed by <test>`, `FAIL mutant <name> survived`, `FAIL mutant <name> could not be
+applied: <reason>`, `FAIL mutant <name>: its test fails without the mutant` or `NOT RUN mutant <name>: past the <S> s
+deadline` (`: interrupted` after a signal), then `note: <K> of <M> mutants killed, <N> not run, in <S> s`.
+Exit: 0 every mutant was killed, 1 one survived, couldn't be applied or had a failing baseline, 3 none of those but some
+were not run, 2 bad arguments, not a git repository, git couldn't list the working tree, or a list that is unreadable,
+empty, malformed or has duplicate names, 128 plus the signal's number when interrupted (130 for Ctrl-C).
+"""
+import argparse
+import concurrent.futures
+import json
+import math
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+CHECKOUT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+sys.path.insert(0, os.path.join(CHECKOUT, "repos", "_shared"))
+import verify_changed  # noqa: E402
+
+FIELDS = ("name", "file", "old", "new", "test")
+DEPENDENCY_DIRS = {"vendor", "node_modules", ".venv", "venv"}
+STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+GIT_TIMEOUT_SECS = 60
+POLL_SECS = 0.1
+LOG_TAIL_LINES = 5
+LOG_TAIL_BYTES = 8192
+
+
+class BadInput(Exception):
+    """A reason the run can't start: exit 2."""
+
+
+class CouldNotApply(Exception):
+    pass
+
+
+class Stopped(Exception):
+    """The deadline passed or a signal arrived: what was running is not decided."""
+
+
+class Interrupted(Exception):
+    def __init__(self, signum):
+        super().__init__(signum)
+        self.signum = signum
+
+
+class Clock:
+    def __init__(self, deadline_secs):
+        self.end = time.monotonic() + deadline_secs
+        self.interrupted = threading.Event()
+
+    def stopped(self):
+        return self.interrupted.is_set() or time.monotonic() >= self.end
+
+
+def load_mutants(path):
+    try:
+        with open(path) as fh:
+            mutants = json.load(fh)
+    except (OSError, ValueError) as error:
+        raise BadInput(f"can't read the mutants list {path}: {error}")
+    if not isinstance(mutants, list) or not mutants:
+        raise BadInput(f"{path} must be a non-empty JSON list of mutants")
+    names = set()
+    for position, mutant in enumerate(mutants, 1):
+        if not isinstance(mutant, dict) or not all(isinstance(mutant.get(f), str) for f in FIELDS):
+            raise BadInput(f"mutant {position} of {path} must be an object whose {', '.join(FIELDS)} are strings")
+        if mutant["name"] in names:
+            raise BadInput(f"{path} names {mutant['name']} twice")
+        names.add(mutant["name"])
+    return mutants
+
+
+def default_jobs():
+    return min(4, max(1, (os.cpu_count() or 2) // 2))
+
+
+def git_paths(root, *args):
+    """The NUL-separated paths `git <args> -z` lists; BadInput when git fails, rather than an empty list."""
+    try:
+        listed = subprocess.run(["git", *args, "-z"], cwd=root, capture_output=True, timeout=GIT_TIMEOUT_SECS)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise BadInput(f"git {' '.join(args)}: {error}")
+    if listed.returncode:
+        raise BadInput(f"git {' '.join(args)} failed: {listed.stderr.decode(errors='replace').strip()}")
+    return [os.fsdecode(path) for path in listed.stdout.split(b"\0") if path]
+
+
+class Tree:
+    """What every copy holds, listed once: the files to copy and the dependency directories to link."""
+
+    def __init__(self, root):
+        self.root = root
+        files = git_paths(root, "ls-files", "--cached", "--others", "--exclude-standard")
+        ignored = git_paths(root, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory")
+        # A `vendor/*` rule lists what is inside vendor/, not vendor/ itself: the directory is linked whole either way,
+        # and nothing under it is copied, a tracked vendor/.gitkeep included.
+        self.dependency_dirs = sorted({d for d in map(dependency_dir, ignored) if d})
+        under = tuple(d + "/" for d in self.dependency_dirs)
+        self.files = sorted(path for path in set(files) | {p for p in ignored if not p.endswith("/")}
+                            if not path.startswith(under))
+
+
+def dependency_dir(path):
+    """The dependency directory (vendor/, node_modules/, …) an ignored path is or lies in, or None."""
+    parts = path.rstrip("/").split("/")
+    directories = parts if path.endswith("/") else parts[:-1]
+    for depth, part in enumerate(directories, 1):
+        if part in DEPENDENCY_DIRS:
+            return "/".join(parts[:depth])
+    return None
+
+
+def make_copy(tree, dest, clock):
+    for rel in tree.files:
+        if clock.stopped():
+            raise Stopped
+        src, dst = os.path.join(tree.root, rel), os.path.join(dest, rel)
+        if os.path.islink(src):
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            os.symlink(os.readlink(src), dst)
+        elif os.path.isfile(src):  # not a tracked file deleted since, nor a submodule's directory
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            shutil.copy2(src, dst)
+    for rel in tree.dependency_dirs:
+        if os.path.isdir(os.path.join(tree.root, rel)):
+            verify_changed.link_ignored_dir(os.path.join(tree.root, rel), os.path.join(dest, rel))
+    if clock.stopped():
+        raise Stopped
+
+
+def apply_mutant(copy, mutant):
+    path = os.path.realpath(os.path.join(copy, mutant["file"]))
+    # A path linked from the checkout resolves outside the copy: writing there would change the checkout.
+    if not path.startswith(os.path.realpath(copy) + os.sep):
+        raise CouldNotApply(f"{mutant['file']} is outside the repository or in a dependency directory linked from the checkout")
+    if not os.path.isfile(path):
+        raise CouldNotApply(f"{mutant['file']} is not a file")
+    old = mutant["old"].encode()
+    if not old:
+        raise CouldNotApply("old text is empty")
+    try:
+        with open(path, "rb") as fh:
+            content = fh.read()
+        found = content.count(old)
+        if found != 1:
+            raise CouldNotApply(f"old text occurs {found} times in {mutant['file']}, not once")
+        with open(path, "wb") as fh:
+            fh.write(content.replace(old, mutant["new"].encode()))
+    except OSError as error:
+        raise CouldNotApply(f"can't rewrite {mutant['file']}: {error}")
+
+
+def run_test(command, copy, log, clock):
+    """The command's exit code, or None when the run stopped first; its whole process group is dead either way."""
+    if clock.stopped():
+        return None
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    with open(log, "wb") as out:
+        proc = subprocess.Popen(command, shell=True, cwd=copy, env=env, stdin=subprocess.DEVNULL, stdout=out,
+                                stderr=subprocess.STDOUT, start_new_session=True)
+    try:
+        while True:
+            try:
+                return proc.wait(timeout=POLL_SECS)
+            except subprocess.TimeoutExpired:
+                if clock.stopped():
+                    return None
+    finally:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)  # also what a test left running in the background
+        except ProcessLookupError:
+            pass
+        proc.wait()
+
+
+def log_tail(log):
+    with open(log, "rb") as fh:
+        fh.seek(max(0, os.path.getsize(log) - LOG_TAIL_BYTES))
+        lines = fh.read().decode(errors="replace").splitlines()[-LOG_TAIL_LINES:]
+    return "".join(f"  | {line}\n" for line in lines)
+
+
+class Runner:
+    def __init__(self, tree, workdir, clock, jobs, deadline_label):
+        self.tree, self.workdir, self.clock, self.deadline_label = tree, workdir, clock, deadline_label
+        self.pool = concurrent.futures.ThreadPoolExecutor(max_workers=jobs)
+        self.lock = threading.Lock()
+        self.tally = {"killed": 0, "not run": 0, "failed": 0}
+        self.decided = set()
+
+    def announce(self, mutant, verdict):
+        """Print and count one mutant's (kind, detail); a verdict of None is a mutant the run stopped before deciding."""
+        name, (kind, detail) = mutant["name"], verdict or ("not run", "")
+        stop = "interrupted" if self.clock.interrupted.is_set() else f"past the {self.deadline_label} s deadline"
+        lines = {"killed": f"PASS mutant {name} killed by {mutant['test']}",
+                 "survived": f"FAIL mutant {name} survived",
+                 "unapplied": f"FAIL mutant {name} could not be applied: {detail}",
+                 "red": f"FAIL mutant {name}: its test fails without the mutant\n{detail}".rstrip("\n"),
+                 "not run": f"NOT RUN mutant {name}: {stop}"}
+        with self.lock:
+            if name in self.decided:
+                return
+            self.decided.add(name)
+            self.tally[kind if kind in ("killed", "not run") else "failed"] += 1
+            print(lines[kind], flush=True)
+
+    def in_copy(self, work):
+        """work(copy, log) on a fresh copy, removed with its log afterwards; None when the run stopped first."""
+        copy = None
+        try:
+            copy = tempfile.mkdtemp(dir=self.workdir, prefix="copy-")
+            make_copy(self.tree, copy, self.clock)
+            return work(copy, copy + ".log")
+        except Stopped:
+            return None
+        except (OSError, subprocess.SubprocessError) as error:
+            return "unapplied", f"a copy could not be prepared: {error}"
+        except ValueError as error:  # a NUL or a lone surrogate in the list
+            return "unapplied", f"the list holds text a file or the shell can't take: {error}"
+        finally:
+            if copy:
+                try:
+                    shutil.rmtree(copy)
+                    if os.path.exists(copy + ".log"):
+                        os.remove(copy + ".log")
+                except OSError as error:
+                    with self.lock:
+                        print(f"warning: couldn't remove {copy}: {error}", flush=True)
+
+    def baseline(self, command):
+        """("green" | "red" | "unapplied", detail), or None when the run stopped first."""
+        def work(copy, log):
+            code = run_test(command, copy, log, self.clock)
+            return None if code is None else ("green", "") if code == 0 else ("red", log_tail(log))
+        return self.in_copy(work)
+
+    def mutate(self, mutant):
+        def work(copy, log):
+            try:
+                apply_mutant(copy, mutant)
+            except CouldNotApply as error:
+                return "unapplied", str(error)
+            code = run_test(mutant["test"], copy, log, self.clock)
+            return None if code is None else ("survived" if code == 0 else "killed", "")
+        self.announce(mutant, self.in_copy(work))
+
+    def map(self, function, items):
+        futures = [self.pool.submit(function, item) for item in items]
+        return [future.result() for future in futures]
+
+    def run(self, mutants):
+        commands = list(dict.fromkeys(m["test"] for m in mutants))
+        baselines = dict(zip(commands, self.map(self.baseline, commands)))
+        shown = set()
+        runnable = []
+        for mutant in mutants:
+            baseline = baselines[mutant["test"]]
+            if baseline is None:
+                self.announce(mutant, None)
+            elif baseline[0] == "green":
+                runnable.append(mutant)
+            elif baseline[0] == "unapplied":
+                self.announce(mutant, ("unapplied", f"its test's baseline: {baseline[1]}"))
+            else:
+                self.announce(mutant, ("red", "" if mutant["test"] in shown else baseline[1]))
+                shown.add(mutant["test"])
+        self.map(self.mutate, runnable)
+
+
+def raise_interrupted(signum, frame):
+    for other in STOP_SIGNALS:  # a second signal must not cut the cleanup short
+        signal.signal(other, signal.SIG_IGN)
+    raise Interrupted(signum)
+
+
+def repository_root():
+    try:
+        top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True,
+                             timeout=GIT_TIMEOUT_SECS)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise BadInput(f"git rev-parse: {error}")
+    if top.returncode:
+        raise BadInput(f"not in a git repository: {top.stderr.strip()}")
+    return top.stdout.strip()
+
+
+def main():
+    for signum in STOP_SIGNALS:  # a background job starts with SIGINT ignored
+        signal.signal(signum, raise_interrupted)
+    parser = argparse.ArgumentParser(prog="mutants", description=__doc__.split("\n")[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+    run = sub.add_parser("run", help="run the mutants of a list")
+    run.add_argument("list", help="JSON list of {name, file, old, new, test}")
+    run.add_argument("--jobs", type=int, default=default_jobs(), help="commands running at once")
+    run.add_argument("--deadline", type=float, default=300, help="seconds the whole run may take")
+    args = parser.parse_args()
+    if args.jobs < 1 or not (math.isfinite(args.deadline) and args.deadline > 0):
+        parser.error("--jobs must be a positive integer and --deadline a finite positive number of seconds")
+    started = time.monotonic()
+    clock = Clock(args.deadline)
+    interrupted = runner = workdir = None
+    try:
+        mutants = load_mutants(args.list)
+        tree = Tree(repository_root())
+        workdir = tempfile.mkdtemp(prefix="agents-mutants-")
+        runner = Runner(tree, workdir, clock, args.jobs, f"{args.deadline:g}")
+        runner.run(mutants)
+    except BadInput as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+    except Interrupted as signal_received:
+        interrupted = signal_received.signum
+    finally:
+        for signum in STOP_SIGNALS:
+            signal.signal(signum, signal.SIG_IGN)
+        clock.interrupted.set()  # stops what is still running, on a signal or an unexpected error
+        if runner:
+            runner.pool.shutdown(wait=True, cancel_futures=True)
+        if workdir:
+            shutil.rmtree(workdir, ignore_errors=True)
+    if not runner:  # interrupted before the list and the working tree were read
+        return 128 + interrupted
+    for mutant in mutants:
+        runner.announce(mutant, None)  # each one the run stopped before deciding; announce skips the decided
+    tally = runner.tally
+    print(f"note: {tally['killed']} of {len(mutants)} mutants killed, {tally['not run']} not run, "
+          f"in {time.monotonic() - started:.0f} s")
+    if interrupted:
+        return 128 + interrupted
+    return 1 if tally["failed"] else 3 if tally["not run"] else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
