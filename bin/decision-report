@@ -1104,10 +1104,11 @@ def nit_list(entry):
 
 
 def first_sentence(text):
-    """(the first sentence, the rest): the sentence ends at a stop followed by a space and a capital, outside code spans."""
-    for found in re.finditer(r"`[^`\n]*`|[.!?](?=\s+[A-Z(`*])|(?<=\s)— verify:", text):
-        if not found.group(0).startswith("`"):
-            end = found.start() + (found.group(0) in ".!?")
+    """(the first sentence, the rest): the sentence ends at a stop, with any emphasis closing it, followed by a space and
+    a capital, outside code spans and links."""
+    for found in re.finditer(r"`[^`\n]*`|\[[^\[\]\n]*\]\([^)\s]*\)|[.!?][*_]*(?=\s+[A-Z(`*\[])|(?<=\s)— verify:", text):
+        if not found.group(0).startswith(("`", "[")):
+            end = found.end() if found.group(0)[0] in ".!?" else found.start()
             return text[:end].rstrip(), text[end:].strip()
     return text, ""
 

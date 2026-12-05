@@ -3338,6 +3338,18 @@ def a_long_worst_case_or_recommendation_keeps_its_line_short(base):
     assert brief_of(markup, "yours") == [(f"1. Keep the refused-coupon log line Recommendation: {decision}", ["d1"])], brief_of(markup, "yours")
     assert "new receipt by hand" in text(page_part(markup, "limits")) and "second sentence explains" in text(page_part(markup, "decide")), "the full entries lost their text"
 
+def a_line_ends_its_sentence_outside_links_and_after_bold(base):
+    repo, _, gh = ready_branch(base)
+    report_edit(repo, "validation", "Worst case: support answers a question", "Worst case: **Refunds fail.** Support must recreate orders")
+    stamp(repo, "validate")
+    report_edit(repo, "decision-notes", "  Recommendation: A, since support reads it.\n",
+                "  Recommendation: [Keep the fallback. It preserves refunds](https://example.com/refunds). Then explain it\n")
+    markup = generate(repo, base, gh)[1]
+    assert brief_of(markup, "gaps") == [("The receipt on a thermal printer Worst case: Refunds fail.", ["limits"])], brief_of(markup, "gaps")
+    lines = brief_of(markup, "yours")
+    assert lines == [("1. Keep the refused-coupon log line Recommendation: Keep the fallback. It preserves refunds https://example.com/refunds .", ["d1"])], lines
+    assert 'href="https://example.com/refunds"' in first_screen(markup), "the link lost its target"
+
 def a_check_that_did_not_run_shows_its_first_sentence(base):
     repo, _, gh = ready_branch(base)
     report_edit(repo, "validation", "| Tampered total refused | − | exit 1 | PASS |", "| Tampered total refused. The cart posts a forged total and the server answers 400 | − | exit 1 | NOT RUN |")
@@ -5165,7 +5177,7 @@ def the_player_names_its_controls_for_any_state(base):
 GUARD_TESTS = (no_ci_and_the_ci_phase_off_are_not_stops, a_failed_verify_is_not_ready_and_one_that_checked_nothing_is_your_call, a_verify_that_left_a_run_out_is_your_call_until_a_green_suite_run_stands_in, each_missing_impact_field_is_your_call, every_old_way_of_naming_a_gap_is_listed, a_real_gap_starting_with_none_or_nothing_is_kept, the_sentinels_still_mean_nothing_to_say, every_way_of_writing_blocking_blocks, blocking_no_does_not_block, a_decision_starting_with_merge_keeps_its_blocking_mark, a_second_decisions_heading_adds_to_the_first, an_unreadable_report_is_your_call, evidence_on_another_commit_is_your_call, evidence_that_names_no_commit_is_your_call, a_check_whose_only_evidence_is_a_video_is_not_flagged_for_freshness, a_lens_that_failed_is_your_call_unless_switched_off, a_report_with_no_lenses_table_does_not_say_every_lens_ran, a_test_type_marked_not_run_is_your_call, a_merged_or_closed_pr_is_not_ready, evidence_outside_the_directory_is_your_call, criteria_no_check_names_are_your_call, the_rule_on_the_page_says_what_the_code_does, the_rail_and_cards_come_from_their_sources, the_rail_turns_on_a_failure_and_on_missing_sources, a_not_run_check_is_not_counted_as_run, a_panel_row_holds_no_nested_link, a_funnel_with_no_counts_shows_no_zeros, a_caught_planted_bug_and_a_survivor_look_different, an_output_that_cannot_be_read_is_your_call, a_huge_svg_costs_no_time, a_check_naming_no_file_is_your_call, a_screenshot_is_not_claimed_to_cover_a_commit, a_full_gap_named_with_an_old_label_counts_once, the_same_old_gap_in_a_section_and_on_a_line_counts_once, a_wrapped_open_line_keeps_its_blocking_mark, a_reviewer_that_failed_on_a_not_run_line_is_your_call, a_re_check_round_skipped_for_no_fixes_stays_ready, an_eval_case_not_recorded_is_no_failed_reviewer, an_eval_case_beside_a_failed_reviewer_still_counts_it, a_re_check_whose_reviewer_failed_is_your_call, a_rail_step_is_not_passed_when_it_holds_the_verdicts_reason, no_decisions_needed_is_no_decision, a_result_the_page_cannot_read_is_your_call, a_huge_count_costs_no_time_and_breaks_nothing, animated_svg_stays_still_however_it_is_written, a_figure_past_its_limit_never_links_to_a_page, a_deeply_nested_scene_costs_only_itself, refused_scenes_share_the_embed_budget, only_the_first_scenes_start_playing_and_a_page_holds_a_bounded_number, a_mismatched_fence_forges_no_heading, the_phone_rule_for_commands_is_on_every_page, every_disclosure_shows_it_opens, the_player_names_its_controls_for_any_state)
 
 
-REDESIGN_TESTS = (the_page_holds_its_parts_in_order, an_unreadable_validation_names_no_gap_as_absent, a_check_that_did_not_run_shows_its_first_sentence, a_long_worst_case_or_recommendation_keeps_its_line_short, a_branch_with_nothing_still_has_its_parts_in_order, past_five_gaps_the_rest_is_one_link,
+REDESIGN_TESTS = (the_page_holds_its_parts_in_order, an_unreadable_validation_names_no_gap_as_absent, a_check_that_did_not_run_shows_its_first_sentence, a_line_ends_its_sentence_outside_links_and_after_bold, a_long_worst_case_or_recommendation_keeps_its_line_short, a_branch_with_nothing_still_has_its_parts_in_order, past_five_gaps_the_rest_is_one_link,
                   five_gaps_need_no_more_link, a_blocking_gap_comes_first_and_is_never_hidden, past_five_decisions_the_rest_is_one_link, every_link_lands_on_one_id,
                   a_clean_branch_reads_ready, a_failed_ci_is_not_ready,
                   a_missing_ci_is_not_ready, a_branch_without_a_pr_is_not_ready, a_fail_row_is_not_ready, a_failed_guide_step_is_not_ready, a_missing_review_is_not_ready,
