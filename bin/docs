@@ -23,7 +23,7 @@ WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "S
 
 # One line per top-level entry of the kit. A new directory fails the run until it is described here.
 LAYOUT = {
-    "AGENTS.md": "The instructions every harness loads (linked as CLAUDE.md / AGENTS.md).",
+    "instructions.md": "The instructions every harness loads (linked as CLAUDE.md / AGENTS.md).",
     "README.md": "Install and first steps.",
     "PRODUCT.md": "Product context Impeccable reads.",
     ".impeccable/": "Impeccable's design briefs for generated pages.",
@@ -238,8 +238,8 @@ def schedules():
     return rows
 
 
-def agents_md_outline():
-    return [(len(m.group(1)), m.group(2)) for m in re.finditer(r"^(#{2,3}) (.+)$", read("AGENTS.md"), re.M)]
+def instructions_outline():
+    return [(len(m.group(1)), m.group(2)) for m in re.finditer(r"^(#{2,3}) (.+)$", read("instructions.md"), re.M)]
 
 
 # --- rendering -------------------------------------------------------------------------------
@@ -259,7 +259,7 @@ def render():
       f"{', '.join(harnesses[:-1])} and {harnesses[-1]} on macOS, and it works on any repository: repository-specific "
       "knowledge lives in overlays and private profiles, never in the repositories themselves.\n")
     w("## At a glance\n")
-    w(f"- **{len(harnesses)} harnesses** share one `AGENTS.md`, {len(skill_rows)} skills and {len({s for *_, s, _ in hooks})} hook scripts.")
+    w(f"- **{len(harnesses)} harnesses** share one `instructions.md`, {len(skill_rows)} skills and {len({s for *_, s, _ in hooks})} hook scripts.")
     w(f"- **{len(guard_rules()) + 3} guard rules** block irreversible or outward-facing shell commands before they run.")
     w("- **Stop checks** run after every turn that edited files: leftovers, weakened tests, secrets (when gitleaks is installed), "
       "files outside the spec's Change map, then the repo's verify. After a turn that pushed, they also ask about the "
@@ -270,7 +270,7 @@ def render():
     w(f"- **{len(tool_rows)} command-line tools**: {', '.join(name for name, *_ in tool_rows)}.\n")
 
     w("## How it fits together\n")
-    w("```mermaid\nflowchart LR\n  subgraph kit[\"~/.agents\"]\n    A[AGENTS.md]\n    S[skills/]\n    H[hooks/]\n    R[repos/ overlays]\n  end")
+    w("```mermaid\nflowchart LR\n  subgraph kit[\"~/.agents\"]\n    A[instructions.md]\n    S[skills/]\n    H[hooks/]\n    R[repos/ overlays]\n  end")
     w('  P[(private profile)] -.->|"install.sh --profile"| R')
     w('  P -.->|"work-only skills"| S')
     for i, harness in enumerate(harnesses):
@@ -453,7 +453,7 @@ def render():
     w("\n```mermaid\nflowchart LR")
     for i, (label, cadence, script, _) in enumerate(jobs):
         w(f"  J{i}[\"{label}<br/>{cadence}\"] --> O{i}[research/]")
-    w("  " + " & ".join(f"O{i}" for i in range(len(jobs))) + " --> U{You review the proposals} -->|accept| K[AGENTS.md, skills, hooks]")
+    w("  " + " & ".join(f"O{i}" for i in range(len(jobs))) + " --> U{You review the proposals} -->|accept| K[instructions.md, skills, hooks]")
     w("```\n")
 
     w("## Profiles: extend the kit for each kind of work\n")
@@ -493,8 +493,8 @@ def render():
       "a notify that fails or times out is one line on `reports html`'s stderr and runs again on the next page write |\n")
 
     w("## What the agents are told\n")
-    w("`AGENTS.md` sections, in order:\n")
-    for level, title in agents_md_outline():
+    w("`instructions.md` sections, in order:\n")
+    for level, title in instructions_outline():
         w(("  " if level == 3 else "") + f"- {title}")
     w("")
 

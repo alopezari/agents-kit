@@ -18,8 +18,9 @@ def script(path, body):
     os.chmod(path, 0o755)
 
 
-def health(base, suite_output, suite_status):
-    """health.sh under a HOME of its own, whose kit has no repo overlay, no log and a suite that prints suite_output:
+def health(base, suite_output, suite_status, dangling_links=()):
+    """health.sh under a HOME of its own, whose kit has no repo overlay, no log and a suite that prints suite_output,
+    with each of dangling_links (relative to HOME) linked to a file the kit no longer has:
     (exit status, report, stderr)."""
     home, fakes, tmp = os.path.join(base, "home"), os.path.join(base, "fakes"), os.path.join(base, "tmp")
     kit = os.path.join(home, ".agents")
@@ -33,6 +34,8 @@ def health(base, suite_output, suite_status):
         script(os.path.join(fakes, program), body)
     open(os.path.join(home, ".claude", "settings.json"), "w").write("{}\n")
     open(os.path.join(home, ".codex", "config.toml"), "w").write("[features]\nfast_mode = false\n")
+    for link in dangling_links:
+        os.symlink(os.path.join(kit, "AGENTS.md"), os.path.join(home, link))
     env = {**os.environ, "HOME": home, "PATH": f"{fakes}:{os.environ['PATH']}", "TMPDIR": tmp}
     done = subprocess.run(["bash", HEALTH, "--quiet"], capture_output=True, text=True, env=env, timeout=120)
     reports = glob.glob(os.path.join(kit, "research", "health", "*.md"))
@@ -107,10 +110,23 @@ def a_healthy_week_writes_nothing_to_stderr(base):
     assert stderr == "", stderr
 
 
+def a_dangling_instructions_link_needs_attention(base):
+    """A pull without an install leaves the harnesses linked to a file the kit moved: every session then runs without
+    the global instructions, and says nothing."""
+    suite = "\n== hooks\nok   passes\n\nALL PASSED\n"
+    status, report, _ = health(base, suite, 0, dangling_links=(".claude/CLAUDE.md", ".codex/AGENTS.md"))
+    kit = os.path.join(base, "home", ".agents")
+    assert status == 1, report
+    assert section(report, "Needs attention") == [
+        f"- {base}/home/.claude/CLAUDE.md links to {kit}/AGENTS.md, which is missing: sessions load no global instructions; run ~/.agents/install.sh.",
+        f"- {base}/home/.codex/AGENTS.md links to {kit}/AGENTS.md, which is missing: sessions load no global instructions; run ~/.agents/install.sh.",
+    ], report
+
+
 for test in kit_home.selected((the_failing_tests_are_named_not_the_summary_line, warnings_dont_take_the_failing_tests_places,
                                a_failing_block_keeps_its_traceback_and_detail,
                                a_runner_that_names_no_failure_gives_its_status_and_last_lines,
-                               a_healthy_week_writes_nothing_to_stderr)):
+                               a_healthy_week_writes_nothing_to_stderr, a_dangling_instructions_link_needs_attention)):
     base = tempfile.mkdtemp(prefix="agents-test-health-")
     try:
         test(base)

@@ -6,7 +6,7 @@ The kit gives every coding agent you use the same way of working: one set of ins
 
 ## At a glance
 
-- **2 harnesses** share one `AGENTS.md`, 9 skills and 6 hook scripts.
+- **2 harnesses** share one `instructions.md`, 9 skills and 6 hook scripts.
 - **22 guard rules** block irreversible or outward-facing shell commands before they run.
 - **Stop checks** run after every turn that edited files: leftovers, weakened tests, secrets (when gitleaks is installed), files outside the spec's Change map, then the repo's verify. After a turn that pushed, they also ask about the pushed commit's CI when it failed, is still running or can't be read (`bin/ci-wait`). Every stop also tells the user, once and without blocking, about orphaned processes that keep burning CPU.
 - **6 stacks** are verified automatically when a repo has no hand-written verify.
@@ -18,7 +18,7 @@ The kit gives every coding agent you use the same way of working: one set of ins
 ```mermaid
 flowchart LR
   subgraph kit["~/.agents"]
-    A[AGENTS.md]
+    A[instructions.md]
     S[skills/]
     H[hooks/]
     R[repos/ overlays]
@@ -382,7 +382,7 @@ wp-query-profile --php 'my_function_under_test( 20 );' [--user 1]
 | Job | When | Runs | What it does |
 |---|---|---|---|
 | `agents-health` | Every Monday at 09:30 | `monitors/health.sh` | Weekly framework health check. Deterministic, no model calls. Writes research/health/<date>.md and notifies only when something needs attention. |
-| `agents-review-mining` | Day 1 of every month at 10:00 | `review-mining/run.sh` | Monthly review mining: fetch new human review comments, have Claude classify them and propose AGENTS.md changes as a diff. Never edits AGENTS.md itself. |
+| `agents-review-mining` | Day 1 of every month at 10:00 | `review-mining/run.sh` | Monthly review mining: fetch new human review comments, have Claude classify them and propose instructions.md changes as a diff. Never edits instructions.md itself. |
 | `agents-trends` | Day 15 of every month at 10:00 | `monitors/trends.sh` | Mid-month trends scan: what changed in the harnesses, models and tools, and what the kit could adopt or retire. Proposes only; the model gets read and web tools, no write or shell access, and the script saves its answer. |
 
 ```mermaid
@@ -390,7 +390,7 @@ flowchart LR
   J0["agents-health<br/>Every Monday at 09:30"] --> O0[research/]
   J1["agents-review-mining<br/>Day 1 of every month at 10:00"] --> O1[research/]
   J2["agents-trends<br/>Day 15 of every month at 10:00"] --> O2[research/]
-  O0 & O1 & O2 --> U{You review the proposals} -->|accept| K[AGENTS.md, skills, hooks]
+  O0 & O1 & O2 --> U{You review the proposals} -->|accept| K[instructions.md, skills, hooks]
 ```
 
 ## Profiles: extend the kit for each kind of work
@@ -416,7 +416,7 @@ The kit is modular: the core holds nothing tied to one employer, client or proje
 
 ## What the agents are told
 
-`AGENTS.md` sections, in order:
+`instructions.md` sections, in order:
 
 - How to work: like a staff engineer
   - Understand before changing
@@ -483,7 +483,6 @@ The kit is modular: the core holds nothing tied to one employer, client or proje
 | `.githooks/` | Keeps this reference in sync on every commit. |
 | `.github/` | CI: installs the kit on four macOS runners and runs part of `tests/run.sh` on each, on every pull request, and checks each one adds a changelog entry under `changelog.d/`. |
 | `.impeccable/` | Impeccable's design briefs for generated pages. |
-| `AGENTS.md` | The instructions every harness loads (linked as CLAUDE.md / AGENTS.md). |
 | `CHANGELOG.md` | What changed in each version, and how a release is cut. |
 | `LICENSE` | MIT. |
 | `PRODUCT.md` | Product context Impeccable reads. |
@@ -497,6 +496,7 @@ The kit is modular: the core holds nothing tied to one employer, client or proje
 | `examples/` | A sample profile with one of each extension point, to copy as the start of your own. |
 | `hooks/` | The hook scripts all harnesses share (one JSON contract: stdin in, decision out). |
 | `install.sh` | Wires the kit into each installed harness; `--doctor` reports without changing anything. |
+| `instructions.md` | The instructions every harness loads (linked as CLAUDE.md / AGENTS.md). |
 | `launchd/` | Templates for the scheduled jobs (macOS). |
 | `mods/` | The kit's Claude Code plugin (`mods/kit/`): a mod that adds what only Claude Code can show, on top of the shared flow. |
 | `monitors/` | The weekly health check and the mid-month trends scan. |

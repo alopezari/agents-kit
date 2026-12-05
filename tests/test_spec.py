@@ -124,7 +124,7 @@ def docs_give_the_high_tier_without_the_decisions_heading(base):
     def read(rel):
         return open(os.path.join(KIT, rel), encoding="utf-8").read()
     research = "docs/research/review-testing-perspectives.md"
-    texts = {rel: read(rel) for rel in ("AGENTS.md", "skills/kit-spec/SKILL.md", "skills/kit-spec/review-prompt.sh",
+    texts = {rel: read(rel) for rel in ("instructions.md", "skills/kit-spec/SKILL.md", "skills/kit-spec/review-prompt.sh",
                                        "skills/kit-review/SKILL.md", "docs/framework.md", research)}
     texts["bin/triage docstring"] = ast.get_docstring(ast.parse(read("bin/triage")))
     texts["lint.py docstring and messages"] = read("skills/kit-spec/lint.py")

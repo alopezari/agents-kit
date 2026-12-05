@@ -25,7 +25,7 @@ CROSS_MODEL_CALL = re.compile(r"\b(codex exec|claude (?:-p|--print))(?!`)\b[^|;&
 # opens no quote.
 QUOTED = re.compile(r"\"[^\"\n]*\"|(?<!\w)'[^'\n]*'")
 CROSS_MODEL_PINS = {"codex": ("-m gpt-6.1-sol", "-c model_reasoning_effort=high"), "claude": ("--model opus", "--effort high")}
-READ_BY_THE_AGENT = ["AGENTS.md", "README.md", "skills/kit-*/**/*", "hooks/*.py", "bin/*", "mods/kit/hooks/*.js", "deps.txt"]
+READ_BY_THE_AGENT = ["instructions.md", "README.md", "skills/kit-*/**/*", "hooks/*.py", "bin/*", "mods/kit/hooks/*.js", "deps.txt"]
 
 failed = False
 for skill in SKILLS:

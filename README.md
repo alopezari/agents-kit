@@ -36,7 +36,7 @@ The other tools' files stay where they are. If one has the same path as a file o
 The kit must live at `~/.agents`. The installer:
 
 - offers to install missing required and recommended programs from `deps.txt` through Homebrew, asking once (`--yes` skips the question; without a terminal it only reports them);
-- links `AGENTS.md` as each harness's global instructions and the skills into each harness;
+- links `instructions.md` as each harness's global instructions and the skills into each harness;
 - registers the hooks next to any hooks already there;
 - fetches the third-party skills in `skills.external`, a pinned one at its commit into `vendor/`, and installs the Node dependencies of `tools/` and `site/`;
 - sets the Claude Code status line and enables the kit's git hooks (they keep `docs/framework.md` current);
@@ -58,7 +58,7 @@ Requirements: [`deps.txt`](deps.txt) lists every program the kit runs. `install.
 
 ## Make it yours
 
-- **Instructions:** edit `AGENTS.md`. It is plain Markdown and every harness reads the same file.
+- **Instructions:** edit `instructions.md`. It is plain Markdown and every harness reads the same file.
 - **A repository:** add `repos/<checkout-directory-name>/notes.md` with the context agents should read there. Add an executable `verify` when the automatic checks aren't enough. Nothing is written into the repository itself. See [repos/README.md](repos/README.md).
 - **A profile:** keep anything tied to one employer or client in a separate private repository and layer it in with `install.sh --profile <dir>`. It can hold repo overlays, work-only skills, research, MCP write rules and the repositories to learn from; [`examples/sample-profile/`](examples/sample-profile/) has one of each to start from. The core stays generic and shareable.
 
@@ -89,7 +89,7 @@ Its `/flow` pane shows where the branch is in the flow, with the phases switched
 
 ## Adding a harness
 
-1. Point its global instructions file at `AGENTS.md`, and its skills directory at `skills/` if it has one.
+1. Point its global instructions file at `instructions.md`, and its skills directory at `skills/` if it has one.
 2. If it has no hook settings of its own, write `adapters/<harness>/` to translate its events into the payloads above:
    - before a command → `guard_bash.py`;
    - after an edit → `post_edit.py`;
