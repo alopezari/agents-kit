@@ -126,6 +126,21 @@ def a_mutant_cannot_change_a_file_linked_from_the_checkout(base):
     assert proc.returncode == 1
 
 
+def a_dependency_directory_ignored_by_its_contents_is_linked_whole(base):
+    # A `vendor/*` rule with a tracked vendor/.gitkeep makes git list vendor/'s children, not vendor/ itself.
+    repo = make_repo(base)
+    write(repo, ".gitignore", "/vendor/*\n!/vendor/.gitkeep\n.env\n__pycache__/\nnode_modules/\n")
+    write(repo, "vendor/.gitkeep", "")
+    git(repo, "add", ".gitignore", "vendor/.gitkeep")
+    git(repo, "commit", "-q", "-m", "vendor")
+    write(repo, "vendor/autoload.php", "autoload\n")
+    write(repo, "vendor/pkg/lib.php", "lib\n")
+    test = GOOD_TEST + " && grep -q autoload vendor/autoload.php && grep -q lib vendor/pkg/lib.php"
+    proc, _ = run(base, [mutant("m", test=test)], repo=repo)
+    assert f"PASS mutant m killed by {test}" in proc.stdout.splitlines(), proc.stdout
+    assert proc.returncode == 0, (proc.returncode, proc.stdout, proc.stderr)
+
+
 def a_mutant_that_does_not_apply_is_never_killed(base):
     repo = make_repo(base)
     write(repo, "twice.txt", "x = 1\nx = 1\n")
@@ -133,9 +148,10 @@ def a_mutant_that_does_not_apply_is_never_killed(base):
     proc, _ = run(base, [mutant("absent", old="nowhere"), mutant("twice", old="x = 1", new="x = 2", file="twice.txt",
                                                                    test="test -f twice.txt"),
                          mutant("nofile", file="missing.txt"),
-                         mutant("outside", file=os.path.join(base, "outside.txt"))], repo=repo)
+                         mutant("outside", file=os.path.join(base, "outside.txt")),
+                         mutant("nul", test=GOOD_TEST + "\0")], repo=repo)
     assert read(base, "outside.txt") == "limit = 11\n"
-    for name in ("absent", "twice", "nofile", "outside"):
+    for name in ("absent", "twice", "nofile", "outside", "nul"):
         assert re.search(rf"^FAIL mutant {name} could not be applied: \S", proc.stdout, re.M), proc.stdout
     assert "PASS" not in proc.stdout
     assert proc.returncode == 1
@@ -376,6 +392,7 @@ def the_docs_are_current(base):
 for test in kit_home.selected((a_killed_mutant_and_a_survivor_are_reported_and_the_checkout_is_untouched,
                                the_copy_holds_uncommitted_edits_untracked_files_and_the_ignored_paths,
                                a_mutant_cannot_change_a_file_linked_from_the_checkout,
+                               a_dependency_directory_ignored_by_its_contents_is_linked_whole,
                                a_mutant_that_does_not_apply_is_never_killed,
                                a_test_that_fails_without_the_mutant_is_not_a_kill,
                                a_copy_that_cannot_be_prepared_is_not_applied_and_the_run_goes_on,

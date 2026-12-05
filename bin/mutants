@@ -115,9 +115,22 @@ class Tree:
         self.root = root
         files = git_paths(root, "ls-files", "--cached", "--others", "--exclude-standard")
         ignored = git_paths(root, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory")
-        self.files = sorted(set(files) | {path for path in ignored if not path.endswith("/")})
-        self.dependency_dirs = [path.rstrip("/") for path in ignored
-                                if path.endswith("/") and os.path.basename(path.rstrip("/")) in DEPENDENCY_DIRS]
+        # A `vendor/*` rule lists what is inside vendor/, not vendor/ itself: the directory is linked whole either way,
+        # and nothing under it is copied, a tracked vendor/.gitkeep included.
+        self.dependency_dirs = sorted({d for d in map(dependency_dir, ignored) if d})
+        under = tuple(d + "/" for d in self.dependency_dirs)
+        self.files = sorted(path for path in set(files) | {p for p in ignored if not p.endswith("/")}
+                            if not path.startswith(under))
+
+
+def dependency_dir(path):
+    """The dependency directory (vendor/, node_modules/, …) an ignored path is or lies in, or None."""
+    parts = path.rstrip("/").split("/")
+    directories = parts if path.endswith("/") else parts[:-1]
+    for depth, part in enumerate(directories, 1):
+        if part in DEPENDENCY_DIRS:
+            return "/".join(parts[:depth])
+    return None
 
 
 def make_copy(tree, dest, clock):
@@ -225,6 +238,8 @@ class Runner:
             return None
         except (OSError, subprocess.SubprocessError) as error:
             return "unapplied", f"a copy could not be prepared: {error}"
+        except ValueError as error:  # a NUL or a lone surrogate in the list
+            return "unapplied", f"the list holds text a file or the shell can't take: {error}"
         finally:
             if copy:
                 try:
@@ -276,7 +291,20 @@ class Runner:
 
 
 def raise_interrupted(signum, frame):
+    for other in STOP_SIGNALS:  # a second signal must not cut the cleanup short
+        signal.signal(other, signal.SIG_IGN)
     raise Interrupted(signum)
+
+
+def repository_root():
+    try:
+        top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True,
+                             timeout=GIT_TIMEOUT_SECS)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise BadInput(f"git rev-parse: {error}")
+    if top.returncode:
+        raise BadInput(f"not in a git repository: {top.stderr.strip()}")
+    return top.stdout.strip()
 
 
 def main():
@@ -293,32 +321,28 @@ def main():
         parser.error("--jobs must be a positive integer and --deadline a finite positive number of seconds")
     started = time.monotonic()
     clock = Clock(args.deadline)
+    interrupted = runner = workdir = None
     try:
         mutants = load_mutants(args.list)
-        top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True,
-                             timeout=GIT_TIMEOUT_SECS)
-        if top.returncode:
-            raise BadInput(f"not in a git repository: {top.stderr.strip()}")
-        tree = Tree(top.stdout.strip())
-    except (BadInput, subprocess.TimeoutExpired) as error:
+        tree = Tree(repository_root())
+        workdir = tempfile.mkdtemp(prefix="agents-mutants-")
+        runner = Runner(tree, workdir, clock, args.jobs, f"{args.deadline:g}")
+        runner.run(mutants)
+    except BadInput as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
-    workdir = tempfile.mkdtemp(prefix="agents-mutants-")
-    runner = Runner(tree, workdir, clock, args.jobs, f"{args.deadline:g}")
-    interrupted = None
-    try:
-        runner.run(mutants)
     except Interrupted as signal_received:
         interrupted = signal_received.signum
-        clock.interrupted.set()
-    except BaseException:
-        clock.interrupted.set()  # stop the tests still running before the error surfaces
-        raise
     finally:
-        for signum in STOP_SIGNALS:  # a second signal must not cut the cleanup short
+        for signum in STOP_SIGNALS:
             signal.signal(signum, signal.SIG_IGN)
-        runner.pool.shutdown(wait=True, cancel_futures=True)
-        shutil.rmtree(workdir, ignore_errors=True)
+        clock.interrupted.set()  # stops what is still running, on a signal or an unexpected error
+        if runner:
+            runner.pool.shutdown(wait=True, cancel_futures=True)
+        if workdir:
+            shutil.rmtree(workdir, ignore_errors=True)
+    if not runner:  # interrupted before the list and the working tree were read
+        return 128 + interrupted
     for mutant in mutants:
         runner.announce(mutant, None)  # each one the run stopped before deciding; announce skips the decided
     tally = runner.tally
