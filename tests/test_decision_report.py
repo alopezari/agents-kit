@@ -3327,6 +3327,28 @@ def an_unreadable_validation_names_no_gap_as_absent(base):
     assert "No gap recorded" not in box and "No gap can be read from it" in text(box), text(box)
 
 
+def a_long_worst_case_or_recommendation_keeps_its_line_short(base):
+    repo, _, gh = ready_branch(base)
+    report_edit(repo, "validation", "Worst case: support answers a question", "Worst case: support answers a question. Then the shop prints a new receipt by hand")
+    stamp(repo, "validate")
+    decision = re.search(r"  Recommendation: (.*)\n", READY_NOTES).group(1)
+    report_edit(repo, "decision-notes", f"  Recommendation: {decision}\n", f"  Recommendation: {decision} Then a second sentence explains it\n")
+    markup = generate(repo, base, gh)[1]
+    assert brief_of(markup, "gaps") == [("The receipt on a thermal printer Worst case: support answers a question.", ["limits"])], brief_of(markup, "gaps")
+    assert brief_of(markup, "yours") == [(f"1. Keep the refused-coupon log line Recommendation: {decision}", ["d1"])], brief_of(markup, "yours")
+    assert "new receipt by hand" in text(page_part(markup, "limits")) and "second sentence explains" in text(page_part(markup, "decide")), "the full entries lost their text"
+
+def a_check_that_did_not_run_shows_its_first_sentence(base):
+    repo, _, gh = ready_branch(base)
+    report_edit(repo, "validation", "| Tampered total refused | − | exit 1 | PASS |", "| Tampered total refused. The cart posts a forged total and the server answers 400 | − | exit 1 | NOT RUN |")
+    stamp(repo, "validate")
+    markup = generate(repo, base, gh)[1]
+    lines = brief_of(markup, "gaps")
+    assert lines[1:] == [("A2 did not run: Tampered total refused. Worst case: Impact not recorded", ["limits"])], lines
+    assert text(re.search(r'<div class="box gaps"><h2>(.*?)</h2>', markup).group(1)) == "Not proven 2", "the heading doesn't count its lines"
+    assert "forged total" in text(page_part(markup, "limits")), "the table lost the check's full text"
+
+
 # AC3: every link on a full page lands on an id the page holds once
 
 def every_link_lands_on_one_id(base):
@@ -3528,12 +3550,12 @@ def an_unreadable_guide_is_your_call(base):
     assert_verdict(markup, "Your call", "checks guide")
 
 
-def the_first_screen_holds_no_status_tokens(base):
+def the_page_top_holds_no_separators_and_the_cards_one_sentence(base):
     repo, _, gh = ready_branch(base)
     report_edit(repo, "validation", "| exit 1 | PASS |", "| exit 1 | **FAIL** |")
     _, markup = generate(repo, base, gh)
     first = re.search(r'<header class="hero">(.*?)</header>', markup, re.S).group(1)
-    first = re.sub(r'<details[^>]*id="verdict-why".*?</details>', "", first, flags=re.S)  # a fold, past the first screen
+    first = re.sub(r'<details[^>]*id="verdict-why".*?</details>', "", first, flags=re.S) + standing_of(markup)  # the fold is past the first screen
     assert not re.search(r" [·|•] ", text(first)), text(first)
     assert cards_of(markup), "no cards to read"
     for label, body in cards_of(markup).items():
@@ -4629,6 +4651,8 @@ def the_sentinels_still_mean_nothing_to_say(base):
     markup = generate(repo, base, gh)[1]
     assert_verdict(markup, "Ready")
     assert text(page_part(markup, "limits")).startswith("Not proven No gap recorded."), text(page_part(markup, "limits"))[:200]
+    gaps_box = re.search(r'<div class="box gaps">(.*?)</div>', first_screen(markup), re.S).group(1)
+    assert text(gaps_box) == "Not proven No gap recorded.", text(gaps_box)
     for n, word in enumerate(("None", "None.", "Nothing to decide.", "N/A")):
         here = os.path.join(base, str(n))
         repo, _, gh = ready_branch(here, notes=READY_NOTES[:READY_NOTES.index("## Decisions")] + f"## Decisions\n{word}\n")
@@ -4812,15 +4836,19 @@ def a_not_run_check_is_not_counted_as_run(base):
 
 
 def a_panel_row_holds_no_nested_link(base):
-    notes = READY_NOTES.replace("To undo: Revert the pull request.", "To undo: Revert https://github.com/acme/shop/pull/7 now.")
+    notes = READY_NOTES.replace("To undo: Revert the pull request.", "To undo: Revert https://github.com/acme/shop/pull/7 now.").replace(
+        "- Keep the refused-coupon log line\n", "- Keep the refused-coupon log line from https://github.com/acme/shop/pull/8\n")
     repo, _, gh = ready_branch(base, notes=notes)
+    report_edit(repo, "validation", "- The receipt on a thermal printer —", "- The receipt from https://github.com/acme/shop/pull/9 on a thermal printer —")
+    stamp(repo, "validate")
     markup = generate(repo, base, gh)[1]
-    first_screen = markup[:markup.index('<section class="sec"')]
-    assert "pull/7" in first_screen, "the undo line isn't on the first screen"
+    above_sections = markup[:markup.index('<section class="sec"')]
+    assert "pull/7" in above_sections, "the undo line isn't above the sections"
+    assert "pull/8" in first_screen(markup) and "pull/9" in first_screen(markup), "the decision or the gap isn't on the first screen"
     inside = 0
-    for tag in re.findall(r"<a\b|</a>", first_screen):
+    for tag in re.findall(r"<a\b|</a>", above_sections):
         inside += 1 if tag == "<a" else -1
-        assert inside in (0, 1), "a link sits inside another link on the first screen"
+        assert inside in (0, 1), "a link sits inside another link above the sections"
 
 
 def a_funnel_with_no_counts_shows_no_zeros(base):
@@ -5137,14 +5165,14 @@ def the_player_names_its_controls_for_any_state(base):
 GUARD_TESTS = (no_ci_and_the_ci_phase_off_are_not_stops, a_failed_verify_is_not_ready_and_one_that_checked_nothing_is_your_call, a_verify_that_left_a_run_out_is_your_call_until_a_green_suite_run_stands_in, each_missing_impact_field_is_your_call, every_old_way_of_naming_a_gap_is_listed, a_real_gap_starting_with_none_or_nothing_is_kept, the_sentinels_still_mean_nothing_to_say, every_way_of_writing_blocking_blocks, blocking_no_does_not_block, a_decision_starting_with_merge_keeps_its_blocking_mark, a_second_decisions_heading_adds_to_the_first, an_unreadable_report_is_your_call, evidence_on_another_commit_is_your_call, evidence_that_names_no_commit_is_your_call, a_check_whose_only_evidence_is_a_video_is_not_flagged_for_freshness, a_lens_that_failed_is_your_call_unless_switched_off, a_report_with_no_lenses_table_does_not_say_every_lens_ran, a_test_type_marked_not_run_is_your_call, a_merged_or_closed_pr_is_not_ready, evidence_outside_the_directory_is_your_call, criteria_no_check_names_are_your_call, the_rule_on_the_page_says_what_the_code_does, the_rail_and_cards_come_from_their_sources, the_rail_turns_on_a_failure_and_on_missing_sources, a_not_run_check_is_not_counted_as_run, a_panel_row_holds_no_nested_link, a_funnel_with_no_counts_shows_no_zeros, a_caught_planted_bug_and_a_survivor_look_different, an_output_that_cannot_be_read_is_your_call, a_huge_svg_costs_no_time, a_check_naming_no_file_is_your_call, a_screenshot_is_not_claimed_to_cover_a_commit, a_full_gap_named_with_an_old_label_counts_once, the_same_old_gap_in_a_section_and_on_a_line_counts_once, a_wrapped_open_line_keeps_its_blocking_mark, a_reviewer_that_failed_on_a_not_run_line_is_your_call, a_re_check_round_skipped_for_no_fixes_stays_ready, an_eval_case_not_recorded_is_no_failed_reviewer, an_eval_case_beside_a_failed_reviewer_still_counts_it, a_re_check_whose_reviewer_failed_is_your_call, a_rail_step_is_not_passed_when_it_holds_the_verdicts_reason, no_decisions_needed_is_no_decision, a_result_the_page_cannot_read_is_your_call, a_huge_count_costs_no_time_and_breaks_nothing, animated_svg_stays_still_however_it_is_written, a_figure_past_its_limit_never_links_to_a_page, a_deeply_nested_scene_costs_only_itself, refused_scenes_share_the_embed_budget, only_the_first_scenes_start_playing_and_a_page_holds_a_bounded_number, a_mismatched_fence_forges_no_heading, the_phone_rule_for_commands_is_on_every_page, every_disclosure_shows_it_opens, the_player_names_its_controls_for_any_state)
 
 
-REDESIGN_TESTS = (the_page_holds_its_parts_in_order, an_unreadable_validation_names_no_gap_as_absent, a_branch_with_nothing_still_has_its_parts_in_order, past_five_gaps_the_rest_is_one_link,
+REDESIGN_TESTS = (the_page_holds_its_parts_in_order, an_unreadable_validation_names_no_gap_as_absent, a_check_that_did_not_run_shows_its_first_sentence, a_long_worst_case_or_recommendation_keeps_its_line_short, a_branch_with_nothing_still_has_its_parts_in_order, past_five_gaps_the_rest_is_one_link,
                   five_gaps_need_no_more_link, a_blocking_gap_comes_first_and_is_never_hidden, past_five_decisions_the_rest_is_one_link, every_link_lands_on_one_id,
                   a_clean_branch_reads_ready, a_failed_ci_is_not_ready,
                   a_missing_ci_is_not_ready, a_branch_without_a_pr_is_not_ready, a_fail_row_is_not_ready, a_failed_guide_step_is_not_ready, a_missing_review_is_not_ready,
                   a_stale_review_is_not_ready, a_missing_validation_is_not_ready, a_stale_validation_is_not_ready, stale_evidence_is_not_ready,
                   a_local_head_past_the_pr_is_not_ready, a_blocking_open_finding_is_not_ready, a_blocking_gap_is_not_ready, a_blocking_decision_is_not_ready,
                   a_not_run_row_is_your_call, an_open_finding_without_its_impact_is_your_call, a_gap_without_its_impact_is_your_call, a_phase_off_never_blocks,
-                  an_unreadable_guide_is_your_call, missing_decision_notes_are_your_call, the_first_screen_holds_no_status_tokens, the_problem_carries_its_fact_sheet, a_background_comes_before_the_problem,
+                  an_unreadable_guide_is_your_call, missing_decision_notes_are_your_call, the_page_top_holds_no_separators_and_the_cards_one_sentence, the_problem_carries_its_fact_sheet, a_background_comes_before_the_problem,
                   missing_facts_are_left_out, the_solution_carries_its_fact_sheet_and_map, a_blank_regression_check_reads_not_checked, the_skills_document_the_new_notes,
                   a_figure_embeds_in_place, an_svg_stays_an_inert_image, a_figure_series_is_a_static_strip, a_single_image_is_not_a_series,
                   an_svg_with_its_own_motion_holds_still, print_shows_the_folds_content, a_lost_frame_costs_that_frame,
@@ -5318,7 +5346,7 @@ def the_verdict_lists_each_reason_as_a_chip_led_by_its_name(base):
     assert box.group(1) == "pass" and not chips_in(box.group(2)), box.group(0)
 
 
-def the_hero_keeps_stability_experience_and_undo_short(base):
+def the_cards_keep_stability_experience_and_undo_short(base):
     repo, _, gh = ready_branch(base)
     cards = cards_of(generate(repo, base, gh)[1])
     assert cards == {"Stability": "It adds one check on the cart path, and a refused coupon leaves the total as it was.",
@@ -5557,7 +5585,7 @@ def the_verdict_shows_eight_chips_then_a_count(base):
 
 
 DIAGRAM_TESTS = (the_rail_reads_each_phase_from_its_source, the_rail_never_shows_skipped_or_unread_work_as_passed, criterion_links_land_when_the_coverage_table_does_not_fit,
-                 the_verdict_lists_each_reason_as_a_chip_led_by_its_name, the_hero_keeps_stability_experience_and_undo_short,
+                 the_verdict_lists_each_reason_as_a_chip_led_by_its_name, the_cards_keep_stability_experience_and_undo_short,
                  the_cut_blocks_are_gone_and_the_absences_that_matter_stay, the_test_map_draws_one_row_per_layer_with_named_chips,
                  the_review_matrix_counts_each_lens_and_says_unknown, the_regression_matrix_chips_a_check_with_a_result,
                  before_and_after_are_paired_only_when_recorded, a_criterion_is_shown_by_its_text, both_themes_follow_the_system,
