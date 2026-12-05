@@ -97,6 +97,20 @@ def refuses_malformed_entries(base):
     assert entries(home) == [], "nothing was written"
 
 
+def a_named_log_takes_the_rows(base):
+    """AGENTS_QUALITY_LOG sends rows to a log of the caller's, so a skill eval's runs don't land in the user's log."""
+    home = setup(base)
+    named = os.path.join(base, "run", "quality.jsonl")
+    env = {**os.environ, "HOME": home, "AGENTS_QUALITY_LOG": named}
+    assert subprocess.run([os.path.join(home, ".agents", "bin", "quality-log"), "test", "e2e", "--issues", "0"], cwd=home,
+                          env=env, capture_output=True).returncode == 0
+    assert os.path.exists(named) and [json.loads(line)["kind"] for line in open(named)] == ["test"], \
+        f"no row in the named log {named}"
+    assert entries(home) == [], "the kit's own log stays untouched"
+    assert log(home, "test", "e2e", "--issues", "0").returncode == 0 and len(entries(home)) == 1, \
+        "without the variable the row goes to the kit's log"
+
+
 def a_session_on_a_worktree_logs_to_the_main_checkout(base):
     """A session whose ~/.agents links to a kit worktree kept its rows there, and lost them when the worktree went."""
     kit, worktree, home = (os.path.join(base, name) for name in ("kit", "worktree", "home"))
@@ -617,7 +631,8 @@ for test in kit_home.selected((writes_well_formed_entries, records_the_findings_
                                records_a_prs_size_and_origin, records_the_verify_signals, records_weakened_tests,
                                a_signal_it_cant_compute_is_null, refuses_a_pr_number_that_isnt_one, refuses_a_pr_from_another_branch,
                                a_dirty_tree_nulls_what_it_would_misread, a_renamed_test_is_not_a_deleted_one, undecodable_output_nulls_the_signal,
-                               records_the_structure_facts, keeps_only_structure_facts_of_the_right_shape, a_timeout_stops_the_tools_too)):
+                               records_the_structure_facts, keeps_only_structure_facts_of_the_right_shape, a_timeout_stops_the_tools_too,
+                               a_named_log_takes_the_rows)):
     base = tempfile.mkdtemp(prefix="agents-test-quality-log-")
     try:
         test(base)

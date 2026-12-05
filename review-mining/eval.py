@@ -19,7 +19,7 @@ reports recall for the two sources apart: a bug case is a hit when the review's 
 lines of the bug, a match on place, not on reason; a clean case counts the Found lines that say Important. Only what
 comes before the `Suspected, not traced` heading is scored: a suspicion the reviewer could not trace is neither a hit
 nor an alarm. Cases and results hold repo paths and bug summaries, so they stay in review-mining/evals/, which git
-ignores.
+ignores; AGENTS_REVIEW_CASES names another cases file (bin/skill-eval's runs).
 """
 import argparse
 import codecs
@@ -36,7 +36,7 @@ import tempfile
 import time
 
 EVALS = os.path.join(os.path.expanduser("~/.agents"), "review-mining", "evals")
-CASES = os.path.join(EVALS, "cases.jsonl")
+CASES = os.environ.get("AGENTS_REVIEW_CASES") or os.path.join(EVALS, "cases.jsonl")
 RUNS = os.path.join(EVALS, "runs")
 BUNDLE = os.path.expanduser("~/.agents/skills/kit-review/bundle.sh")
 LENSES = os.path.expanduser("~/.agents/skills/kit-review/lenses.md")
@@ -130,7 +130,7 @@ def add(args, parser):
     if pinned.returncode:
         print(f"eval.py: couldn't pin {commits['sha']} in {checkout}: {pinned.stderr.strip()}", file=sys.stderr)
         return 1
-    os.makedirs(EVALS, exist_ok=True)
+    os.makedirs(os.path.dirname(os.path.abspath(CASES)), exist_ok=True)
     with open(CASES, "a+") as fh:
         fcntl.flock(fh, fcntl.LOCK_EX)  # two follow-pr sessions adding the same case write it once
         fh.seek(0)

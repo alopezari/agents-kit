@@ -107,6 +107,19 @@ def adds_each_case_once(base):
         "HEAD as the worktree named it, stored as a commit, so a moved branch can't change the case"
 
 
+def a_named_cases_file_takes_the_cases(base):
+    """AGENTS_REVIEW_CASES sends cases to a file of the caller's, so a skill eval's runs don't add to the user's cases."""
+    env, repo, commits, _ = setup(base)
+    named = os.path.join(base, "run", "cases.jsonl")
+    added = add_bug({**env, "AGENTS_REVIEW_CASES": named}, repo, commits["hit"], commits["base"], 60)
+    assert added.returncode == 0, added
+    assert os.path.exists(named) and [json.loads(line)["sha"] for line in open(named)] == [commits["hit"]], \
+        f"no case in the named file {named}"
+    assert cases(env) == [], "the kit's own cases stay untouched"
+    assert add_bug(env, repo, commits["hit"], commits["base"], 60).returncode == 0 and len(cases(env)) == 1, \
+        "without the variable the case goes to the kit's file"
+
+
 def records_where_a_bug_came_from(base):
     env, repo, commits, _ = setup(base)
     assert add_bug(env, repo, commits["hit"], commits["base"], 60).returncode == 0
@@ -500,7 +513,7 @@ for test in kit_home.selected((adds_each_case_once, refuses_cases_it_cant_replay
                                records_the_commit_that_last_wrote_a_line, blames_at_the_ref_given,
                                only_shows_the_commit_until_told_to_record, follows_a_path_git_quotes,
                                records_the_merge_commit_with_the_pull_request_title, a_second_run_adds_nothing,
-                               refuses_a_line_it_cant_place, a_failed_pin_writes_nothing)):
+                               refuses_a_line_it_cant_place, a_failed_pin_writes_nothing, a_named_cases_file_takes_the_cases)):
     base = tempfile.mkdtemp(prefix="agents-test-review-eval-")
     try:
         test(base)

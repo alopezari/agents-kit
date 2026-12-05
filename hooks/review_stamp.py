@@ -352,7 +352,10 @@ def relink_evidence(report, old_dir, new_dir):
 
 def quality_log():
     """The main checkout's logs/quality.jsonl, even when ~/.agents links to a kit worktree: rows kept in a worktree are
-    lost when it is removed. Under the suite (AGENTS_KIT_UNDER_TEST) they stay in the HOME it made."""
+    lost when it is removed. Under the suite (AGENTS_KIT_UNDER_TEST) they stay in the HOME it made, and AGENTS_QUALITY_LOG
+    names a log of its own (bin/skill-eval's runs)."""
+    if os.environ.get("AGENTS_QUALITY_LOG"):
+        return os.environ["AGENTS_QUALITY_LOG"]
     kit = os.path.realpath(os.path.expanduser("~/.agents"))
     try:
         with open(os.path.join(kit, ".git")) as fh:
