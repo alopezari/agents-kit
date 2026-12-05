@@ -318,9 +318,10 @@ def the_exit_code_is_0_when_every_mutant_is_killed(base):
 
 
 def the_exit_code_is_1_when_a_mutant_survived_or_was_not_applied(base):
-    proc, _ = run(base, [mutant("m"), mutant("absent", old="nowhere")])
+    proc, _ = run(base, [mutant("m"), mutant("alive", test="true"), mutant("absent", old="nowhere")])
     assert proc.returncode == 1, proc.returncode
-    assert re.search(r"^note: 1 of 2 mutants killed, 0 not run, in \d+ s$", proc.stdout, re.M), proc.stdout
+    assert "Traceback" not in proc.stderr, proc.stderr
+    assert re.search(r"^note: 1 of 3 mutants killed, 0 not run, in \d+ s$", proc.stdout, re.M), proc.stdout
 
 
 def a_survivor_next_to_a_not_run_mutant_exits_1(base):
@@ -346,6 +347,15 @@ def outside_a_git_repository_exits_2(base):
     proc, _ = run(base, [mutant("m")], repo=outside)
     assert proc.returncode == 2, proc.returncode
     assert "git" in proc.stderr + proc.stdout
+
+
+def a_working_tree_git_cannot_list_exits_2(base):
+    repo = make_repo(base)
+    write(repo, ".git/index", "garbage")
+    proc, _ = run(base, [mutant("m")], repo=repo)
+    assert proc.returncode == 2, (proc.returncode, proc.stdout, proc.stderr)
+    assert "index" in proc.stderr, proc.stderr
+    assert "mutant" not in proc.stdout, proc.stdout
 
 
 def a_bad_list_exits_2_naming_the_problem(base):
@@ -406,7 +416,8 @@ for test in kit_home.selected((a_killed_mutant_and_a_survivor_are_reported_and_t
                                the_exit_code_is_0_when_every_mutant_is_killed,
                                the_exit_code_is_1_when_a_mutant_survived_or_was_not_applied,
                                a_survivor_next_to_a_not_run_mutant_exits_1, bad_arguments_exit_2,
-                               outside_a_git_repository_exits_2, a_bad_list_exits_2_naming_the_problem,
+                               outside_a_git_repository_exits_2, a_working_tree_git_cannot_list_exits_2,
+                               a_bad_list_exits_2_naming_the_problem,
                                kit_validate_runs_hand_written_mutants_through_the_tool, the_docs_are_current)):
     base = tempfile.mkdtemp(prefix="agents-test-mutants-")
     try:
