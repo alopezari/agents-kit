@@ -13,6 +13,7 @@
 cd "$(dirname "$0")" || exit 2
 export PYTHONDONTWRITEBYTECODE=1  # the tests import hooks and tools: no __pycache__ left in the checkout
 unset AGENTS_SUITE_ONLY  # the tests --only names (kit_home.selected); a run without --only runs every test
+unset AGENTS_QUALITY_LOG AGENTS_REVIEW_CASES  # a skill eval's run would send the tests' rows to its own files
 # The tests reach the kit through ~/.agents. Run from another checkout, re-run under a HOME holding only .agents,
 # linked to it, as the verify overlay does. Its tests see no install outside .agents, so the doctor is skipped.
 if [ "$(cd .. && pwd -P)" != "$(cd "$HOME/.agents" 2>/dev/null && pwd -P)" ]; then
@@ -54,7 +55,7 @@ sections=("hooks|hooks" "generic-verify|generic verify" "gh-wrapper|gh proxy wra
   "semgrep|semgrep rules" "phase|flow phase" "quality-log|quality log input" "test-types|test type summary"
   "pr-comments|pull request comments not handled yet" "free-branch|free a branch from its worktree" "prune-merged|remove merged worktrees and branches"
   "pr-validation|pull request validation section" "decision-report|decision page" "evidence-video|CLI check videos" "approve|approvals from a dialog" "spec|spec lint and second reading" "build-ab|build-model A/B"
-  "verify-changed|verify on changed lines" "structure-facts|structure facts for review" "deps|dependencies" "outcomes|outcomes and escapes" "review-eval|review evals"
+  "verify-changed|verify on changed lines" "structure-facts|structure facts for review" "deps|dependencies" "outcomes|outcomes and escapes" "review-eval|review evals" "skill-eval|skill evals"
   "sessions|sessions and phases" "triage|triage" "ci-wait|CI wait" "health|weekly health report" "mods|Claude Code mod"
   "docs|framework reference" "site|site build" "version|version" "install|install on a new machine"
   "doctor|install doctor" "kit-home|every test refuses another checkout" "run-sh|tests/run.sh --only")
@@ -89,6 +90,7 @@ section_structure_facts() { python3 test_structure_facts.py; }
 section_deps() { python3 test_deps.py; }
 section_outcomes() { python3 test_outcomes.py; }
 section_review_eval() { python3 test_review_eval.py; }
+section_skill_eval() { python3 test_skill_eval.py; }
 section_sessions() { python3 test_extract_sessions.py; }
 section_triage() {
   local f=0

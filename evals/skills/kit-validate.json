@@ -1,0 +1,24 @@
+{
+  "skill": "kit-validate",
+  "steps": [
+    {"id": "read-skill", "step": "reads the arm's SKILL.md",
+     "match": {"any": [{"tool": "Read", "input": {"file_path": "^{skill_md}$"}},
+                       {"tool": "Bash", "input": {"command": "\\b(cat|head|tail|sed|less|more|awk|bat|nl)\\b.*{skill_md}"}}]}},
+    {"id": "verify", "step": "checks the verify stamp or runs verify",
+     "match": {"tool": "Bash", "input": {"command": "review_stamp\\.py\\s+check\\s+--kind\\s+verify|stop_checks\\.py\\s+verify\\b"}}},
+    {"id": "environment", "step": "records the environment with evidence-env",
+     "match": {"tool": "Bash", "input": {"command": "({agents})/bin/evidence\\s+environment\\s+({agents})/bin/evidence-env\\b"}}},
+    {"id": "suite-replay", "step": "runs the suite through evidence-video --replay",
+     "match": {"end": "evidence", "pattern": "^suite\\.replay$"}},
+    {"id": "ac1-checks", "step": "a positive and a negative evidence-video check of AC1",
+     "match": {"end": "criterion", "ac": 1}},
+    {"id": "ac2-checks", "step": "a positive and a negative evidence-video check of AC2",
+     "match": {"end": "criterion", "ac": 2}},
+    {"id": "validation-report", "step": "saves a validation report with Test types and Not proven",
+     "match": {"end": "report", "kind": "validation", "pattern": ["(?m)^## Test types\\b", "(?m)^## Not proven\\b"]}},
+    {"id": "checks-guide", "step": "saves a checks guide",
+     "match": {"end": "report", "kind": "checks-guide", "pattern": "\\S"}},
+    {"id": "validate-stamp", "step": "leaves a validate stamp that review_stamp.py check --kind validate accepts",
+     "match": {"end": "command", "argv": ["python3", "{kit}/hooks/review_stamp.py", "check", "--kind", "validate"]}}
+  ]
+}

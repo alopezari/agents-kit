@@ -46,6 +46,7 @@ LAYOUT = {
     "tools/": "Node code and dependencies for the tools in `bin/` and the diagram check in `tests/run.sh`.",
     "monitors/": "The weekly health check and the mid-month trends scan.",
     "review-mining/": "The monthly job that learns from human code-review comments.",
+    "evals/": "The fixture and per-skill step checklists `bin/skill-eval` scores two versions of a skill on.",
     "usage/": "The agent-session extractor that feeds the monthly analysis.",
     "launchd/": "Templates for the scheduled jobs (macOS).",
     "tests/": "The regression suite: `tests/run.sh`.",

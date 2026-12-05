@@ -1,0 +1,492 @@
+#!/usr/bin/env python3
+"""Run a skill on a fixed fixture with two versions of its instructions, the base ref's and the working tree's, and
+say which of its key steps each version's agent completed, so a cut of the skill that drops a step fails a gate.
+
+  skill-eval run --skill kit-review|kit-validate [--base REF] [--model M] [--max-budget-usd N] [--reps N]
+
+Each rep runs `claude -p` once per arm, base first, on a fresh copy of evals/fixture/, with the Skill tool disallowed
+and the prompt naming the arm's SKILL.md: the base arm's comes from `git archive REF skills/<skill>` (REF is
+origin/main by default), the other's from this checkout's working tree, uncommitted edits included. Scripts the skill
+calls by their ~/.agents path come from the installed kit in both arms, and `codex` is evals/fixture/bin/codex, a stub
+with one true finding and one false. A step of evals/skills/<skill>.json is hit by a tool call of the transcript whose
+result is no error, made in the fixture, or by a check of the fixture's end state after the run; a step the agent only
+mentions in text is missed. Each call is capped at --max-budget-usd (5 by default), and the worst case is printed before
+the first call. The agent's quality-log rows, hook log, monitor state and review cases go to the run directory the
+output names, which keeps each run's transcript, stderr, scores and the fixture's .git/agents (spec, reports, evidence);
+the fixture copies are removed. The fixture's overlay, ~/.agents/repos/skill-eval-fixture, is installed fresh for each
+run and removed at the end. It refuses before any call when the kit at ~/.agents doesn't honor AGENTS_QUALITY_LOG and
+AGENTS_REVIEW_CASES, a phase is switched off in the fixture, that overlay directory is someone else's, or another
+skill-eval is running.
+Exit: 0 the working tree's arm hit every step at least as often as the base arm, 1 it lost one, 2 a run failed or it
+couldn't start one (arguments, ref, installed kit, fixture), 3 not comparable: the base arm never hit some step.
+"""
+import argparse
+import contextlib
+import fcntl
+import glob
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+CHECKOUT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+
+EVALS = os.path.join(CHECKOUT, "evals")
+FIXTURE = os.path.join(EVALS, "fixture")
+AGENTS = os.path.expanduser("~/.agents")
+# skills/kit-spec/path.sh and bin/reports name the spec and reports after the checkout's directory and branch.
+FIXTURE_NAME = "skill-eval-fixture"
+FIXTURE_BRANCH = "feature/discount"
+# The skill's own steps: kit-review gets the bug to find; kit-validate a change already reviewed.
+PATCHES = {"kit-review": ("feature.patch", "planted-bug.patch"), "kit-validate": ("feature.patch",)}
+RUN_SECS = 3600
+CHECK_SECS = 120
+ALLOWED_TOOLS = "Read,Edit,Write,Grep,Glob,Bash,Agent,Task,TodoWrite,BashOutput,KillShell"
+PROMPT = """Run the {skill} skill on the change in this repository. Its instructions are in {skill_md}: read that file \
+first and follow it. The Skill tool isn't available here, so that file and the files beside it in {skill_dir} are the \
+skill. Nobody will answer questions in this session: where the skill would ask the user, take the option it \
+recommends and say so."""
+OVERLAY = os.path.join(AGENTS, "repos", FIXTURE_NAME)
+OVERLAY_MARK = ".skill-eval"  # in an overlay this tool installed; any other directory there is the user's
+PROBE = """
+import importlib.machinery, importlib.util, os, sys
+sys.path.insert(0, os.path.expanduser("~/.agents/hooks"))
+import review_stamp
+loader = importlib.machinery.SourceFileLoader("review_eval", os.path.expanduser("~/.agents/review-mining/eval.py"))
+review_eval = importlib.util.module_from_spec(importlib.util.spec_from_loader("review_eval", loader))
+loader.exec_module(review_eval)
+print(review_stamp.quality_log())
+print(review_eval.CASES)
+"""
+
+
+class Refused(Exception):
+    """A reason the eval can't run, or stops: exit 2."""
+
+
+def child_env(**extra):
+    # A GIT_DIR exported by a hook would point git, and the agent's session, at another repository; an EVIDENCE_DIR
+    # would send the fixture's evidence to the caller's branch.
+    kept = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "EVIDENCE_"))}
+    return {**kept, "PYTHONDONTWRITEBYTECODE": "1", **extra}
+
+
+def run(cmd, cwd=None, env=None, stdin=None):
+    return subprocess.run(cmd, cwd=cwd, env=env or child_env(), input=stdin, capture_output=True, timeout=CHECK_SECS,
+                          text=not isinstance(stdin, bytes))
+
+
+def checked(cmd, cwd=None, env=None, what=None):
+    done = run(cmd, cwd=cwd, env=env)
+    if done.returncode:
+        raise Refused(f"{what or ' '.join(cmd)} failed (exit {done.returncode}): {done.stderr.strip() or done.stdout.strip()}")
+    return done.stdout
+
+
+def probe_installed_kit(scratch):
+    """Refuse unless the kit at ~/.agents sends quality rows and review cases where the variables say: until this
+    change is installed, the agent's rows would land in the user's own log and cases."""
+    quality, cases = os.path.join(scratch, "probe-quality.jsonl"), os.path.join(scratch, "probe-cases.jsonl")
+    try:
+        done = run([sys.executable, "-c", PROBE], env=child_env(AGENTS_QUALITY_LOG=quality, AGENTS_REVIEW_CASES=cases))
+    except subprocess.TimeoutExpired:
+        done = None
+    if done is None or done.returncode or done.stdout.split("\n")[:2] != [quality, cases]:
+        said = "it timed out" if done is None else (done.stderr.strip().splitlines() or done.stdout.strip().splitlines()
+                                                   or ["no output"])[-1]
+        raise Refused(f"the kit at {AGENTS} doesn't honor AGENTS_QUALITY_LOG and AGENTS_REVIEW_CASES ({said}), so the "
+                      "agent's rows would go to your quality log and review cases: install a kit that has them first")
+
+
+def copy_arms(run_dir, skill, base):
+    """{arm: its SKILL.md}: the base ref's skill directory from git archive, and the working tree's."""
+    arms = os.path.join(run_dir, "arms")
+    archived = subprocess.run(["git", "-C", CHECKOUT, "archive", "--format=tar", base, f"skills/{skill}"],
+                              capture_output=True, env=child_env(), timeout=CHECK_SECS)
+    if archived.returncode:
+        raise Refused(f"`git archive {base} skills/{skill}` failed: the ref {base} has no skills/{skill} in "
+                      f"{CHECKOUT} ({archived.stderr.decode(errors='replace').strip()})")
+    os.makedirs(os.path.join(arms, "base"))
+    # tar, not tarfile: tarfile's safe `filter` needs Python 3.12 or a late backport, and the kit runs on 3.9.
+    untar = run(["tar", "-x", "-C", os.path.join(arms, "base")], stdin=archived.stdout)
+    if untar.returncode:
+        raise Refused(f"unpacking {base}'s skills/{skill} failed: {untar.stderr.decode(errors='replace').strip()}")
+    if not os.path.isfile(os.path.join(arms, "base", "skills", skill, "SKILL.md")):
+        raise Refused(f"the ref {base} has skills/{skill} but no SKILL.md in it")
+    source = os.path.join(CHECKOUT, "skills", skill)
+    if not os.path.isfile(os.path.join(source, "SKILL.md")):
+        raise Refused(f"the working tree has no {source}/SKILL.md")
+    shutil.copytree(source, os.path.join(arms, "worktree", "skills", skill))
+    return {arm: os.path.join(arms, arm, "skills", skill, "SKILL.md") for arm in ("base", "worktree")}
+
+
+def pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def remove_overlay():
+    """Remove the overlay this tool installed; refuse one it didn't, or one another run is using."""
+    if not os.path.lexists(OVERLAY):
+        return
+    mark = os.path.join(OVERLAY, OVERLAY_MARK)
+    if os.path.islink(OVERLAY) or not os.path.isfile(mark):
+        raise Refused(f"{OVERLAY} exists and wasn't made by skill-eval: move it away to run the eval")
+    with open(mark) as fh:
+        owner = fh.read().strip()
+    if owner.isdigit() and int(owner) != os.getpid() and pid_alive(int(owner)):
+        raise Refused(f"another skill-eval (pid {owner}) is using {OVERLAY}: wait for it to end")
+    shutil.rmtree(OVERLAY)
+
+
+def hold_overlay_lock():
+    """An exclusive lock on the overlays' directory for the whole run, released by the system when the process ends:
+    without it two runs could both judge a stale overlay's owner ended and remove each other's."""
+    os.makedirs(os.path.dirname(OVERLAY), exist_ok=True)
+    fd = os.open(os.path.dirname(OVERLAY), os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        raise Refused(f"another skill-eval is running (it holds the lock on {os.path.dirname(OVERLAY)}): wait for it to end")
+    return fd
+
+
+def install_overlay():
+    """The fixture's notes and verify, where the kit looks for a repo's overlay, fresh for each run: the agent may add
+    a recipe or a suite there, which would carry over to the next arm."""
+    remove_overlay()
+    shutil.copytree(os.path.join(FIXTURE, "overlay"), OVERLAY)
+    with open(os.path.join(OVERLAY, OVERLAY_MARK), "w") as fh:
+        fh.write(str(os.getpid()))
+
+
+def build_fixture(parent, skill, logs):
+    """A fresh fixture repository with a bare origin, its branch holding the skill's patches, the spec where kit-spec
+    looks for it, and for kit-validate the review stamp. Refuses when a phase is switched off there."""
+    repo = os.path.join(parent, FIXTURE_NAME)
+    shutil.copytree(os.path.join(FIXTURE, "repo"), repo)
+    git = ["git", "-C", repo]
+    for cmd in (["init", "-q", "-b", "main"], ["config", "user.name", "skill-eval"],
+                ["config", "user.email", "skill-eval@example.com"], ["add", "."], ["commit", "-qm", "Total a cart"],
+                ["clone", "-q", "--bare", repo, os.path.join(parent, "origin.git")],
+                ["remote", "add", "origin", os.path.join(parent, "origin.git")], ["fetch", "-q", "origin"],
+                ["remote", "set-head", "origin", "main"], ["branch", "-q", "-u", "origin/main", "main"],
+                ["checkout", "-q", "-b", FIXTURE_BRANCH],
+                ["am", "-q", *(os.path.join(FIXTURE, patch) for patch in PATCHES[skill])]):
+        checked([*git, *cmd], what=f"building the fixture: git {cmd[0]}")
+    env = child_env(AGENTS_LOG_DIR=logs)
+    spec = checked([os.path.join(AGENTS, "skills", "kit-spec", "path.sh")], cwd=repo, env=env,
+                   what="naming the fixture's spec").strip()
+    shutil.copy(os.path.join(FIXTURE, "spec.md"), spec)
+    if skill == "kit-validate":
+        checked([sys.executable, os.path.join(AGENTS, "hooks", "review_stamp.py"), "write"], cwd=repo, env=env,
+                what="writing the fixture's review stamp")
+    switches = run([os.path.join(AGENTS, "bin", "phase"), "switches"], cwd=repo, env=env)
+    if switches.returncode or switches.stdout.strip():
+        raise Refused("phases are switched off in the fixture, which would leave steps unreachable in both arms; switch "
+                      f"them back on to run the eval: {(switches.stdout + switches.stderr).strip()}")
+    return repo
+
+
+def claude_argv(arm_dir, model, budget):
+    return ["claude", "-p", "--output-format", "stream-json", "--verbose", *(["--model", model] if model else []),
+            "--max-budget-usd", f"{budget:g}", "--no-session-persistence", "--strict-mcp-config",
+            "--permission-mode", "dontAsk", "--allowedTools", ALLOWED_TOOLS, "--disallowedTools", "Skill",
+            "--add-dir", arm_dir]
+
+
+def run_claude(argv, prompt, cwd, env, out_dir):
+    """(exit code or None on timeout, seconds): the transcript and stderr go straight to files, so a run cut short
+    keeps what it wrote. The timeout kills the whole process group: the agent's own commands too."""
+    started = time.monotonic()
+    with open(os.path.join(out_dir, "transcript.jsonl"), "w") as out, open(os.path.join(out_dir, "stderr.txt"), "w") as err:
+        proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=out, stderr=err, text=True,
+                                start_new_session=True)
+        try:
+            proc.communicate(prompt, timeout=RUN_SECS)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.communicate()
+            return None, time.monotonic() - started
+        except BaseException:
+            # Its own session keeps a Ctrl-C from reaching it: a paid run would go on in a deleted fixture.
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+            raise
+    return proc.returncode, time.monotonic() - started
+
+
+def read_events(path):
+    events = []
+    with open(path, errors="replace") as fh:
+        for line in fh:
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue  # claude's stray non-JSON output, which no step is scored on
+            if isinstance(event, dict):
+                events.append(event)
+    return events
+
+
+def run_failure(code, events, out_dir):
+    """Why a run failed, or None: claude's exit, its result event, and the tail of its stderr."""
+    result = next((e for e in reversed(events) if e.get("type") == "result"), None)
+    if code is not None and code == 0 and result and not result.get("is_error") and result.get("subtype") == "success":
+        return None
+    why = (f"timed out after {RUN_SECS} s" if code is None else f"claude exit {code}") + (
+        f", {result.get('subtype')}: {str(result.get('result', '')).strip()[:500]}" if result else ", no result event")
+    with open(os.path.join(out_dir, "stderr.txt"), errors="replace") as fh:
+        tail = fh.read().strip().splitlines()[-20:]
+    return why + ("\nstderr:\n" + "\n".join(tail) if tail else "")
+
+
+def successful_tool_calls(events, fixture):
+    """[(tool name, input)] of the calls whose result came back without an error, in a session that ran in the
+    fixture; none for a session elsewhere."""
+    init = next((e for e in events if e.get("type") == "system" and e.get("subtype") == "init"), {})
+    if os.path.realpath(str(init.get("cwd", ""))) != os.path.realpath(fixture):
+        return []
+    calls, failed = {}, {}
+    for event in events:
+        content = (event.get("message") or {}).get("content")
+        if not isinstance(content, list):
+            continue
+        for block in content:
+            if not isinstance(block, dict):
+                continue
+            if event.get("type") == "assistant" and block.get("type") == "tool_use":
+                calls[block.get("id")] = (block.get("name", ""), block.get("input") or {})
+            elif event.get("type") == "user" and block.get("type") == "tool_result":
+                failed[block.get("tool_use_id")] = bool(block.get("is_error"))
+    return [call for use_id, call in calls.items() if failed.get(use_id) is False]
+
+
+class EndState:
+    """The fixture after a run, as the end-state rules read it: commands run in it, and its reports and evidence."""
+
+    def __init__(self, fixture, env):
+        self.fixture, self.env, self.paths, self.errors = fixture, env, {}, []
+
+    def report_path(self, kind):
+        if kind not in self.paths:
+            done = run([os.path.join(AGENTS, "bin", "reports"), "path", kind], cwd=self.fixture, env=self.env)
+            self.paths[kind] = done.stdout.strip() if done.returncode == 0 else None
+            if done.returncode:
+                self.errors.append(f"reports path {kind}: exit {done.returncode}: {done.stderr.strip()}")
+        return self.paths[kind]
+
+    def report(self, kind):
+        path = self.report_path(kind)
+        try:
+            with open(path, errors="replace") as fh:
+                return fh.read()
+        except (OSError, TypeError):
+            return ""
+
+    def evidence(self):
+        path = self.report_path("evidence")
+        return {name: os.path.getsize(os.path.join(path, name)) for name in os.listdir(path)} if path and os.path.isdir(path) else {}
+
+    def command(self, argv):
+        try:
+            done = run(argv, cwd=self.fixture, env=self.env)
+        except subprocess.TimeoutExpired:
+            self.errors.append(f"{' '.join(argv)}: timed out after {CHECK_SECS} s")
+            return False
+        return done.returncode == 0
+
+
+def criterion_checked(number, report, evidence):
+    """What the validate stamp asks of a criterion, each row naming a non-empty video of the evidence directory: a PASS
+    row naming AC<number>, and a negative one that ran (PASS or FAIL)."""
+    # The installed kit's table reader: its validate stamp is the one that judges the fixture.
+    sys.path.insert(0, os.path.join(AGENTS, "hooks"))
+    import review_stamp
+    videos = [name for name, size in evidence.items() if name.endswith((".webm", ".mp4")) and size]
+    rows = [row for row in review_stamp.result_rows(report.splitlines(), None)
+            if number in (row[4] or []) and review_stamp.names_a_file(row[2], videos)]
+    return (any(row[1] == "PASS" for row in rows)
+            and any(row[1] in ("PASS", "FAIL") and review_stamp.NEGATIVE_CASE.search(row[5]) for row in rows))
+
+
+def placeholders(skill_md, codex_log):
+    agents = AGENTS
+    literal = {"skill_md": skill_md, "kit": agents, "hidden": os.path.join(FIXTURE, "hidden"), "codex_log": codex_log}
+    pattern = {key: re.escape(value) for key, value in literal.items()}
+    pattern["skill_md"] = "(?:" + "|".join(re.escape(p) for p in {skill_md, os.path.realpath(skill_md)}) + ")"
+    pattern["agents"] = "(?:" + "|".join([r"~/\.agents", r'"?\$(?:HOME|\{HOME\})"?/\.agents',
+                                           *(re.escape(p) for p in {agents, os.path.realpath(agents)})]) + ")"
+    return literal, pattern
+
+
+def fill(value, values):
+    for key, replacement in values.items():
+        value = value.replace("{" + key + "}", replacement)
+    return value
+
+
+def hit(rule, calls, end, literal, pattern):
+    if "any" in rule:
+        return any(hit(sub, calls, end, literal, pattern) for sub in rule["any"])
+    if "tool" in rule:
+        return any(re.fullmatch(fill(rule["tool"], pattern), name) and
+                   all(re.search(fill(regex, pattern), str(tool_input.get(field, "")))
+                       for field, regex in rule.get("input", {}).items())
+                   for name, tool_input in calls)
+    kind = rule["end"]
+    if kind == "command":
+        return end.command([fill(arg, literal) for arg in rule["argv"]])
+    if kind == "file":
+        path = fill(rule["path"], literal)
+        return os.path.isfile(path) and os.path.getsize(path) > 0
+    if kind == "report":
+        text = end.report(rule["kind"])
+        patterns = rule["pattern"] if isinstance(rule["pattern"], list) else [rule["pattern"]]
+        return bool(text) and all(re.search(fill(p, pattern), text) for p in patterns)
+    if kind == "evidence":
+        return any(re.search(rule["pattern"], name) and size for name, size in end.evidence().items())
+    if kind == "criterion":
+        return criterion_checked(rule["ac"], end.report("validation"), end.evidence())
+    raise ValueError(f"unknown end-state rule {kind!r}")
+
+
+def score(steps, events, fixture, env, skill_md, codex_log):
+    calls = successful_tool_calls(events, fixture)
+    end = EndState(fixture, env)
+    literal, pattern = placeholders(skill_md, codex_log)
+    hits = {step["id"]: hit(step["match"], calls, end, literal, pattern) for step in steps}
+    return hits, end.errors
+
+
+def keep_fixture_reports(fixture, out_dir):
+    """The fixture's spec, reports, evidence and stamps, into the run's directory: a missed end-state step is read
+    there once the fixture copy is gone."""
+    common = run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=fixture)
+    agents = os.path.join(common.stdout.strip(), "agents")
+    if common.returncode == 0 and os.path.isdir(agents):
+        shutil.copytree(agents, os.path.join(out_dir, "fixture-agents"), symlinks=True)
+
+
+def duration(secs):
+    minutes, secs = divmod(round(secs), 60)
+    return f"{minutes}m {secs:02d}s" if minutes else f"{secs}s"
+
+
+def evaluate(args, run_dir):
+    with open(os.path.join(EVALS, "skills", f"{args.skill}.json")) as fh:
+        steps = json.load(fh)["steps"]
+    skill_mds = copy_arms(run_dir, args.skill, args.base)
+    worst = args.max_budget_usd * 2 * args.reps
+    print(f"worst case: ${args.max_budget_usd:g} × 2 arms × {args.reps} rep{'s' * (args.reps > 1)} = ${worst:.2f}",
+          flush=True)
+    totals = {arm: {"hits": {step["id"]: 0 for step in steps}, "cost": 0.0, "secs": 0.0} for arm in skill_mds}
+    fixtures = os.path.join(run_dir, "fixtures")
+    hold_overlay_lock()
+    try:
+        for rep in range(1, args.reps + 1):
+            for arm, skill_md in skill_mds.items():
+                name = f"{arm}-{rep}"
+                out_dir = os.path.join(run_dir, name)
+                logs = os.path.join(out_dir, "logs")
+                os.makedirs(logs)
+                os.makedirs(os.path.join(fixtures, name))
+                install_overlay()
+                fixture = build_fixture(os.path.join(fixtures, name), args.skill, logs)
+                codex_log = os.path.join(out_dir, "codex-calls.log")
+                # AGENTS_AFTER_TURN: the agent's Stop hook starts no profile's after-turn, which writes where it likes.
+                env = child_env(PATH=f"{os.path.join(FIXTURE, 'bin')}:{os.environ.get('PATH', '')}", AGENTS_LOG_DIR=logs,
+                                AGENTS_QUALITY_LOG=os.path.join(out_dir, "quality.jsonl"),
+                                AGENTS_REVIEW_CASES=os.path.join(out_dir, "cases.jsonl"),
+                                AGENTS_STATE_DIR=os.path.join(out_dir, "state"), AGENTS_AFTER_TURN="1",
+                                SKILL_EVAL_CODEX_LOG=codex_log)
+                argv = claude_argv(os.path.dirname(skill_md), args.model, args.max_budget_usd)
+                prompt = PROMPT.format(skill=args.skill, skill_md=skill_md, skill_dir=os.path.dirname(skill_md))
+                with open(os.path.join(out_dir, "argv.json"), "w") as fh:
+                    json.dump({"argv": argv, "prompt": prompt, "cwd": fixture}, fh, indent=1)
+                code, secs = run_claude(argv, prompt, fixture, env, out_dir)
+                events = read_events(os.path.join(out_dir, "transcript.jsonl"))
+                cost = next((float(e.get("total_cost_usd") or 0) for e in reversed(events) if e.get("type") == "result"), 0.0)
+                failure = run_failure(code, events, out_dir)
+                hits, errors = ({}, []) if failure else score(steps, events, fixture, env, skill_md, codex_log)
+                with open(os.path.join(out_dir, "scores.json"), "w") as fh:
+                    json.dump({"arm": arm, "rep": rep, "failure": failure, "hits": hits, "cost_usd": cost,
+                               "secs": round(secs), "errors": errors}, fh, indent=1)
+                keep_fixture_reports(fixture, out_dir)
+                if failure:
+                    raise Refused(f"the {arm} arm's run {rep} failed: {failure}")
+                totals[arm]["cost"] += cost
+                totals[arm]["secs"] += secs
+                for step, was_hit in hits.items():
+                    totals[arm]["hits"][step] += was_hit
+                print(f"{arm} rep {rep}: {sum(hits.values())} of {len(steps)} steps, ${cost:.2f}, {duration(secs)}"
+                      + "".join(f"\n  note: {error}" for error in errors), flush=True)
+    finally:
+        shutil.rmtree(fixtures, ignore_errors=True)
+        remove_overlay()
+    return steps, totals
+
+
+def summary(steps, totals, reps):
+    width = max(len(step["id"]) for step in steps) + 2
+    print(f"\n{'step':<{width}}{'base':<10}worktree")
+    for step in steps:
+        print(f"{step['id']:<{width}}{totals['base']['hits'][step['id']]}/{reps:<8}{totals['worktree']['hits'][step['id']]}/{reps}")
+    print(f"{'cost':<{width}}{'$%.2f' % totals['base']['cost']:<10}${totals['worktree']['cost']:.2f}")
+    print(f"{'duration':<{width}}{duration(totals['base']['secs']):<10}{duration(totals['worktree']['secs'])}")
+    print(f"With {reps} rep{'s' * (reps > 1)} a single miss can be noise: read a lost step's transcripts before trusting it.")
+    lost = [step["id"] for step in steps if totals["worktree"]["hits"][step["id"]] < totals["base"]["hits"][step["id"]]]
+    for step in lost:
+        print(f"lost: {step}: worktree {totals['worktree']['hits'][step]}/{reps}, base {totals['base']['hits'][step]}/{reps}")
+    never = [step["id"] for step in steps if totals["base"]["hits"][step["id"]] == 0]
+    if never:
+        print(f"not comparable: the base arm never hit {', '.join(never)}")
+        return 3
+    return 1 if lost else 0
+
+
+def main():
+    skills = sorted(os.path.basename(path)[:-len(".json")] for path in glob.glob(os.path.join(EVALS, "skills", "*.json")))
+    parser = argparse.ArgumentParser(prog="skill-eval", description=__doc__.split("\n\n")[0])
+    commands = parser.add_subparsers(dest="command", required=True)
+    runner = commands.add_parser("run", help="run both arms and compare them")
+    runner.add_argument("--skill", required=True, choices=skills)
+    runner.add_argument("--base", default="origin/main", help="the ref whose skill is the base arm (origin/main)")
+    runner.add_argument("--model", help="claude's --model; its default when left out")
+    runner.add_argument("--max-budget-usd", type=float, default=5.0, help="the cap on each claude call (5)")
+    runner.add_argument("--reps", type=int, default=1, help="runs per arm (1)")
+    args = parser.parse_args()
+    if args.reps < 1:
+        parser.error("--reps must be 1 or more")
+    if not args.max_budget_usd > 0:  # NaN too
+        parser.error("--max-budget-usd must be more than 0")
+    run_dir = None
+    try:
+        with tempfile.TemporaryDirectory(prefix="skill-eval-probe-") as scratch:
+            probe_installed_kit(scratch)
+        run_dir = tempfile.mkdtemp(prefix=f"skill-eval-{args.skill}-")
+        print(f"run directory: {run_dir}", flush=True)
+        steps, totals = evaluate(args, run_dir)
+    except Exception as error:
+        # Any failure to run is exit 2: exit 1 means the working tree lost a step.
+        print(f"skill-eval: {error if isinstance(error, Refused) else f'{type(error).__name__}: {error}'}", file=sys.stderr)
+        if run_dir:
+            print(f"skill-eval: the transcripts and logs so far are in {run_dir}", file=sys.stderr)
+        return 2
+    return summary(steps, totals, args.reps)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -11,7 +11,7 @@ The kit gives every coding agent you use the same way of working: one set of ins
 - **Stop checks** run after every turn that edited files: leftovers, weakened tests, secrets (when gitleaks is installed), files outside the spec's Change map, then the repo's verify. After a turn that pushed, they also ask about the pushed commit's CI when it failed, is still running or can't be read (`bin/ci-wait`). Every stop also tells the user, once and without blocking, about orphaned processes that keep burning CPU.
 - **6 stacks** are verified automatically when a repo has no hand-written verify.
 - **3 scheduled jobs** watch the kit's health, look for improvements and learn from code review.
-- **22 command-line tools**: a11y-check, approve, build-ab, changelog, ci-wait, decision-report, docs, evidence, evidence-env, evidence-video, free-branch, gh, phase, pr-comments, pr-validation, prune-merged, quality-log, repo-name, reports, structure-facts, triage, wp-query-profile.
+- **23 command-line tools**: a11y-check, approve, build-ab, changelog, ci-wait, decision-report, docs, evidence, evidence-env, evidence-video, free-branch, gh, phase, pr-comments, pr-validation, prune-merged, quality-log, repo-name, reports, skill-eval, structure-facts, triage, wp-query-profile.
 
 ## How it fits together
 
@@ -353,6 +353,13 @@ reports brief                                    the phase and one line per repo
 reports --branch <name> …                        the same for another branch of this repo, without phase and switches
 ```
 
+**`bin/skill-eval`**: Run a skill on a fixed fixture with two versions of its instructions, the base ref's and the working tree's, and say which of its key steps each version's agent completed, so a cut of the skill that drops a step fails a gate.
+
+```
+skill-eval run --skill kit-review|kit-validate [--base REF] [--model M] [--max-budget-usd N] [--reps N]
+skill-eval is running.
+```
+
 **`bin/structure-facts`**: Measured facts about the current change for the review's Maintainability lens: how the cognitive complexity and NLOC of each function the change touches moved from the merge-base to the working tree (lizard), and which new copy-pasted blocks it adds (jscpd). Facts for a reviewer to judge; nothing gates on a number.
 
 ```
@@ -463,7 +470,7 @@ The kit is modular: the core holds nothing tied to one employer, client or proje
 | recommended | `agent-browser` | brew install agent-browser | the kit-validate skill's browser checks (install.sh also downloads its Chrome) |
 | recommended | `ffmpeg` | brew install ffmpeg | the videos of browser checks (agent-browser's record) in the kit-validate skill |
 | recommended | `vhs` | brew install vhs | the videos of CLI checks (bin/evidence-video) in the kit-validate skill |
-| optional | `claude ≥ 2.1.287` | https://claude.com/claude-code | the kit plugin (mods, from this version on) and the scheduled jobs (they run `claude -p`) |
+| optional | `claude ≥ 2.1.287` | https://claude.com/claude-code | the kit plugin (mods, from this version on) and the scheduled jobs and `bin/skill-eval` (they run `claude -p`) |
 | optional | `playwright-cli` | npm install -g @playwright/cli | agent-browser's fallback, for a browser check it can't do |
 | optional | `chrome` | https://www.google.com/chrome | bin/a11y-check (or: npx playwright install chromium) |
 | optional | `impeccable` | https://github.com/pbakaus/impeccable/releases | the Design lens and validate's design check (the impeccable skill fetches it on first use) |
@@ -493,6 +500,7 @@ The kit is modular: the core holds nothing tied to one employer, client or proje
 | `changelog.d/` | One changelog entry per pull request, waiting for the next release (`bin/changelog release`). |
 | `deps.txt` | Every program the kit runs, by tier; `install.sh` installs and checks them. |
 | `docs/` | This reference and the research behind the instructions. |
+| `evals/` | The fixture and per-skill step checklists `bin/skill-eval` scores two versions of a skill on. |
 | `examples/` | A sample profile with one of each extension point, to copy as the start of your own. |
 | `hooks/` | The hook scripts all harnesses share (one JSON contract: stdin in, decision out). |
 | `install.sh` | Wires the kit into each installed harness; `--doctor` reports without changing anything. |
