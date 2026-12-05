@@ -2654,10 +2654,11 @@ def first_screen_lists(c):
                   f'{page.inline(decision["Recommendation"]) if decision.get("Recommendation") else not_recorded_word()}</span>', is_blocking(decision["raw"]))
                  for n, decision in enumerate(c.decisions, 1)]
 
-    def box(kind, title, lines, href, empty):
+    def box(kind, title, lines, href, empty, note=""):
         count = f' <span class="n">{len(lines)}</span>' if lines else ""
-        return f'<div class="box {kind}"><h2>{title}{count}</h2>' + (brief_list(lines, href) if lines else f"<p>{empty}</p>") + "</div>"
-    return ('<div class="first">' + box("gaps", "Not proven", gaps, "limits", "No gap recorded.")
+        return f'<div class="box {kind}"><h2>{title}{count}</h2>{note}' + (brief_list(lines, href) if lines else "" if note else f"<p>{empty}</p>") + "</div>"
+    unread = "" if c.validation_ok else f'<p>{source_html(c, "validation", "validate")}. No gap can be read from it.</p>'
+    return ('<div class="first">' + box("gaps", "Not proven", gaps, "limits", "No gap recorded.", unread)
             + box("yours", "Your decisions", decisions, "decide", "No decisions needed.") + "</div>")
 
 
