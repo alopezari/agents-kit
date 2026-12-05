@@ -11,7 +11,7 @@ The kit gives every coding agent you use the same way of working: one set of ins
 - **Stop checks** run after every turn that edited files: leftovers, weakened tests, secrets (when gitleaks is installed), files outside the spec's Change map, then the repo's verify. After a turn that pushed, they also ask about the pushed commit's CI when it failed, is still running or can't be read (`bin/ci-wait`). Every stop also tells the user, once and without blocking, about orphaned processes that keep burning CPU.
 - **6 stacks** are verified automatically when a repo has no hand-written verify.
 - **3 scheduled jobs** watch the kit's health, look for improvements and learn from code review.
-- **23 command-line tools**: a11y-check, approve, build-ab, changelog, ci-wait, decision-report, docs, evidence, evidence-env, evidence-video, free-branch, gh, phase, pr-comments, pr-validation, prune-merged, quality-log, repo-name, reports, skill-eval, structure-facts, triage, wp-query-profile.
+- **24 command-line tools**: a11y-check, approve, build-ab, changelog, ci-wait, decision-report, docs, evidence, evidence-env, evidence-video, free-branch, gh, mutants, phase, pr-comments, pr-validation, prune-merged, quality-log, repo-name, reports, skill-eval, structure-facts, triage, wp-query-profile.
 
 ## How it fits together
 
@@ -300,6 +300,12 @@ free-branch <worktree>
 ```
 
 **`bin/gh`**: Runs the real gh with git's per-host proxy. gh ignores git's `http.<url>.proxy`, so a host reachable only through a proxy (a SOCKS tunnel, for example) makes it hang. This finds the host a call targets, passes git's proxy for it as HTTPS_PROXY, and fails at once when that proxy isn't answering. Linked ahead of the real gh in PATH (install.sh --doctor shows how).
+
+**`bin/mutants`**: Run a validation's hand-written mutants in parallel under a time limit, so the mutation step ends at its time box.
+
+```
+mutants run <mutants.json> [--jobs N] [--deadline SECONDS]
+```
 
 **`bin/phase`**: Where the current branch is in the kit's flow, for the status line: spec → build → review → validate → ship → PR open → merged.
 
