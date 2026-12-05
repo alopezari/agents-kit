@@ -112,6 +112,16 @@ tail -3 ~/.agents-worktree-<name>/logs/hooks.jsonl
 
 The hooks log to the branch checkout's `logs/` (not in git), so the last lines show each decision with `"harness": "codex"`. Run as a validation check, under `bin/evidence`, they log to `$AGENTS_LOG_DIR/hooks.jsonl` instead: read that file inside the check, since the directory is removed when it ends. The checkout has no `repos/<repo>/verify` overlay, so the stop hook falls back to the automatic verify. Use a scratch repo: a hook that fails to block lets the command run.
 
+## Testing a skill change
+
+`tests/` checks the scripts a skill calls, not whether an agent following its edited SKILL.md still takes its key steps. `bin/skill-eval` runs `claude -p` on a small fixture once with the skill as it is on `origin/main` and once as it is in your working tree, and scores the steps in `evals/skills/<skill>.json` (kit-review and kit-validate) from each transcript's tool calls and the fixture's end state:
+
+```bash
+~/.agents-worktree-<name>/bin/skill-eval run --skill kit-review --reps 3
+```
+
+It exits 1 naming each step the working tree hits less often than the base, and prints the worst-case cost before the first call (`--max-budget-usd`, 5 by default, caps each call). These are paid runs on your own login: nothing in CI or launchd calls it. The kit installed at `~/.agents` must honor `AGENTS_QUALITY_LOG` and `AGENTS_REVIEW_CASES`, so the agent's quality rows and review cases go to the run directory it prints instead of yours.
+
 ## Not in git
 
 `logs/`, `backups/`, `research/`, `approvals/`, `monitors/state/`, `review-mining/runs/`, `review-mining/baseline.json` and `usage/*.json` hold local, possibly private data; `site/dist/` is the built website. Profiles are linked in and never committed here.
