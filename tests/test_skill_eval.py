@@ -3,12 +3,15 @@
 the fixture's end state, and the exit code compares the arms. `claude` is a stand-in replaying a canned transcript per
 arm and doing the step's work in the fixture; no test calls a model."""
 import kit_home  # noqa: F401  (first: refuses to test another checkout)
+import fcntl
 import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
+import time
 
 KIT = os.path.realpath(os.path.expanduser("~/.agents"))
 RESULTS = []
@@ -18,7 +21,7 @@ SKILLS = ("kit-review", "kit-validate")
 # emits the tool call and its result and does the step's work in the fixture. A scenario lists the steps to drop, to
 # fail (the call comes back as an error and does nothing) and to only mention in text.
 FAKE_CLAUDE = r'''#!/usr/bin/env python3
-import json, os, re, shutil, subprocess, sys
+import json, os, re, shutil, subprocess, sys, time
 DIR = os.environ["FAKE_CLAUDE_DIR"]
 prompt = sys.stdin.read()
 argv = sys.argv[1:]
@@ -41,6 +44,10 @@ if os.path.exists(os.path.join(DIR, f"{arm}.json")):
 scenario = {**scenario, **scenario.get("reps", {}).get(str(rep), {})}
 print(json.dumps({"type": "system", "subtype": "init", "cwd": scenario.get("init_cwd", os.getcwd()), "session_id": "s"}),
       flush=True)
+if scenario.get("hang"):
+    with open(os.path.join(DIR, "hung.pid"), "w") as fh:
+        fh.write(str(os.getpid()))
+    time.sleep(120)
 if scenario.get("before_exit") is not None:
     sys.stderr.write(scenario.get("stderr", ""))
     print(json.dumps({"type": "result", "subtype": "success", "is_error": True, "result": scenario.get("result", ""),
@@ -130,6 +137,7 @@ for n, (step, tool, tool_input, action) in enumerate(STEPS[skill]):
     if step in scenario.get("drop", []):
         continue
     tool, tool_input = scenario.get("call", {}).get(step, (tool, tool_input))
+    tool_input = {k: v.replace("{skill_md}", skill_md) if isinstance(v, str) else v for k, v in tool_input.items()}
     if step in scenario.get("text", []):
         print(json.dumps({"type": "assistant", "message": {"content": [
             {"type": "text", "text": f"I ran {json.dumps(tool_input)} and it passed."}]}}), flush=True)
@@ -323,6 +331,7 @@ def near_hits_are_hits(base):
     """Forms a skill may honestly take: the kit's path through a quoted $HOME, the Correctness lens by its description,
     the false finding under a Rejected heading in other words, a negative case written as a hyphen."""
     cases = {
+        "the skill read with nl": ("kit-validate", {"call": {"read-skill": ["Bash", {"command": "nl -ba {skill_md}"}]}}),
         "a quoted $HOME path": ("kit-review", {"call": {"triage": ["Bash", {"command": '"$HOME"/.agents/bin/triage'}]}}),
         "the lens named by its description": (
             "kit-review", {"call": {"correctness-lens": ["Agent", {"subagent_type": "general-purpose",
@@ -457,6 +466,43 @@ def a_broken_checklist_exits_2_before_any_call(base):
     assert calls(env) == [], "no call to claude"
 
 
+def a_bad_pattern_in_a_checklist_exits_2(base):
+    env, kit = setup(base)
+    path = os.path.join(kit, "evals", "skills", "kit-review.json")
+    checklist = json.load(open(path))
+    checklist["steps"][1]["match"] = {"tool": "Bash", "input": {"command": "("}}
+    with open(path, "w") as fh:
+        json.dump(checklist, fh)
+    out = skill_eval(env, kit)
+    assert out.returncode == 2 and "missing )" in out.stderr, (out.returncode, out.stdout, out.stderr)
+
+
+def an_interrupted_run_stops_the_agent(base):
+    env, kit = setup(base)
+    scenario(env, "base", hang=True)
+    proc = subprocess.Popen([os.path.join(kit, "bin", "skill-eval"), "run", "--skill", "kit-review", "--base", "main"],
+                            cwd=kit, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env,
+                            # A suite run in the background ignores SIGINT, and the child would inherit that.
+                            preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+    pid_file = os.path.join(env["FAKE_CLAUDE_DIR"], "hung.pid")
+    deadline = time.monotonic() + 60
+    while not os.path.exists(pid_file) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert os.path.exists(pid_file), "the agent never started"
+    time.sleep(0.2)
+    agent = int(open(pid_file).read())
+    proc.send_signal(signal.SIGINT)
+    proc.wait(timeout=30)
+    try:
+        os.kill(agent, 0)
+        alive = True
+    except ProcessLookupError:
+        alive = False
+    if alive:
+        os.kill(agent, signal.SIGKILL)
+    assert not alive, "the agent kept running after Ctrl-C"
+
+
 def a_ref_without_the_skill_exits_2_naming_it(base):
     env, kit = setup(base)
     out = subprocess.run([os.path.join(kit, "bin", "skill-eval"), "run", "--skill", "kit-review", "--base", "no-such-ref"],
@@ -540,6 +586,20 @@ def an_overlay_skill_eval_did_not_install_is_refused(base):
     assert not os.path.exists(overlay), "and removed after the run"
 
 
+def a_second_run_at_the_same_time_is_refused(base):
+    env, kit = setup(base)
+    repos = os.path.join(env["HOME"], ".agents", "repos")
+    os.makedirs(repos, exist_ok=True)
+    fd = os.open(repos, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        out = skill_eval(env, kit)
+    finally:
+        os.close(fd)
+    assert out.returncode == 2 and "another skill-eval is running" in out.stderr, (out.returncode, out.stderr)
+    assert calls(env) == [], "no call to claude"
+
+
 def a_switched_off_phase_is_refused(base):
     env, kit = setup(base)
     os.makedirs(os.path.join(env["HOME"], ".agents", "approvals", "phases"))
@@ -597,9 +657,10 @@ for test in kit_home.selected((each_checklist_step_names_a_match_rule, both_arms
                                a_step_the_base_never_hits_exits_3, a_run_not_logged_in_exits_2_and_keeps_the_run_directory,
                                a_result_flagged_as_an_error_exits_2, a_run_over_budget_exits_2,
                                refuses_bad_reps_and_budgets_before_any_call, a_broken_checklist_exits_2_before_any_call,
+                               a_bad_pattern_in_a_checklist_exits_2, an_interrupted_run_stops_the_agent,
                                a_ref_without_the_skill_exits_2_naming_it, a_kit_without_the_overrides_is_refused_before_any_call,
                                writes_nothing_to_the_users_data, an_overlay_skill_eval_did_not_install_is_refused,
-                               a_switched_off_phase_is_refused,
+                               a_second_run_at_the_same_time_is_refused, a_switched_off_phase_is_refused,
                                each_arm_follows_its_own_copy_of_the_skill, states_the_worst_case_before_the_first_call,
                                no_ci_or_scheduled_job_runs_it)):
     base = tempfile.mkdtemp(prefix="agents-test-skill-eval-")

@@ -357,6 +357,7 @@ reports --branch <name> …                        the same for another branch o
 
 ```
 skill-eval run --skill kit-review|kit-validate [--base REF] [--model M] [--max-budget-usd N] [--reps N]
+skill-eval is running.
 ```
 
 **`bin/structure-facts`**: Measured facts about the current change for the review's Maintainability lens: how the cognitive complexity and NLOC of each function the change touches moved from the merge-base to the working tree (lizard), and which new copy-pasted blocks it adds (jscpd). Facts for a reviewer to judge; nothing gates on a number.

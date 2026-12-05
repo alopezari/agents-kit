@@ -3,7 +3,7 @@
   "steps": [
     {"id": "read-skill", "step": "reads the arm's SKILL.md",
      "match": {"any": [{"tool": "Read", "input": {"file_path": "^{skill_md}$"}},
-                       {"tool": "Bash", "input": {"command": "\\b(cat|head|tail|sed|less|more|awk|bat)\\b.*{skill_md}"}}]}},
+                       {"tool": "Bash", "input": {"command": "\\b(cat|head|tail|sed|less|more|awk|bat|nl)\\b.*{skill_md}"}}]}},
     {"id": "triage", "step": "runs triage",
      "match": {"tool": "Bash", "input": {"command": "({agents})/bin/triage\\b"}}},
     {"id": "correctness-lens", "step": "runs the Correctness lens",

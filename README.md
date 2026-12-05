@@ -120,7 +120,7 @@ The hooks log to the branch checkout's `logs/` (not in git), so the last lines s
 ~/.agents-worktree-<name>/bin/skill-eval run --skill kit-review --reps 3
 ```
 
-It exits 1 naming each step the working tree hits less often than the base, and prints the worst-case cost before the first call (`--max-budget-usd`, 5 by default, caps each call). These are paid runs on your own login: nothing in CI or launchd calls it. The kit installed at `~/.agents` must honor `AGENTS_QUALITY_LOG` and `AGENTS_REVIEW_CASES`, so the agent's quality rows and review cases go to the run directory it prints instead of yours. During a run it installs the fixture's overlay at `~/.agents/repos/skill-eval-fixture/` and removes it at the end, and it refuses to start when that directory holds anything it didn't put there.
+It exits 1 naming each step the working tree hits less often than the base, and prints the worst-case cost before the first call (`--max-budget-usd`, 5 by default, caps each call). These are paid runs on your own login: nothing in CI or launchd calls it. The kit installed at `~/.agents` must honor `AGENTS_QUALITY_LOG` and `AGENTS_REVIEW_CASES`, so the agent's quality rows and review cases go to the run directory it prints instead of yours. During a run it installs the fixture's overlay at `~/.agents/repos/skill-eval-fixture/` and removes it at the end, and it refuses to start when that directory holds anything it didn't put there, or while another run is going.
 
 ## Not in git
 

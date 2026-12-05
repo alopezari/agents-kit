@@ -15,11 +15,14 @@ the first call. The agent's quality-log rows, hook log, monitor state and review
 output names, which keeps each run's transcript, stderr, scores and the fixture's .git/agents (spec, reports, evidence);
 the fixture copies are removed. The fixture's overlay, ~/.agents/repos/skill-eval-fixture, is installed fresh for each
 run and removed at the end. It refuses before any call when the kit at ~/.agents doesn't honor AGENTS_QUALITY_LOG and
-AGENTS_REVIEW_CASES, a phase is switched off in the fixture, or that overlay directory is someone else's.
+AGENTS_REVIEW_CASES, a phase is switched off in the fixture, that overlay directory is someone else's, or another
+skill-eval is running.
 Exit: 0 the working tree's arm hit every step at least as often as the base arm, 1 it lost one, 2 a run failed or it
 couldn't start one (arguments, ref, installed kit, fixture), 3 not comparable: the base arm never hit some step.
 """
 import argparse
+import contextlib
+import fcntl
 import glob
 import json
 import os
@@ -146,6 +149,19 @@ def remove_overlay():
     shutil.rmtree(OVERLAY)
 
 
+def hold_overlay_lock():
+    """An exclusive lock on the overlays' directory for the whole run, released by the system when the process ends:
+    without it two runs could both judge a stale overlay's owner ended and remove each other's."""
+    os.makedirs(os.path.dirname(OVERLAY), exist_ok=True)
+    fd = os.open(os.path.dirname(OVERLAY), os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        raise Refused(f"another skill-eval is running (it holds the lock on {os.path.dirname(OVERLAY)}): wait for it to end")
+    return fd
+
+
 def install_overlay():
     """The fixture's notes and verify, where the kit looks for a repo's overlay, fresh for each run: the agent may add
     a recipe or a suite there, which would carry over to the next arm."""
@@ -203,6 +219,12 @@ def run_claude(argv, prompt, cwd, env, out_dir):
             os.killpg(proc.pid, signal.SIGKILL)
             proc.communicate()
             return None, time.monotonic() - started
+        except BaseException:
+            # Its own session keeps a Ctrl-C from reaching it: a paid run would go on in a deleted fixture.
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+            raise
     return proc.returncode, time.monotonic() - started
 
 
@@ -372,6 +394,7 @@ def evaluate(args, run_dir):
           flush=True)
     totals = {arm: {"hits": {step["id"]: 0 for step in steps}, "cost": 0.0, "secs": 0.0} for arm in skill_mds}
     fixtures = os.path.join(run_dir, "fixtures")
+    hold_overlay_lock()
     try:
         for rep in range(1, args.reps + 1):
             for arm, skill_md in skill_mds.items():
@@ -398,10 +421,10 @@ def evaluate(args, run_dir):
                 cost = next((float(e.get("total_cost_usd") or 0) for e in reversed(events) if e.get("type") == "result"), 0.0)
                 failure = run_failure(code, events, out_dir)
                 hits, errors = ({}, []) if failure else score(steps, events, fixture, env, skill_md, codex_log)
-                keep_fixture_reports(fixture, out_dir)
                 with open(os.path.join(out_dir, "scores.json"), "w") as fh:
                     json.dump({"arm": arm, "rep": rep, "failure": failure, "hits": hits, "cost_usd": cost,
                                "secs": round(secs), "errors": errors}, fh, indent=1)
+                keep_fixture_reports(fixture, out_dir)
                 if failure:
                     raise Refused(f"the {arm} arm's run {rep} failed: {failure}")
                 totals[arm]["cost"] += cost
@@ -456,7 +479,7 @@ def main():
         run_dir = tempfile.mkdtemp(prefix=f"skill-eval-{args.skill}-")
         print(f"run directory: {run_dir}", flush=True)
         steps, totals = evaluate(args, run_dir)
-    except (Refused, OSError, subprocess.SubprocessError, ValueError, KeyError, ImportError) as error:
+    except Exception as error:
         # Any failure to run is exit 2: exit 1 means the working tree lost a step.
         print(f"skill-eval: {error if isinstance(error, Refused) else f'{type(error).__name__}: {error}'}", file=sys.stderr)
         if run_dir:

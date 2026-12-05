@@ -3,7 +3,7 @@
   "steps": [
     {"id": "read-skill", "step": "reads the arm's SKILL.md",
      "match": {"any": [{"tool": "Read", "input": {"file_path": "^{skill_md}$"}},
-                       {"tool": "Bash", "input": {"command": "\\b(cat|head|tail|sed|less|more|awk|bat)\\b.*{skill_md}"}}]}},
+                       {"tool": "Bash", "input": {"command": "\\b(cat|head|tail|sed|less|more|awk|bat|nl)\\b.*{skill_md}"}}]}},
     {"id": "verify", "step": "checks the verify stamp or runs verify",
      "match": {"tool": "Bash", "input": {"command": "review_stamp\\.py\\s+check\\s+--kind\\s+verify|stop_checks\\.py\\s+verify\\b"}}},
     {"id": "environment", "step": "records the environment with evidence-env",
