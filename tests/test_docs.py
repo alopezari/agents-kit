@@ -140,6 +140,13 @@ feeders = [f"{where} doesn't say {said!r}" for where, text, said in (
     ("kit-review step 3", review_step3, "with its first parent as the base and the file and line from "
                                         "`git show <that commit>:<file>`"),
     ("kit-validate", validate_skill, "once that pass has finished, every lens and the cross-model pass"),
+    ("kit-review step 2", review_skill, "In that case, until every lens, the cross-model pass and that round's checks have finished, nobody edits the change's files"),
+    ("kit-review step 3", review_step3, "Then fix the confirmed findings and the failed checks in one batch"),
+    ("kit-review step 4", review_step4, "a batch that holds the validation's fixes still gets item 1 once"),
+    ("kit-validate", validate_skill, "With a review whose first pass is still running, join it"),
+    ("kit-validate", validate_skill, "With no current review (none yet, or a stamp a later edit made stale), run kit-review"),
+    ("kit-validate", validate_skill, "If validating led to code changes after the review's fix batch, or in a run alone"),
+    ("docs/framework.md", described, "V --> FX"),
     ("kit-validate", validate_skill, "only when that commit holds the defect and the base doesn't"),
     ("kit-validate", validate_skill, "or the base already had it (a pre-existing bug), record nothing"),
     ("kit-validate", validate_skill, "A defect the review reported is no escape"),
