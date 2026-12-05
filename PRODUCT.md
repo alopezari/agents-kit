@@ -17,7 +17,7 @@ agents-kit gives every coding agent the same instructions, skills, guardrails an
 The kit doesn't trust the agent's account of its work: gates read recorded evidence (stamps tied to the exact change, command outputs with their commit, tree and exit code), and reports say "not run", "stale" or "unavailable" rather than implying a pass.
 
 ## Operating Context
-- The flow: spec → build → review → validate → ship (opens the PR, waits for CI) → the owner decides the merge. The owner decides at the PR and nowhere earlier.
+- The flow: spec → build → review and validate side by side, fixed in one batch → ship (opens the PR, waits for CI) → the owner decides the merge. The owner decides at the PR and nowhere earlier.
 - Reports are Markdown files per branch in `.git/agents/` (spec, verify, review, validation, checks guide, PR body), with evidence files and check scripts in an evidence directory. They are listed by `bin/reports`, and `bin/prune-merged` deletes them after the merge.
 - The decision page is read in two passes: about 30 seconds to decide whether it can merge, then the section behind whatever doesn't add up.
 

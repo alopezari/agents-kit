@@ -59,9 +59,12 @@ flowchart TD
   PE -->|syntax error| W
   W -->|end of turn| SC{stop_checks + verify}
   SC -->|problem found, first time| W
-  SC -->|clean| SR[kit-review skill: lenses + second model]
-  SR --> V[kit-validate skill: suite + local checks + checks guide for what it couldn't run]
-  V --> CP[kit-ship skill: evidence check, push, kit-write-pr-description, wait for CI]
+  SC -->|clean| CM[Commit the change: with validation, nobody edits it while the first round runs]
+  CM --> SR[kit-review skill: lenses + second model]
+  CM -->|behavior change| V[kit-validate skill, first round: suite + local checks]
+  SR --> FX[Fix confirmed findings, and failed checks when validation ran, in one batch; then the review's re-check rounds, and with validation the checks re-run on the final code + checks guide]
+  V --> FX
+  FX --> CP[kit-ship skill: evidence check, push, kit-write-pr-description, wait for CI]
   CP --> PR{gh pr create}
   PR -->|no stamp for this exact change| G2[Blocked: run kit-review / kit-validate]
   PR -->|stamped| CI{CI and reviews}
