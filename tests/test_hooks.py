@@ -14,6 +14,7 @@ import re
 import shlex
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -3700,12 +3701,13 @@ def reports_save_writes_each_report_where_reports_path_reads_it(base):
         return subprocess.run([reports, *args], cwd=cwd, input=stdin, capture_output=True, text=True)
     draft = os.path.join(base, "draft.md")
     for kind in ("review", "validation", "checks-guide", "follow-pr", "pr-body", "decision-notes"):
-        text = f"# {kind}\n\nline — with “quotes” and $HOME\n"
-        open(draft, "w").write(text)
+        text = f"# {kind}\n\nline — with “quotes” and $HOME\n\n\nno final newline".encode()
+        open(draft, "wb").write(text)
         saved = run("save", kind, draft)
         assert saved.returncode == 0, (kind, saved.stderr)
         assert saved.stdout.strip() == run("path", kind).stdout.strip(), (kind, saved.stdout)
-        assert open(saved.stdout.strip()).read() == text, kind
+        assert open(saved.stdout.strip(), "rb").read() == text, f"{kind} keeps the bytes as they are"
+        assert stat.S_IMODE(os.stat(saved.stdout.strip()).st_mode) == 0o644, kind
         assert run("path", kind, cwd=main).stdout.strip() != saved.stdout.strip(), \
             "the main checkout's own branch has its own file"
     piped = run("save", "review", stdin="# From stdin\n")
@@ -3736,12 +3738,24 @@ def reports_save_writes_a_check_script_into_the_evidence(base):
     saved = run("save", "check", "A1.sh", stdin="#!/bin/bash\necho PASS\n")
     evidence = run("path", "evidence").stdout.strip()
     assert saved.returncode == 0 and saved.stdout.strip() == os.path.join(evidence, "checks", "A1.sh"), saved
-    assert os.access(saved.stdout.strip(), os.X_OK), "a check script is run by its path"
+    assert stat.S_IMODE(os.stat(saved.stdout.strip()).st_mode) == 0o755, "a check script is run by its path"
     assert subprocess.run([saved.stdout.strip()], capture_output=True, text=True).stdout == "PASS\n"
     for name in ("../A1.sh", "sub/A1.sh", ".hidden", "..", "", "A 1.sh"):
         refused = run("save", "check", name, stdin="echo x\n")
         assert refused.returncode == 2 and refused.stderr and not refused.stdout, (name, refused)
     assert sorted(os.listdir(os.path.join(evidence, "checks"))) == ["A1.sh"], "a refused name writes nothing"
+    assert "needs a file name" in run("save", "check", "", stdin="echo x\n").stderr
+    audit = run("save", "evidence", "D1-audit.md", stdin="# Audit\n")
+    assert audit.stdout.strip() == os.path.join(evidence, "D1-audit.md") and open(audit.stdout.strip()).read() == "# Audit\n", audit
+    assert stat.S_IMODE(os.stat(audit.stdout.strip()).st_mode) == 0o644, "an evidence file is read, not run"
+    refused = run("save", "evidence", "checks", stdin="# x\n")
+    assert refused.returncode == 2 and "is a directory" in refused.stderr, refused
+    guide_dir = os.path.join(base, "pr-evidence")
+    git(repo, "switch", "-q", "--detach")
+    elsewhere = subprocess.run([reports, "save", "check", "P1.sh"], cwd=repo, input="echo P1\n", capture_output=True, text=True,
+                               env={**os.environ, "EVIDENCE_DIR": guide_dir})
+    assert elsewhere.stdout.strip() == os.path.join(guide_dir, "checks", "P1.sh"), \
+        f"a guide's EVIDENCE_DIR is where its checks are saved, as bin/evidence records there: {elsewhere}"
 
 
 def reports_save_refuses_without_touching_the_old_file(base):
@@ -3777,8 +3791,9 @@ def reports_save_refuses_without_touching_the_old_file(base):
         assert refused.returncode == 2 and "needs a branch" in refused.stderr, (kind, refused)
     refused = run("save", "check", "A1.sh", stdin="echo x\n")
     assert refused.returncode == 2 and "needs a branch" in refused.stderr, refused
-    leftovers = [name for name in os.listdir(os.path.dirname(review)) if not name.endswith(".md") and name != "evidence-shop-feat~keep"]
-    assert not [name for name in leftovers if "tmp" in name or name.startswith(".")], f"no temporary files left: {leftovers}"
+    store = os.path.dirname(review)
+    leftovers = [name for name in os.listdir(store) if not name.endswith(".md") and not os.path.isdir(os.path.join(store, name))]
+    assert not leftovers, f"no temporary files left: {leftovers}"
 
 
 def stop_suggests_a_fresh_session_once_the_pr_is_open(base):

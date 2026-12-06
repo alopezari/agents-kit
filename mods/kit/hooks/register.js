@@ -366,7 +366,8 @@ const RUNNER_PROMPT = [
   'EVIDENCE_VIDEO_MAX (90 by default) plus 90 seconds. A replay has no cap: it runs the check in full before',
   'recording, so give it the time the check takes plus 270 seconds, or run it in the background when that is longer',
   'than the tool allows. A check that needs setup is a script that sets up, runs and cleans up, which you',
-  'save in `$EV/checks/` with `~/.agents/bin/reports save check <id>.sh <file>`, outside the working tree, and run by its path from the working tree (EV is',
+  'save in `$EV/checks/` with `~/.agents/bin/reports save check <id>.sh <file>` (`<id>.php` for PHP), its draft',
+  'kept outside the working tree or piped in, and run by its path from the working tree (EV is',
   '`~/.agents/bin/reports path evidence`; inside `.git` the evidence records no content): it stays with the',
   'evidence, so anyone can re-run the check. A check leaves no untracked files behind.',
   'Never edit the repository, and never print a secret. For each check, report its id, exit code, log and video',
@@ -378,8 +379,9 @@ const DESCRIBER_PROMPT = [
   "You write the title and description of the kit's pull request for the change the spawn prompt names. Read",
   '`~/.agents/skills/kit-write-pr-description/SKILL.md` and follow it, with the evidence it asks for: the reports',
   '`~/.agents/bin/reports` prints, the validation section `~/.agents/bin/pr-validation` builds, and the spec the spawn',
-  'prompt names. Write the description to a file of your own, save it to the body file with `~/.agents/bin/reports save pr-body <file>`',
-  '(the kit\'s reports sit where your Write tool may be refused), and report the title and the path it prints.',
+  'prompt names. Save the description with `~/.agents/bin/reports save pr-body <file>`, its draft kept outside',
+  'the working tree or piped in (the kit\'s reports sit where your Write tool may be refused), and report the',
+  'title and the path it prints, the body file.',
   'You never open, edit or comment on a pull request, and never push: the session does.',
 ].join('\n')
 
@@ -407,7 +409,7 @@ async function registerWorkers($) {
     {
       name: 'pr-description',
       description: "Writes the pull request's title and description into a file, from the kit's reports and the spec. Give " +
-        'it the spec path, the base branch and the body file to write.',
+        'it the spec path and the base branch; it reports the path of the body file it saved.',
       prompt: DESCRIBER_PROMPT,
       tools: ['Read', 'Grep', 'Glob', 'Bash', 'Write'],
       model: 'sonnet',
