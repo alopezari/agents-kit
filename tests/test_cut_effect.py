@@ -2,6 +2,7 @@
 """review-mining/cut-effect.py: PRs reviewed before a registered skill cut against those reviewed after it, and the
 monthly job's lines that run it."""
 import kit_home  # noqa: F401  (first: refuses to test another checkout)
+import importlib.util
 import json
 import os
 import re
@@ -298,9 +299,14 @@ def an_empty_list_has_no_cuts(base):
     out = run(os.path.join(base, "missing.json"), os.path.join(base, "missing.jsonl"),
               write(base, [], [], cuts="# a comment\n\n   \n  # indented\n")[2])
     assert (out.returncode, out.stdout) == (0, "no cuts registered\n"), out
-    out = run(os.path.join(base, "missing.json"), os.path.join(base, "missing.jsonl"),
-              os.path.join(KIT, "review-mining", "skill-cuts.txt"))
-    assert (out.returncode, out.stdout) == (0, "no cuts registered\n"), f"the shipped list parses to no cuts: {out}"
+    spec = importlib.util.spec_from_file_location("cut_effect", SCRIPT)
+    cut_effect = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cut_effect)
+    shipped = cut_effect.read_cuts(os.path.join(KIT, "review-mining", "skill-cuts.txt"))
+    malformed = [cut for _, cut in shipped if isinstance(cut, str)]
+    unknown = [skill for _, cut in shipped if not isinstance(cut, str) for skill in cut[1].split(",")
+               if not os.path.isfile(os.path.join(KIT, "skills", skill, "SKILL.md"))]
+    assert not malformed and not unknown, f"the shipped list has a line that doesn't parse: {malformed or unknown}"
 
 
 def an_unmerged_cut_says_so(base):

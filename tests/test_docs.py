@@ -190,4 +190,15 @@ print(("FAIL the review eval feeders:\n     " + "\n     ".join(feeders)) if feed
       else "ok   kit-review records the bugs it fixes, and follow-pr, kit-review, kit-validate and kit-ship the escapes, "
            "with flags eval.py takes and the checks that keep a wrong case out, and the monthly job and "
            "docs/framework.md read the two sources apart")
-sys.exit(1 if split or cut or stray or one_kind or unnamed or gaps or asked or feeders else 0)
+SIBLING = re.compile(r"`([\w-]+\.md)` (?:next to this file|in this skill's directory)")
+dangling = []
+for skill in sorted(os.listdir(os.path.join(docs.KIT, "skills"))):
+    folder = os.path.join(os.path.join(docs.KIT, "skills"), skill)
+    for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+        if name.endswith(".md"):
+            dangling += [f"skills/{skill}/{name} sends the agent to {ref}, which isn't next to it"
+                         for ref in SIBLING.findall(read(f"skills/{skill}/{name}"))
+                         if not os.path.isfile(os.path.join(folder, ref))]
+print(("FAIL a skill names a reference file it doesn't have:\n     " + "\n     ".join(dangling)) if dangling
+      else "ok   every reference file a skill sends the agent to is next to it")
+sys.exit(1 if split or cut or stray or one_kind or unnamed or gaps or asked or feeders or dangling else 0)
