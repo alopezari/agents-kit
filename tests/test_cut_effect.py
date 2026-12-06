@@ -118,6 +118,24 @@ def cohort_edges_and_the_window_cap(base):
             (days, status)
 
 
+def final_waits_for_the_cohorts_follow_ups(base):
+    """Follow-ups settle 14 days after each PR's own merge, so a PR reviewed late in the window can still be pending."""
+    before, after = side("before", 10, 100), side("after", 10, 500, pending=2)
+    out = run(*write(base, [cut_pr(), *before[0], *after[0]], before[1] + after[1], generated=MERGED + timedelta(days=60)))
+    assert out.returncode == 0, out
+    assert metric(out, "status") == "status: open: 2 PRs in its cohorts have follow-ups that have not settled", out.stdout
+
+
+def a_renamed_branch_starts_after_the_previous_merge_of_any_of_its_names(base):
+    prs = [cut_pr(), pr(20, "feature/x", MERGED + timedelta(days=3)), pr(21, "feature/y", MERGED + timedelta(days=10))]
+    lines = [lens("feature/x", MERGED + timedelta(days=1), confirmed=1), lens("feature/x", MERGED + timedelta(days=5)),
+             {"kind": "rename", "repo": "shop", "name": "feature/x", "to": "feature/y", "ts": iso(MERGED + timedelta(days=5))}]
+    out = run(*write(base, prs, lines))
+    assert out.returncode == 0, out
+    assert "confirmed findings per PR, all lenses: before 0/0 = n/a; after 1/2 = 0.50;" in out.stdout, \
+        f"PR 21 reuses feature/x after PR 20's merge, so PR 20's finding is PR 20's alone: {out.stdout}"
+
+
 def each_metric_with_its_coverage(base):
     before, after = MERGED - timedelta(days=10), MERGED + timedelta(days=5)
     prs = [cut_pr(),
@@ -288,6 +306,8 @@ def an_empty_list_has_no_cuts(base):
 def an_unmerged_cut_says_so(base):
     out = run(*write(base, [cut_pr()], [], cuts="change/later kit-review\n"))
     assert out.returncode == 0 and "not merged yet" in out.stdout and not verdicts(out), out
+    out = run(*write(base, [cut_pr()], [], cuts="fix/#12-x kit-review  # a branch name with a hash\n"))
+    assert out.returncode == 0 and "cut fix/#12-x kit-review:" in out.stdout and "not merged yet" in out.stdout, out
 
 
 def a_cut_line_names_one_merged_pr(base):
@@ -348,6 +368,23 @@ def the_monthly_run_reads_the_window_around_the_cuts(base):
         f"from the earliest cut (last month's file, 2026-11-01) minus 45 days to the latest (2026-11-20) plus 60: {calls}"
     assert "cut change/cut kit-review,kit-validate:" in report and "cut change/second-cut kit-validate:" in report, report
     assert report.count("verdict: ") == 2 and "not merged yet" not in report and "unavailable" not in report, report
+    tomorrow = (datetime.now(timezone.utc).date() + timedelta(days=1)).isoformat()
+    summer = os.path.join(mining, "runs", "2026-08")
+    os.makedirs(summer)
+    json.dump({"prs": [pr(3, "change/old", datetime(2026, 8, 1, 12, tzinfo=timezone.utc), repo="o/kit")]},
+              open(os.path.join(summer, "outcomes.json"), "w"))
+    calls, report = monthly("change/old kit-review\n")
+    assert calls == ["2026-06-17 2026-09-30"], f"an old cut's read ends 60 days after its merge: {calls}"
+    calls, report = monthly("change/old kit-review\nchange/unknown kit-review\n")
+    assert calls == [f"2026-06-17 {tomorrow}"], \
+        f"a registered cut with no merge found is read up to tomorrow, where its merge would be: {calls}"
+    shutil.rmtree(summer)
+    naive = os.path.join(last_month, "outcomes.json")
+    json.dump({"prs": [{**cut_pr(), "merged": "2026-11-01T12:00:00"}]}, open(naive, "w"))
+    calls, report = monthly(CUT)
+    assert calls == [] and "unavailable: " in report and "verdict:" not in report, \
+        f"a month's outcomes the planner can't read leaves the cuts unavailable, not unmeasured: {calls} {report}"
+    os.remove(naive)
     calls, report = monthly("# no cuts yet\n")
     assert calls == [] and report == "no cuts registered\n", "an empty list skips the second outcomes run"
     assert not os.path.exists(os.path.join(run_dir, "outcomes-cuts.json"))
@@ -370,7 +407,8 @@ def the_prompt_reads_skill_cuts_by_its_rules(base):
         assert rule in section, f"the Skill cuts section never says {rule!r}: {section}"
 
 
-for test in kit_home.selected((cohorts_follow_lens_time_not_merge_date, cohort_edges_and_the_window_cap, each_metric_with_its_coverage,
+for test in kit_home.selected((cohorts_follow_lens_time_not_merge_date, cohort_edges_and_the_window_cap, final_waits_for_the_cohorts_follow_ups,
+                               a_renamed_branch_starts_after_the_previous_merge_of_any_of_its_names, each_metric_with_its_coverage,
                                too_early_under_ten_prs_a_side, regression_needs_the_ratio_and_two_escapes_over_the_expected,
                                a_zero_baseline_needs_two_escapes_after, reconsider_on_minutes_up_over_a_quarter_or_findings_halved,
                                candidates_never_decide_the_verdict, bad_inputs_are_unavailable_never_a_verdict,

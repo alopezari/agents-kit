@@ -61,10 +61,14 @@ python3 "$BASE/test_types.py" "$RUN/test-types.json" > "$RUN/test-types.log" 2>&
 rm -f "$RUN/outcomes-cuts.json" "$RUN/outcomes-cuts.log"
 CUTS_OUTCOMES="$RUN/outcomes.json"
 if grep -Evq '^[[:space:]]*(#|$)' "$BASE/skill-cuts.txt"; then
-  CUTS_WINDOW=$(python3 "$BASE/cut-effect.py" --window-start "$BASE/skill-cuts.txt" "$BASE"/runs/*/outcomes*.json 2>> "$RUN/outcomes-cuts.log" || true)
-  if [ -n "$CUTS_WINDOW" ]; then
+  if CUTS_WINDOW=$(python3 "$BASE/cut-effect.py" --window-start "$BASE/skill-cuts.txt" "$BASE"/runs/*/outcomes*.json 2>> "$RUN/outcomes-cuts.log"); then
+    if [ -n "$CUTS_WINDOW" ]; then
+      CUTS_OUTCOMES="$RUN/outcomes-cuts.json"
+      python3 "$BASE/outcomes.py" "${CUTS_WINDOW%% *}" "$RUN/sessions-all.json" "$CUTS_OUTCOMES" "${CUTS_WINDOW##* }" >> "$RUN/outcomes-cuts.log" 2>&1 || true
+    fi
+  else
+    # Left missing, so the cuts read as unavailable: the month's own outcomes could lack a cut's merge.
     CUTS_OUTCOMES="$RUN/outcomes-cuts.json"
-    python3 "$BASE/outcomes.py" "${CUTS_WINDOW%% *}" "$RUN/sessions-all.json" "$CUTS_OUTCOMES" "${CUTS_WINDOW##* }" >> "$RUN/outcomes-cuts.log" 2>&1 || true
   fi
 fi
 # The log outcomes.py reads, which is the main checkout's even when ~/.agents links to a worktree.
@@ -107,7 +111,8 @@ Inputs (read them from disk):
   into the canonical names and unknown names listed; $RUN/test-types.log has its errors, if any.
 - $RUN/cut-effect.txt: per skill cut registered in $BASE/skill-cuts.txt, the PRs reviewed before and after its merge,
   each metric with its numerator, denominator and not-observed PRs, and a verdict line (see $BASE/cut-effect.py); it
-  reads $RUN/outcomes-cuts.json, a second outcomes.py run from before the earliest cut ($RUN/outcomes-cuts.log).
+  reads $RUN/outcomes-cuts.json, a second outcomes.py run around the registered cuts ($RUN/outcomes-cuts.log), or
+  $RUN/outcomes.json when no registered cut has merged.
 $COMMENT_NOTE
 
 Steps:

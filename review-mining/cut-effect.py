@@ -14,7 +14,7 @@ OUTCOMES.json's generated, at most COMPARISON_DAYS. A PR is after when every kit
 (QUALITY.jsonl, renames followed, kit-spec's spec lens left out, from the previous merge of the same branch to the PR's
 own) was logged in the W after the merge, and before when every one was logged in the W before it. Lines on both sides
 make it transition, none unobserved, lines past either end older or later; those are left out. Once the window has
-closed and its follow-ups have settled, the cut's status is final.
+closed and the follow-ups of every PR in its cohorts have settled, the cut's status is final.
 
 Per cohort and PR: confirmed escapes and fix or revert candidates (unjudged) over the PRs with settled follow-ups,
 output tokens and active minutes in the self-review and validate phases over the PRs with phases, and confirmed
@@ -25,7 +25,8 @@ exits 2.
 
 --window-start prints "START UNTIL", the days the monthly job's second outcomes.py run reads: COMPARISON_DAYS before
 the earliest registered cut's merge found in any OUTCOMES.json given, and the end of the latest one's window plus its
-follow-ups, never past tomorrow; nothing when no registered cut has merged.
+follow-ups, never past tomorrow, and tomorrow while a registered cut has no merge found; nothing when no registered
+cut has merged. An outcome file it can't read exits 2.
 """
 import json
 import os
@@ -59,7 +60,7 @@ def read_cuts(path):
         raise Unavailable(f"{path}: {error}") from None
     cuts = []
     for number, line in enumerate(lines, 1):
-        text = line.split("#", 1)[0].strip()
+        text = re.split(r"(?:^|\s)#", line, maxsplit=1)[0].strip()  # git allows a # inside a branch name
         if not text:
             continue
         fields = text.split()
@@ -176,7 +177,8 @@ def review_lines(prs, entries):
     for pr in prs:
         repos, names = outcomes.repo_names(pr, local), outcomes.pr_branch_names(pr, local, renamed_from)
         merged = outcomes.parse_time(pr["merged"])
-        previous = max((t for t in merges[(pr["host"], pr["repo"], pr["branch"])] if t < merged), default=None)
+        previous = max((t for name in names for t in merges.get((pr["host"], pr["repo"], name), []) if t < merged),
+                       default=None)
         lines[id(pr)] = [e for repo in repos for name in names for e in lenses.get((repo, name), [])
                          if e["logged"] <= merged and (previous is None or e["logged"] > previous)]
     return lines
@@ -274,9 +276,16 @@ def report(branch, skills, prs, lines, generated):
     days = fmt(round(Fraction(window.total_seconds() / 86400), 1))
     settles = merged + timedelta(days=COMPARISON_DAYS + outcomes.FOLLOW_UP_DAYS)
     groups = cohorts(prs, lines, merged, window)
-    out = [f"  merged {cut[0]['merged']} ({link(cut[0])})",
-           "  status: " + (f"final (the {COMPARISON_DAYS}-day window has closed and its follow-ups have settled)"
-                           if generated >= settles else f"open until {settles:%Y-%m-%d}"),
+    # Each PR's follow-ups settle from its own merge, which can come well after its review in the window.
+    unsettled = sum(not settled(pr) for side in ("before", "after") for pr in groups[side])
+    if generated < settles:
+        status = f"open until {settles:%Y-%m-%d}"
+    elif unsettled:
+        status = (f"open: {unsettled} PR{'s' * (unsettled != 1)} in its cohorts "
+                  f"{'have' if unsettled != 1 else 'has'} follow-ups that have not settled")
+    else:
+        status = f"final (the {COMPARISON_DAYS}-day window has closed and its cohorts' follow-ups have settled)"
+    out = [f"  merged {cut[0]['merged']} ({link(cut[0])})", f"  status: {status}",
            f"  a PR is after when every kit-review lens line on its branch (renames followed) was logged in the {days} "
            f"days after it, and before when every one was logged in the {days} days before it; the install lag after "
            "the merge is not seen, so a PR reviewed on the old skills just after it counts as after",
@@ -310,25 +319,33 @@ def report(branch, skills, prs, lines, generated):
 
 
 def window_start(cuts_path, outcome_paths):
-    """The days the cuts' outcomes are read over (see the docstring); unreadable outcome files are skipped."""
+    """The days the cuts' outcomes are read over (see the docstring); exits 2, printing nothing, when an outcome file
+    can't be read, since a merge missed there would read as a cut not merged yet."""
     try:
         branches = {cut[0] for _, cut in read_cuts(cuts_path) if isinstance(cut, tuple)}
     except Unavailable as error:
         print(f"unavailable: {error}", file=sys.stderr)
         return 0
-    merges = []
+    merges = {}
     for path in outcome_paths:
         try:
             data = json.load(open(path))
-            merges += [outcomes.parse_time(pr["merged"]) for pr in data.get("prs", []) + data.get("earlier_prs", [])
-                       if pr.get("branch") in branches and pr.get("merged")]
+            for pr in data.get("prs", []) + data.get("earlier_prs", []):
+                if pr.get("branch") in branches and pr.get("merged"):
+                    if not zoned_time(pr["merged"]):
+                        raise ValueError(f"PR {pr.get('repo')}#{pr.get('number')}: merged has no timezone")
+                    merges.setdefault(pr["branch"], []).append(outcomes.parse_time(pr["merged"]))
         except (OSError, UnicodeDecodeError, ValueError, TypeError, AttributeError) as error:
-            print(f"skipped {path}: {type(error).__name__}: {error}", file=sys.stderr)
+            print(f"unavailable: {path}: {type(error).__name__}: {error}", file=sys.stderr)
+            return 2
     if merges:
+        times = [t for found in merges.values() for t in found]
         tomorrow = datetime.now(timezone.utc) + timedelta(days=1)
         # A day past the settle time, since outcomes.py reads whole days in UTC up to its end day.
-        until = min(max(merges) + timedelta(days=COMPARISON_DAYS + outcomes.FOLLOW_UP_DAYS + 1), tomorrow)
-        print(f"{min(merges) - timedelta(days=COMPARISON_DAYS):%Y-%m-%d} {until:%Y-%m-%d}")
+        until = min(max(times) + timedelta(days=COMPARISON_DAYS + outcomes.FOLLOW_UP_DAYS + 1), tomorrow)
+        if branches - merges.keys():  # a cut merged since the last run is found only by reading up to now
+            until = tomorrow
+        print(f"{min(times) - timedelta(days=COMPARISON_DAYS):%Y-%m-%d} {until:%Y-%m-%d}")
     return 0
 
 
