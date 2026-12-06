@@ -4,6 +4,7 @@ recorded start, and the check refuses to guess when the stamp or the schedule is
 import kit_home  # noqa: F401  (first: refuses to test another checkout)
 import datetime
 import fcntl
+import importlib.util
 import os
 import plistlib
 import pwd
@@ -11,6 +12,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+import types
 
 KIT = os.path.realpath(os.path.expanduser("~/.agents"))
 DUE_RUN = os.path.join(KIT, "monitors", "due-run.py")
@@ -35,6 +37,7 @@ class Machine:
         self.home, self.job = base, job
         self.plist = os.path.join(base, "Library", "LaunchAgents", f"com.{USER}.{job}.plist")
         self.stamp = os.path.join(base, ".agents", "monitors", "state", f"{job}.started")
+        self.notified = os.path.join(base, "notified")
         os.makedirs(os.path.dirname(self.plist))
         self.install(schedule, installed)
 
@@ -53,7 +56,12 @@ class Machine:
             fh.write(text + "\n")
 
     def env(self, now):
-        return {**os.environ, "HOME": self.home, "AGENTS_DUE_RUN_NOW": now}
+        fakes = os.path.join(self.home, "fakes")  # a notification the check posts lands in a file, not on this Mac
+        os.makedirs(fakes, exist_ok=True)
+        with open(os.path.join(fakes, "osascript"), "w") as fh:
+            fh.write(f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{self.notified}"\n')
+        os.chmod(os.path.join(fakes, "osascript"), 0o755)
+        return {**os.environ, "HOME": self.home, "AGENTS_DUE_RUN_NOW": now, "PATH": f"{fakes}:{os.environ['PATH']}"}
 
     def check(self, now):
         """A scheduled run asking whether it is due."""
@@ -183,6 +191,28 @@ def a_stamp_that_doesnt_parse_is_an_error(base):
         assert "not a time" in stderr and machine.stamp in stderr, (text, stderr)
 
 
+def the_clock_is_read_once_the_lock_is_held(base):
+    machine = Machine(base, MONTHLY)
+    loader = importlib.util.spec_from_file_location("due_run", DUE_RUN)
+    due_run = importlib.util.module_from_spec(loader)
+    loader.loader.exec_module(due_run)
+    locked = []
+
+    def flock(fd, operation):  # the run that held the lock recorded its start while this one waited
+        locked.append(operation)
+        machine.started(at("2026-12-01T10:00:01").isoformat())
+
+    due_run.fcntl = types.SimpleNamespace(flock=flock, LOCK_EX=fcntl.LOCK_EX)
+    due_run.now = lambda: at("2026-12-01T10:00:02" if locked else "2026-12-01T09:59:59")
+    home = os.environ["HOME"]
+    os.environ["HOME"] = machine.home
+    try:
+        assert due_run.main(["due-run.py", machine.job]) == RUN
+    finally:
+        os.environ["HOME"] = home
+    assert machine.recorded() == at("2026-12-01T10:00:02"), open(machine.stamp).read()
+
+
 def a_stamp_that_isnt_text_is_an_error(base):
     machine = Machine(base, MONTHLY)
     os.makedirs(os.path.dirname(machine.stamp))
@@ -249,6 +279,21 @@ def a_stamp_that_cant_be_written_stops_the_run(base):
         os.chmod(state, 0o700)
 
 
+def a_scheduled_run_that_cant_tell_notifies_and_one_by_hand_doesnt(base):
+    machine = Machine(base, MONTHLY)
+    machine.started("last month")
+    problem(machine.check("2026-12-02T09:00"))
+    notified = open(machine.notified).read()
+    assert machine.job in notified and "did not run" in notified, notified
+    state = os.path.dirname(machine.stamp)
+    os.chmod(state, 0o500)
+    try:
+        problem(machine.start("2026-12-02T09:00"))  # a run by hand shows its error in the terminal
+    finally:
+        os.chmod(state, 0o700)
+    assert open(machine.notified).read() == notified, open(machine.notified).read()
+
+
 def a_missing_plist_is_an_error(base):
     machine = Machine(base, MONTHLY)
     os.remove(machine.plist)
@@ -261,9 +306,10 @@ for test in kit_home.selected((
         weekday_0_and_7_are_both_sunday, a_list_of_intervals_is_due_at_the_latest_of_them,
         a_start_after_the_due_time_skips, a_run_by_hand_runs_and_counts_for_its_period,
         a_due_run_records_its_start_so_the_next_check_skips, a_start_across_a_daylight_saving_change_keeps_its_own_offset,
-        a_scheduled_run_waits_for_one_that_is_recording_its_start, a_stamp_that_isnt_text_is_an_error,
+        a_scheduled_run_waits_for_one_that_is_recording_its_start, the_clock_is_read_once_the_lock_is_held,
+        a_stamp_that_isnt_text_is_an_error,
         a_plist_installed_in_the_future_baselines_at_now, a_malformed_plist_is_an_error, calendars_it_cant_judge_are_errors,
-        a_stamp_that_cant_be_written_stops_the_run,
+        a_stamp_that_cant_be_written_stops_the_run, a_scheduled_run_that_cant_tell_notifies_and_one_by_hand_doesnt,
         without_a_stamp_the_install_time_is_the_baseline_and_a_later_install_does_not_move_it,
         a_stamp_that_cant_be_read_is_an_error, a_stamp_that_doesnt_parse_is_an_error, a_stamp_in_the_future_is_an_error,
         a_calendar_key_it_doesnt_handle_is_an_error, a_plist_without_a_calendar_is_an_error, a_missing_plist_is_an_error)):

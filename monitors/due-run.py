@@ -6,6 +6,7 @@ keeps that from running them twice.
   ~/.agents/monitors/due-run.py <job>               records that the job starts now (a run by hand always runs)
   ~/.agents/monitors/due-run.py <job> --scheduled   records it only when the job is due
 Exit 0: run it, its start recorded; 3: not due, skip it; anything else: can't tell (why, on stderr), don't run it.
+A scheduled run that can't tell also posts a notification: it fails the same way every period until someone fixes it.
 With no start recorded, the plist's install time is the baseline: runs missed before the job was installed are not caught up.
 """
 import datetime
@@ -14,6 +15,7 @@ import os
 import plistlib
 import pwd
 import re
+import subprocess
 import sys
 import tempfile
 from xml.parsers.expat import ExpatError
@@ -116,12 +118,12 @@ def main(argv):
     home = os.path.expanduser("~")
     plist = os.path.join(home, "Library", "LaunchAgents", f"com.{pwd.getpwuid(os.getuid()).pw_name}.{job}.plist")
     stamp = os.path.join(home, ".agents", "monitors", "state", f"{job}.started")
-    moment = now()
     try:
         os.makedirs(os.path.dirname(stamp), exist_ok=True)
         # One run at a time judges and records: a login's catch-up and a run by hand started together don't both work.
         with open(stamp + ".lock", "w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
+            moment = now()  # after the wait: a time read before it could record a start older than the holder's
             if scheduled:
                 due = latest_due(calendar_intervals(plist), moment)  # before any baseline: a plist it can't judge gets none
                 start = read_stamp(stamp)
@@ -137,6 +139,9 @@ def main(argv):
             write_stamp(stamp, moment)
     except (CantTell, OSError) as error:
         print(f"due-run {job}: {error}", file=sys.stderr)
+        if scheduled:
+            notification = f'display notification "{job} did not run: see its err log" with title "Agent kit"'
+            subprocess.run(["osascript", "-e", notification], capture_output=True, timeout=10, check=False)
         return CANT_TELL
     return RUN
 
