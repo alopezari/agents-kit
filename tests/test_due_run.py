@@ -3,6 +3,7 @@
 recorded start, and the check refuses to guess when the stamp or the schedule is one it can't read."""
 import kit_home  # noqa: F401  (first: refuses to test another checkout)
 import datetime
+import fcntl
 import os
 import plistlib
 import pwd
@@ -51,12 +52,21 @@ class Machine:
         with open(self.stamp, "w") as fh:
             fh.write(text + "\n")
 
-    def check(self, now, *args):
-        env = {**os.environ, "HOME": self.home, "AGENTS_DUE_RUN_NOW": now}
-        return subprocess.run(["python3", DUE_RUN, self.job, *args], capture_output=True, text=True, env=env, timeout=30)
+    def env(self, now):
+        return {**os.environ, "HOME": self.home, "AGENTS_DUE_RUN_NOW": now}
+
+    def check(self, now):
+        """A scheduled run asking whether it is due."""
+        return self.start(now, "--scheduled")
+
+    def start(self, now, *args):
+        return subprocess.run(["python3", DUE_RUN, self.job, *args], capture_output=True, text=True, env=self.env(now), timeout=30)
+
+    def recorded(self):
+        return at(open(self.stamp).read().strip())
 
 
-RUN, SKIP = 0, 1
+RUN, SKIP = 0, 3
 
 
 def verdict(done):
@@ -104,13 +114,41 @@ def a_start_after_the_due_time_skips(base):
     expect(machine.check("2026-12-14T09:30"), "run")
 
 
-def a_recorded_start_counts_for_its_period(base):
+def a_run_by_hand_runs_and_counts_for_its_period(base):
     machine = Machine(base, MONTHLY)
-    machine.started(at("2026-11-01T10:00").isoformat())
-    recorded = machine.check("2026-12-03T08:00", "--started")
-    assert recorded.returncode == 0, recorded.stderr
-    assert at(open(machine.stamp).read().strip()) == at("2026-12-03T08:00"), open(machine.stamp).read()
+    machine.started(at("2026-12-01T10:00:03").isoformat())  # this month's run already started
+    recorded = machine.start("2026-12-03T08:00")
+    assert recorded.returncode == RUN, recorded.stderr
+    assert machine.recorded() == at("2026-12-03T08:00"), open(machine.stamp).read()
     expect(machine.check("2026-12-03T08:05"), "skip")
+
+
+def a_due_run_records_its_start_so_the_next_check_skips(base):
+    machine = Machine(base, MONTHLY)
+    machine.started(at("2026-11-01T10:00:05").isoformat())
+    expect(machine.check("2026-12-02T09:00"), "run")
+    assert machine.recorded() == at("2026-12-02T09:00"), open(machine.stamp).read()
+    expect(machine.check("2026-12-02T09:01"), "skip")
+
+
+def a_start_across_a_daylight_saving_change_keeps_its_own_offset(base):
+    machine = Machine(base, MONTHLY)
+    machine.started("2026-10-01T10:00:05+02:00")  # summer time; the check runs after the clocks went back
+    expect(machine.check("2026-10-26T09:00"), "skip")
+    expect(machine.check("2026-11-01T10:00"), "run")
+
+
+def a_scheduled_run_waits_for_one_that_is_recording_its_start(base):
+    machine = Machine(base, MONTHLY)
+    machine.started(at("2026-11-01T10:00:05").isoformat())
+    with open(machine.stamp + ".lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)  # a run by hand, between its judgment and its record
+        waiting = subprocess.Popen(["python3", DUE_RUN, machine.job, "--scheduled"], stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, text=True, env=machine.env("2026-12-02T09:00"))
+        time.sleep(1)
+        machine.started(at("2026-12-02T08:59").isoformat())
+    out, err = waiting.communicate(timeout=30)
+    assert waiting.returncode == SKIP, (waiting.returncode, out, err)
 
 
 def without_a_stamp_the_install_time_is_the_baseline_and_a_later_install_does_not_move_it(base):
@@ -122,7 +160,7 @@ def without_a_stamp_the_install_time_is_the_baseline_and_a_later_install_does_no
 
 
 def problem(done):
-    assert done.returncode >= 2, (done.returncode, done.stdout, done.stderr)
+    assert done.returncode not in (RUN, SKIP), (done.returncode, done.stdout, done.stderr)
     return done.stderr
 
 
@@ -143,6 +181,21 @@ def a_stamp_that_doesnt_parse_is_an_error(base):
         machine.started(text)
         stderr = problem(machine.check("2026-12-02T09:00"))
         assert "not a time" in stderr and machine.stamp in stderr, (text, stderr)
+
+
+def a_stamp_that_isnt_text_is_an_error(base):
+    machine = Machine(base, MONTHLY)
+    os.makedirs(os.path.dirname(machine.stamp))
+    with open(machine.stamp, "wb") as fh:
+        fh.write(b"\xff2026")
+    stderr = problem(machine.check("2026-12-02T09:00"))
+    assert machine.stamp in stderr and "not a time" in stderr, stderr
+
+
+def a_plist_installed_in_the_future_baselines_at_now(base):
+    machine = Machine(base, MONTHLY, installed="2026-12-20T10:00")  # a clock that was ahead at install
+    expect(machine.check("2026-12-02T09:00"), "skip")
+    assert machine.recorded() == at("2026-12-02T09:00"), open(machine.stamp).read()
 
 
 def a_stamp_in_the_future_is_an_error(base):
@@ -166,6 +219,36 @@ def a_plist_without_a_calendar_is_an_error(base):
     assert not os.path.exists(machine.stamp), "a baseline written for a job the check can't judge"
 
 
+def a_malformed_plist_is_an_error(base):
+    machine = Machine(base, MONTHLY)
+    with open(machine.plist, "w") as fh:
+        fh.write('<?xml version="1.0"?><plist><dict><key>Label</key>')
+    stderr = problem(machine.check("2026-12-02T09:00"))
+    assert machine.plist in stderr, stderr
+
+
+def calendars_it_cant_judge_are_errors(base):
+    for name, schedule, named in (("both", {"Day": 1, "Weekday": 1, "Hour": 10}, "both Day and Weekday"),
+                                  ("empty", [], "names no time"), ("range", {"Hour": 24}, "out of range"),
+                                  ("entry", ["10:00"], "not a dictionary")):
+        machine = Machine(os.path.join(base, name), schedule)
+        stderr = problem(machine.check("2026-12-02T09:00"))
+        assert named in stderr, (name, stderr)
+        assert not os.path.exists(machine.stamp), name
+
+
+def a_stamp_that_cant_be_written_stops_the_run(base):
+    machine = Machine(base, MONTHLY)
+    machine.started(at("2026-11-01T10:00:05").isoformat())
+    state = os.path.dirname(machine.stamp)
+    os.chmod(state, 0o500)
+    try:
+        problem(machine.check("2026-12-02T09:00"))
+        problem(machine.start("2026-12-02T09:00"))
+    finally:
+        os.chmod(state, 0o700)
+
+
 def a_missing_plist_is_an_error(base):
     machine = Machine(base, MONTHLY)
     os.remove(machine.plist)
@@ -176,7 +259,11 @@ def a_missing_plist_is_an_error(base):
 for test in kit_home.selected((
         a_monthly_job_off_on_its_day_runs_the_next_day, a_weekly_job_skips_before_its_weekday_time_and_runs_after,
         weekday_0_and_7_are_both_sunday, a_list_of_intervals_is_due_at_the_latest_of_them,
-        a_start_after_the_due_time_skips, a_recorded_start_counts_for_its_period,
+        a_start_after_the_due_time_skips, a_run_by_hand_runs_and_counts_for_its_period,
+        a_due_run_records_its_start_so_the_next_check_skips, a_start_across_a_daylight_saving_change_keeps_its_own_offset,
+        a_scheduled_run_waits_for_one_that_is_recording_its_start, a_stamp_that_isnt_text_is_an_error,
+        a_plist_installed_in_the_future_baselines_at_now, a_malformed_plist_is_an_error, calendars_it_cant_judge_are_errors,
+        a_stamp_that_cant_be_written_stops_the_run,
         without_a_stamp_the_install_time_is_the_baseline_and_a_later_install_does_not_move_it,
         a_stamp_that_cant_be_read_is_an_error, a_stamp_that_doesnt_parse_is_an_error, a_stamp_in_the_future_is_an_error,
         a_calendar_key_it_doesnt_handle_is_an_error, a_plist_without_a_calendar_is_an_error, a_missing_plist_is_an_error)):

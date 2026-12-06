@@ -1,23 +1,18 @@
 #!/bin/bash
 # Weekly framework health check. Deterministic, no model calls.
 # Writes research/health/<date>.md and notifies only when something needs attention.
-#   ~/.agents/monitors/health.sh [--quiet] [--scheduled]   --scheduled: launchd's run, skipped when this week's already started
+#   ~/.agents/monitors/health.sh [--quiet] [--scheduled]   --scheduled: launchd's run, skipped when it already started since its latest scheduled time
 set -uo pipefail
-quiet=0 scheduled=0
+quiet=0 scheduled=
 for arg; do
   case $arg in
     --quiet) quiet=1 ;;
-    --scheduled) scheduled=1 ;;
+    --scheduled) scheduled=--scheduled ;;
     *) echo "usage: health.sh [--quiet] [--scheduled]" >&2; exit 2 ;;
   esac
 done
 K="$HOME/.agents"
-if [ $scheduled = 1 ]; then
-  python3 "$K/monitors/due-run.py" agents-health; due=$?
-  [ $due = 1 ] && exit 0
-  [ $due = 0 ] || exit $due
-fi
-python3 "$K/monitors/due-run.py" agents-health --started || exit 2
+python3 "$K/monitors/due-run.py" agents-health $scheduled || { [ $? = 3 ] && exit 0; exit 2; }
 STATE="$K/monitors/state"
 REPORT="$K/research/health/$(date +%F).md"
 mkdir -p "$STATE" "$(dirname "$REPORT")"
