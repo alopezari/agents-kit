@@ -35,7 +35,7 @@ In the first round, until every lens, the cross-model pass and these checks have
 
 ## 1. Plan the checks
 
-Start from the spec (`~/.agents/skills/kit-spec/path.sh`) or the stated goal. With a spec, run `~/.agents/skills/kit-spec/lint.py` first, and fix a criterion with no real `verify:` before planning. For each acceptance criterion, derive checks until you could ship with confidence:
+Start from the spec (`~/.agents/skills/kit-spec/path.sh`) or the stated goal. With a spec, run `~/.agents/skills/kit-spec/lint.py` first, and fix a criterion with no real `verify:` before planning, saving the spec with `~/.agents/bin/reports save spec <file>` as kit-spec step 2 does. For each acceptance criterion, derive checks until you could ship with confidence:
 
 - **Every way in** (UI, REST, CLI, cron, webhook), from the review paths table.
 - **Every input class and boundary:** valid, empty, missing, zero, maximum, just past the limit, duplicates, unusual dates.

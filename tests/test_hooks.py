@@ -3751,7 +3751,7 @@ def reports_save_writes_a_check_script_into_the_evidence(base):
     refused = run("save", "evidence", "checks", stdin="# x\n")
     assert refused.returncode == 2 and "holds the check scripts" in refused.stderr, refused
     fresh = os.path.join(base, "fresh-evidence")
-    refused = subprocess.run([reports, "save", "evidence", "checks"], cwd=repo, input="# x\n", capture_output=True, text=True,
+    refused = subprocess.run([reports, "save", "evidence", "Checks"], cwd=repo, input="# x\n", capture_output=True, text=True,
                              env={**os.environ, "EVIDENCE_DIR": fresh})
     assert refused.returncode == 2 and not os.path.exists(os.path.join(fresh, "checks")), "a file named checks would block every later check save"
     guide_dir = os.path.join(base, "pr-evidence")
