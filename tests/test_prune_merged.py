@@ -565,6 +565,48 @@ def a_branch_deleted_by_another_run_keeps_the_entries_it_wrote(base):
         f"the other run moved its step there: {watch_list(main)}"
 
 
+def a_watch_entry_copies_the_checks_a_sandbox_kept_in_tmpdir(base):
+    main = setup(base)
+    sh(main, "git", "branch", "done", "trunk")
+    kit_files(main, "done", WAITING_GUIDE)
+    checks = os.path.join(os.environ["TMPDIR"], "agents-specs", "evidence-shop-done", "checks")
+    os.makedirs(checks)
+    open(os.path.join(checks, "P2.sh"), "w").write("echo the monthly run\n")
+    tip = sh(main, "git", "rev-parse", "done").stdout.strip()[:12]
+    out = sh(main, PRUNE)
+    assert out.returncode == 0 and "done" not in branches(main), out
+    copy = os.path.join(main, ".git", "agents", "watch-shop", f"done-{tip}-P2", "checks", "P2.sh")
+    assert os.path.isfile(copy) and not os.path.exists(checks), "the step's scripts outlive the evidence in $TMPDIR"
+
+
+def a_copy_cut_short_is_made_again_on_the_next_run(base):
+    main = setup(base)
+    sh(main, "git", "branch", "done", "trunk")
+    kit_files(main, "done", WAITING_GUIDE)
+    checks = os.path.join(main, ".git", "agents", "evidence-shop-done", "checks")
+    os.makedirs(checks)
+    for name in ("P2.sh", "P2-lib.sh"):
+        open(os.path.join(checks, name), "w").write(f"echo {name}\n")
+    # the run is stopped halfway through the copy, past any cleanup a caught error would do
+    run = ("import importlib.machinery, importlib.util, os, shutil, sys; sys.argv = [sys.argv[1]]; "
+           "loader = importlib.machinery.SourceFileLoader('prune', sys.argv[0]); "
+           "prune = importlib.util.module_from_spec(importlib.util.spec_from_loader('prune', loader)); "
+           "loader.exec_module(prune)\n"
+           "def copytree(src, dst, **kwargs):\n"
+           "    os.makedirs(dst)\n"
+           "    shutil.copy(os.path.join(src, 'P2.sh'), dst)\n"
+           "    os._exit(9)\n"
+           "prune.shutil.copytree = copytree; sys.exit(prune.main())")
+    out = subprocess.run(["python3", "-B", "-c", run, PRUNE], cwd=main, capture_output=True, text=True)
+    assert out.returncode == 9 and "done" in branches(main), out
+    out = sh(main, PRUNE)
+    assert out.returncode == 0 and "done" not in branches(main), out
+    stems = [name for name in watch_list(main) if not name.endswith(".md") and not name.startswith(".")]
+    assert len(stems) == 1, f"the stopped run's copy stays hidden: {watch_list(main)}"
+    copied = sorted(os.listdir(os.path.join(main, ".git", "agents", "watch-shop", stems[0], "checks")))
+    assert copied == ["P2-lib.sh", "P2.sh"], f"the whole checks/, not what the stopped run left: {copied}"
+
+
 def a_branch_with_no_waiting_step_needs_no_watch_list(base):
     main = setup(base)
     sh(main, "git", "branch", "done", "trunk")
@@ -670,7 +712,9 @@ for test in kit_home.selected((removes_merged_and_keeps_the_rest_with_reasons, k
                                keeps_a_branch_whose_steps_after_the_merge_have_not_passed, names_the_files_it_cannot_delete,
                                moves_a_waiting_step_to_the_watch_list_and_deletes_the_branch, a_watch_entry_it_cannot_write_keeps_the_branch,
                                a_branch_it_cannot_delete_leaves_no_watch_entry, a_branch_deleted_by_another_run_keeps_the_entries_it_wrote,
-                               a_branch_with_no_waiting_step_needs_no_watch_list, a_watch_entry_holds_each_sub_step_and_its_latest_row,
+                               a_branch_with_no_waiting_step_needs_no_watch_list, a_watch_entry_copies_the_checks_a_sandbox_kept_in_tmpdir,
+                               a_copy_cut_short_is_made_again_on_the_next_run,
+                               a_watch_entry_holds_each_sub_step_and_its_latest_row,
                                a_renamed_branch_moves_the_waiting_step_of_each_of_its_guides)):
     base = os.path.realpath(tempfile.mkdtemp(prefix="agents-test-prune-"))
     # the copies of reports a sandbox keeps in $TMPDIR/agents-specs: never the user's own, nor another test's.

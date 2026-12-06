@@ -171,13 +171,14 @@ def watch_entry(branch, oid, guide, text, step, evidence):
         results += "".join(line + "\n" for where, line in rows.values() if where == heading)
     setup = guide_sections(text, r"(?:Step 0|[MSP]0)\b")
     return (f"# Waiting: {step} of branch {branch}\n\nBranch {branch} at {oid}, merged and deleted; its checks guide was "
-            f"{guide}. Run it with EVIDENCE_DIR={evidence}, which holds a copy of the branch's evidence checks/.\n\n"
+            f"{guide}. Run it after step 0's exports with EVIDENCE_DIR={evidence}, set last, where a copy of the branch's "
+            f"evidence checks/ is kept when it had one.\n\n"
             + "\n".join(setup + guide_sections(text, re.escape(step) + r"[a-z]*\b")) + results)
 
 
 def write_watch_entries(watch, branch, oid, waiting, evidence_of):
     """Write a watch-list file for each WAITING step, and beside it a directory holding a copy of the checks/ in the
-    evidence directory evidence_of(key) names, each whole or not at all: the paths it created. Raises OSError, having
+    first of the evidence directories evidence_of(key) lists that has one, each whole or not at all: the paths it created. Raises OSError, having
     removed the ones it created, when one can't be written."""
     if not waiting:
         return []
@@ -187,11 +188,20 @@ def write_watch_entries(watch, branch, oid, waiting, evidence_of):
         for (key, step), (guide, text) in waiting.items():
             stem = os.path.join(watch, f"{key}-{oid[:12]}-{step}")
             if not os.path.lexists(stem):
-                os.mkdir(stem)
-                created.append(stem)
-                checks = os.path.join(evidence_of(key), "checks")
-                if os.path.isdir(checks):
-                    shutil.copytree(checks, os.path.join(stem, "checks"), symlinks=True)
+                # built aside and renamed whole, so a run stopped halfway leaves no directory a retry takes as complete
+                building = tempfile.mkdtemp(dir=watch, prefix=".entry-")
+                try:
+                    for checks in (os.path.join(evidence, "checks") for evidence in evidence_of(key)):
+                        if os.path.isdir(checks):
+                            shutil.copytree(checks, os.path.join(building, "checks"), symlinks=True)
+                            break
+                    os.rename(building, stem)
+                except OSError:
+                    shutil.rmtree(building, ignore_errors=True)
+                    if not os.path.isdir(stem):  # else another run renamed its own, as whole, first
+                        raise
+                else:
+                    created.append(stem)
             path = stem + ".md"
             new = not os.path.lexists(path)
             fh = tempfile.NamedTemporaryFile("w", dir=watch, prefix=".entry-", suffix=".md", delete=False)
@@ -308,8 +318,8 @@ def main():
                 print(branch_line("would delete", branch, switched, files, problems, watch, [s for _, s in waiting]))
                 continue
             try:
-                created_entries = write_watch_entries(
-                    watch, branch, oid, waiting, lambda key: os.path.join(root, "agents", f"evidence-{repo}-{key}"))
+                created_entries = write_watch_entries(watch, branch, oid, waiting, lambda key: [
+                    os.path.join(where, f"evidence-{repo}-{key}") for where in (os.path.join(root, "agents"), review_stamp.TMP_SPECS)])
             except OSError as error:
                 print(f"kept branch {branch}: {error}")
                 failed = True
