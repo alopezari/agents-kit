@@ -1,0 +1,3 @@
+# Skill cuts the monthly job measures with cut-effect.py: one per line, `<head branch> <skill>[,<skill>...]`, where the
+# branch is the cut PR's head branch and the skills are the directories under skills/ it cut. A cut's own PR adds its
+# line. Keep a line after a revert: the measurement goes on.
