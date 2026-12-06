@@ -56,7 +56,7 @@ sections=("hooks|hooks" "generic-verify|generic verify" "gh-wrapper|gh proxy wra
   "pr-comments|pull request comments not handled yet" "free-branch|free a branch from its worktree" "prune-merged|remove merged worktrees and branches"
   "pr-validation|pull request validation section" "decision-report|decision page" "evidence-video|CLI check videos" "approve|approvals from a dialog" "spec|spec lint and second reading" "build-ab|build-model A/B"
   "verify-changed|verify on changed lines" "structure-facts|structure facts for review" "deps|dependencies" "outcomes|outcomes and escapes" "cut-effect|skill cut effect" "review-eval|review evals" "skill-eval|skill evals" "mutants|mutant runner"
-  "sessions|sessions and phases" "triage|triage" "ci-wait|CI wait" "health|weekly health report" "mods|Claude Code mod"
+  "sessions|sessions and phases" "triage|triage" "ci-wait|CI wait" "health|weekly health report" "due-run|scheduled jobs catch up" "mods|Claude Code mod"
   "docs|framework reference" "site|site build" "version|version" "install|install on a new machine"
   "doctor|install doctor" "kit-home|every test refuses another checkout" "run-sh|tests/run.sh --only")
 names=("${sections[@]%%|*}")
@@ -104,6 +104,7 @@ section_triage() {
 }
 section_ci_wait() { python3 test_ci_wait.py; }
 section_health() { python3 test_health.py; }
+section_due_run() { python3 test_due_run.py; }
 section_mods() {
   local f=0 kit=~/.agents
   command -v claude >/dev/null || { echo "FAIL claude is not installed: the mod can't be validated or tested"; return 1; }
