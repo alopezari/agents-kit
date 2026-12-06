@@ -13,6 +13,7 @@ import time
 
 MUTANTS = os.path.expanduser("~/.agents/bin/mutants")
 SKILL = os.path.expanduser("~/.agents/skills/kit-validate/SKILL.md")
+ADVANCED_TESTS = os.path.expanduser("~/.agents/skills/kit-validate/advanced-tests.md")
 RESULTS = []
 
 # Appends "start <t>" and "end <t>" to the file named by $1 around a pause of $2 seconds.
@@ -382,7 +383,10 @@ def a_bad_list_exits_2_naming_the_problem(base):
 
 
 def skill_paragraph():
-    text = open(SKILL).read()
+    skill = open(SKILL).read()
+    assert any("mutation" in line and "`advanced-tests.md`" in line for line in skill.split("\n")), \
+        "kit-validate's SKILL.md doesn't send a mutation run to advanced-tests.md"
+    text = open(ADVANCED_TESTS).read()
     return next(p for p in text.split("\n") if p.startswith("- **Mutation"))
 
 
