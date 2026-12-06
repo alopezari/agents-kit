@@ -55,6 +55,25 @@ python3 "$BASE/outcomes.py" "$SINCE" "$RUN/sessions-all.json" "$RUN/outcomes.jso
 # Removed first: a failed rerun this month must leave no summary rather than the previous run's numbers.
 rm -f "$RUN/test-types.json"
 python3 "$BASE/test_types.py" "$RUN/test-types.json" > "$RUN/test-types.log" 2>&1 || true
+# The cut cohorts need PRs reviewed before the cursor: a second read over the 45 days on each side of the registered
+# cuts' merges, found in any month's outcomes (a month's outcomes.json holds only the PRs merged in it), plus the 14
+# days their follow-ups take to settle. With no cut merged yet, the month's own outcomes say so.
+rm -f "$RUN/outcomes-cuts.json" "$RUN/outcomes-cuts.log"
+CUTS_OUTCOMES="$RUN/outcomes.json"
+if grep -Evq '^[[:space:]]*(#|$)' "$BASE/skill-cuts.txt"; then
+  if CUTS_WINDOW=$(python3 "$BASE/cut-effect.py" --window-start "$BASE/skill-cuts.txt" "$BASE"/runs/*/outcomes*.json 2>> "$RUN/outcomes-cuts.log"); then
+    if [ -n "$CUTS_WINDOW" ]; then
+      CUTS_OUTCOMES="$RUN/outcomes-cuts.json"
+      python3 "$BASE/outcomes.py" "${CUTS_WINDOW%% *}" "$RUN/sessions-all.json" "$CUTS_OUTCOMES" "${CUTS_WINDOW##* }" >> "$RUN/outcomes-cuts.log" 2>&1 || true
+    fi
+  else
+    # Left missing, so the cuts read as unavailable: the month's own outcomes could lack a cut's merge.
+    CUTS_OUTCOMES="$RUN/outcomes-cuts.json"
+  fi
+fi
+# The log outcomes.py reads, which is the main checkout's even when ~/.agents links to a worktree.
+QUALITY=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import review_stamp; print(review_stamp.quality_log())' "$BASE/../hooks" || true)
+python3 "$BASE/cut-effect.py" "$CUTS_OUTCOMES" "$QUALITY" "$BASE/skill-cuts.txt" > "$RUN/cut-effect.txt" 2>&1 || true
 # Replay the eval cases against both reviewers: up to 10 escapes, 10 review-caught bugs and 10 clean cases each, about
 # one review pass per case.
 # The two models run side by side: one after the other can take hours before the analysis starts.
@@ -90,6 +109,10 @@ Inputs (read them from disk):
   for every field), with per-period summaries; $RUN/outcomes.log has its errors, if any.
 - $RUN/test-types.json: quality.jsonl's test rows per test type (see $BASE/test_types.py), with older spellings folded
   into the canonical names and unknown names listed; $RUN/test-types.log has its errors, if any.
+- $RUN/cut-effect.txt: per skill cut registered in $BASE/skill-cuts.txt, the PRs reviewed before and after its merge,
+  each metric with its numerator, denominator and not-observed PRs, and a verdict line (see $BASE/cut-effect.py); it
+  reads $RUN/outcomes-cuts.json, a second outcomes.py run around the registered cuts ($RUN/outcomes-cuts.log), or
+  $RUN/outcomes.json when no registered cut has merged.
 $COMMENT_NOTE
 
 Steps:
@@ -182,6 +205,12 @@ Steps:
    (build, spec, self-review, validate, create-pr, follow-pr, ship), output tokens, cache reads and writes, and active
    minutes (gaps over 15 minutes left out) per merged PR, next to the escapes that phase let through. Point at the
    phase that costs most for what it catches. Phases come from Claude Code transcripts only; say how many PRs had them.
+   Add a "Skill cuts" section from $RUN/cut-effect.txt: per cut, quote its verdict line and the not-observed counts
+   of each metric. If the file is missing or reports unavailable, say the cut measurement is unavailable and quote the
+   reason. Fix or revert candidates there are unjudged: judge them as in the Escapes section, never from the count.
+   Propose a revert only on a regression verdict, and never decide one: the proposal is the command for me,
+   \`gh pr revert <the cut PR's number>\`, and, once that revert merges, to add its line back to $BASE/skill-cuts.txt
+   (the revert removes it) so the measurement goes on. When a cut's status is final, propose removing its line.
    Add a "Framework friction" section: where the kit itself slowed work down or was bypassed. Count, with example sessions:
    blocks the agent worked around or the user overrode (a deny followed by the same intent in another form), verify or
    review steps reported as NOT RUN and why, time per tier against the triage budgets (low <5 min, standard <=20,
