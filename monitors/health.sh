@@ -1,9 +1,18 @@
 #!/bin/bash
 # Weekly framework health check. Deterministic, no model calls.
 # Writes research/health/<date>.md and notifies only when something needs attention.
-#   ~/.agents/monitors/health.sh [--quiet]
+#   ~/.agents/monitors/health.sh [--quiet] [--scheduled]   --scheduled: launchd's run, skipped when it already started since its latest scheduled time
 set -uo pipefail
+quiet=0 scheduled=
+for arg; do
+  case $arg in
+    --quiet) quiet=1 ;;
+    --scheduled) scheduled=--scheduled ;;
+    *) echo "usage: health.sh [--quiet] [--scheduled]" >&2; exit 2 ;;
+  esac
+done
 K="$HOME/.agents"
+python3 "$K/monitors/due-run.py" agents-health $scheduled || { [ $? = 3 ] && exit 0; exit 2; }
 STATE="$K/monitors/state"
 REPORT="$K/research/health/$(date +%F).md"
 mkdir -p "$STATE" "$(dirname "$REPORT")"
@@ -124,4 +133,4 @@ if [ ${#problems[@]} -gt 0 ]; then
   osascript -e "display notification \"${#problems[@]} problem(s); see ~/.agents/research/health/$(date +%F).md\" with title \"Agent kit health\"" 2>/dev/null || true
   exit 1
 fi
-[ "${1:-}" = --quiet ] || echo "Healthy. Report: $REPORT"
+[ $quiet = 1 ] || echo "Healthy. Report: $REPORT"

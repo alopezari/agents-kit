@@ -1,7 +1,15 @@
 #!/bin/bash
 # Monthly review mining: fetch new human review comments, have Claude classify
 # them and propose instructions.md changes as a diff. Never edits instructions.md itself.
+#   ~/.agents/review-mining/run.sh [--scheduled]   --scheduled: launchd's run, skipped when it already started since its latest scheduled time
 set -euo pipefail
+case "$*" in
+  "") scheduled= ;;
+  --scheduled) scheduled=--scheduled ;;
+  *) echo "usage: run.sh [--scheduled]" >&2; exit 2 ;;
+esac
+# A fetch-only run is a dry run of the fetch: it doesn't count as the month's mining.
+[ "${FETCH_ONLY:-}" = 1 ] || python3 "$HOME/.agents/monitors/due-run.py" agents-review-mining $scheduled || { [ $? = 3 ] && exit 0; exit 2; }
 
 # Resolved: Claude Code matches its permission rules against a file's resolved path, and ~/.agents may be a link.
 # A path the model writes to comes from $KIT, never from $HOME/.agents.

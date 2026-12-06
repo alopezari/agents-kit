@@ -560,6 +560,8 @@ for i in "${!templates[@]}"; do
   fi
   rendered=$(render "$nodebin")
   if [ "$rendered" = "$(cat "$dest" 2>/dev/null)" ] && launchctl list "$label" >/dev/null 2>&1; then ok "$label"; continue; fi
+  # A job installed afresh (or again after an uninstall) counts from its install time, not from a start recorded before.
+  [ -e "$dest" ] || rm -f "$KIT/monitors/state/$(basename "$tpl" .plist).started"
   mkdir -p "$KIT/monitors/state" "$(dirname "$dest")"; backup "$dest"
   launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
   echo "$rendered" > "$dest"

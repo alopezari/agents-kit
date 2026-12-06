@@ -1,0 +1,1 @@
+- The weekly health check, the monthly review mining and the mid-month trends scan no longer lose a run when the Mac is off at their scheduled time: the missed run happens once at the next login. A run you start by hand always runs and counts as that period's, so the scheduled one skips it. Run `install.sh` to reload the jobs; periods missed before that are not caught up.
