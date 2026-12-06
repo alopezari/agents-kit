@@ -410,6 +410,251 @@ def keeps_a_branch_whose_steps_after_the_merge_have_not_passed(base):
     assert out.returncode == 0, out
 
 
+WAITING_GUIDE = """# Checks guide
+
+## After the merge
+
+### Step 0. What you need
+
+export SHOP_URL=https://shop.test
+
+### P1. Load the job
+
+Run it once.
+
+### P2. The next monthly run
+
+```bash
+# a comment, not a heading
+grep -c totals "$SHOP_URL/log"
+```
+
+### P3. Publish the site
+
+## Results after the deploy (2026-12-06)
+
+| Step | Result | Evidence |
+|---|---|---|
+| P1 | PASS | p1.txt |
+| P2 | WAITING | the monthly run on 2027-01-01 |
+| P3 | WAIVED | publishing the site is the owner's step |
+"""
+
+
+def watch_list(main):
+    """The watch list's entries and the directories beside them."""
+    watch = os.path.join(main, ".git", "agents", "watch-shop")
+    return sorted(os.listdir(watch)) if os.path.isdir(watch) else []
+
+
+def entries(stem):
+    """An entry, and the directory it runs with."""
+    return [stem, stem + ".md"]
+
+
+def moves_a_waiting_step_to_the_watch_list_and_deletes_the_branch(base):
+    main = setup(base)
+    files = {}
+    for name, guide in (("fix/moved", WAITING_GUIDE), ("failed", WAITING_GUIDE.replace("| P2 | WAITING |", "| P2 | FAIL |")),
+                        ("pending", WAITING_GUIDE.replace("| P2 | WAITING |", "| P2 | PENDING |"))):
+        sh(main, "git", "branch", name, "trunk")
+        files[name] = kit_files(main, name.replace("/", "~"), guide)
+    checks = os.path.join(main, ".git", "agents", "evidence-shop-fix~moved", "checks")
+    os.makedirs(checks)
+    open(os.path.join(checks, "P2.sh"), "w").write("echo the monthly run\n")
+    tip = sh(main, "git", "rev-parse", "fix/moved").stdout.strip()
+    watch = os.path.join(main, ".git", "agents", "watch-shop")
+    stem = f"fix~moved-{tip[:12]}-P2"
+    entry = stem + ".md"
+    dry = sh(main, PRUNE, "--dry-run")
+    line = line_of(dry, "fix/moved")
+    assert dry.returncode == 0 and line.startswith("would delete branch fix/moved") and "P2" in line and watch in line, dry.stdout
+    named = re.sub(r"/\S+", "", line)  # a temporary directory's random name could hold a P1
+    assert "P2" in named and "P3" not in named and "P1" not in named, f"only the waiting step moves: {line}"
+    assert not os.path.exists(watch), "--dry-run writes nothing"
+    out = sh(main, PRUNE)
+    line = line_of(out, "fix/moved")
+    assert out.returncode == 0 and line.startswith("deleted branch fix/moved") and "P2" in line and watch in line, out.stdout
+    assert "fix/moved" not in branches(main) and not any(os.path.exists(path) for path in files["fix/moved"]), out.stdout
+    assert watch_list(main) == entries(stem), watch_list(main)
+    assert open(os.path.join(watch, stem, "checks", "P2.sh")).read() == "echo the monthly run\n", "the step's scripts outlive the evidence"
+    text = open(os.path.join(watch, entry)).read()
+    for kept in ("fix/moved", tip, f"EVIDENCE_DIR={os.path.join(watch, stem)}", "### Step 0. What you need\n\nexport SHOP_URL=https://shop.test\n\n",
+                 "### P2. The next monthly run\n\n```bash\n# a comment, not a heading\ngrep -c totals \"$SHOP_URL/log\"\n```\n\n",
+                 "| P2 | WAITING | the monthly run on 2027-01-01 |"):
+        assert kept in text, (kept, text)
+    assert "### P1" not in text and "### P3" not in text and "| P1 |" not in text, text
+    for name in ("failed", "pending"):
+        assert line_of(out, name).startswith(f"kept branch {name}:") and "P2" in line_of(out, name), out.stdout
+        assert name in branches(main) and all(os.path.exists(path) for path in files[name]), out.stdout
+
+
+def a_watch_entry_it_cannot_write_keeps_the_branch(base):
+    main = setup(base)
+    sh(main, "git", "branch", "done", "trunk")
+    both = WAITING_GUIDE.replace("| P1 | PASS | p1.txt |", "| P1 | WAITING | the next build |")
+    files = kit_files(main, "done", both)
+    first = sh(main, "git", "rev-parse", "done").stdout.strip()[:12]
+    watch = os.path.join(main, ".git", "agents", "watch-shop")
+    os.makedirs(watch)
+    os.chmod(watch, 0o500)
+    try:
+        out = sh(main, PRUNE)
+    finally:
+        os.chmod(watch, 0o700)
+    line = line_of(out, "done")
+    assert out.returncode == 1 and line.startswith("kept branch done: couldn't write its watch entry") and watch in line, out
+    assert "done" in branches(main) and all(os.path.exists(path) for path in files), out.stdout
+    assert watch_list(main) == [], watch_list(main)
+    os.makedirs(os.path.join(watch, f"done-{first}-P2.md"))  # P1's entry is written, then P2's can't be
+    out = sh(main, PRUNE)
+    assert out.returncode == 1 and line_of(out, "done").startswith("kept branch done: couldn't write its watch entry"), out
+    assert "done" in branches(main) and all(os.path.exists(path) for path in files), out.stdout
+    assert watch_list(main) == [f"done-{first}-P2.md"], f"P1's entry goes with the run that failed: {watch_list(main)}"
+    open(os.path.join(watch, f"done-{first}-P1.md"), "w").write("stale\n")  # an earlier run's, cut short after it
+    out = sh(main, PRUNE)
+    assert out.returncode == 1 and watch_list(main) == [f"done-{first}-P1.md", f"done-{first}-P2.md"], \
+        f"an entry there before the run stays: {watch_list(main)}"
+    os.rmdir(os.path.join(watch, f"done-{first}-P2.md"))
+    out = sh(main, PRUNE)
+    assert out.returncode == 0 and "done" not in branches(main), out
+    assert watch_list(main) == entries(f"done-{first}-P1") + entries(f"done-{first}-P2"), f"one entry per step: {watch_list(main)}"
+    assert "### P1" in open(os.path.join(watch, f"done-{first}-P1.md")).read(), "the run writes the entry again"
+    earlier = open(os.path.join(watch, f"done-{first}-P2.md")).read()
+    worktree(base, main, "done")  # the name again, on another tip
+    kit_files(main, "done", WAITING_GUIDE)
+    second = sh(main, "git", "rev-parse", "done").stdout.strip()[:12]
+    out = sh(main, PRUNE)
+    assert out.returncode == 0 and "done" not in branches(main) and second != first, out
+    assert watch_list(main) == sorted(entries(f"done-{first}-P1") + entries(f"done-{first}-P2") + entries(f"done-{second}-P2")), watch_list(main)
+    assert open(os.path.join(watch, f"done-{first}-P2.md")).read() == earlier, "the earlier tip's entry stays as it was"
+
+
+def a_branch_it_cannot_delete_leaves_no_watch_entry(base):
+    main = setup(base)
+    sh(main, "git", "branch", "done", "trunk")
+    files = kit_files(main, "done", WAITING_GUIDE)
+    lock = os.path.join(main, ".git", "refs", "heads", "done.lock")
+    open(lock, "w").close()  # git can't delete the branch while another process holds its lock
+    out = sh(main, PRUNE)
+    os.remove(lock)
+    assert out.returncode == 1 and line_of(out, "done").startswith("kept branch done:"), out
+    assert "done" in branches(main) and all(os.path.exists(path) for path in files), out.stdout
+    assert watch_list(main) == [], f"its guide still holds the step, so it would be moved twice: {watch_list(main)}"
+
+
+def a_branch_deleted_by_another_run_keeps_the_entries_it_wrote(base):
+    main = setup(base)
+    sh(main, "git", "branch", "done", "trunk")
+    kit_files(main, "done", WAITING_GUIDE)
+    tip = sh(main, "git", "rev-parse", "done").stdout.strip()[:12]
+    # another run deletes the branch, after writing the same entries, between this run's write and its own delete
+    run = ("import importlib.machinery, subprocess, sys; sys.argv = [sys.argv[1]]; "
+           "import importlib.util; loader = importlib.machinery.SourceFileLoader('prune', sys.argv[0]); "
+           "prune = importlib.util.module_from_spec(importlib.util.spec_from_loader('prune', loader)); "
+           "loader.exec_module(prune); real = prune.git\n"
+           "def git(root, *args):\n"
+           "    if args[0] == 'update-ref':\n"
+           "        real(root, *args)\n"
+           "        raise prune.GitFailed('cannot lock ref: unable to resolve reference')\n"
+           "    return real(root, *args)\n"
+           "prune.git = git; sys.exit(prune.main())")
+    out = subprocess.run(["python3", "-B", "-c", run, PRUNE], cwd=main, capture_output=True, text=True)
+    assert out.returncode == 1 and line_of(out, "done").startswith("kept branch done:"), out
+    assert "done" not in branches(main) and watch_list(main) == entries(f"done-{tip}-P2"), \
+        f"the other run moved its step there: {watch_list(main)}"
+
+
+def a_watch_entry_copies_the_checks_a_sandbox_kept_in_tmpdir(base):
+    main = setup(base)
+    sh(main, "git", "branch", "done", "trunk")
+    kit_files(main, "done", WAITING_GUIDE)
+    checks = os.path.join(os.environ["TMPDIR"], "agents-specs", "evidence-shop-done", "checks")
+    os.makedirs(checks)
+    open(os.path.join(checks, "P2.sh"), "w").write("echo the monthly run\n")
+    tip = sh(main, "git", "rev-parse", "done").stdout.strip()[:12]
+    out = sh(main, PRUNE)
+    assert out.returncode == 0 and "done" not in branches(main), out
+    copy = os.path.join(main, ".git", "agents", "watch-shop", f"done-{tip}-P2", "checks", "P2.sh")
+    assert os.path.isfile(copy) and not os.path.exists(checks), "the step's scripts outlive the evidence in $TMPDIR"
+
+
+def a_copy_cut_short_is_made_again_on_the_next_run(base):
+    main = setup(base)
+    sh(main, "git", "branch", "done", "trunk")
+    kit_files(main, "done", WAITING_GUIDE)
+    checks = os.path.join(main, ".git", "agents", "evidence-shop-done", "checks")
+    os.makedirs(checks)
+    for name in ("P2.sh", "P2-lib.sh"):
+        open(os.path.join(checks, name), "w").write(f"echo {name}\n")
+    # the run is stopped halfway through the copy, past any cleanup a caught error would do
+    run = ("import importlib.machinery, importlib.util, os, shutil, sys; sys.argv = [sys.argv[1]]; "
+           "loader = importlib.machinery.SourceFileLoader('prune', sys.argv[0]); "
+           "prune = importlib.util.module_from_spec(importlib.util.spec_from_loader('prune', loader)); "
+           "loader.exec_module(prune)\n"
+           "def copytree(src, dst, **kwargs):\n"
+           "    os.makedirs(dst)\n"
+           "    shutil.copy(os.path.join(src, 'P2.sh'), dst)\n"
+           "    os._exit(9)\n"
+           "prune.shutil.copytree = copytree; sys.exit(prune.main())")
+    out = subprocess.run(["python3", "-B", "-c", run, PRUNE], cwd=main, capture_output=True, text=True)
+    assert out.returncode == 9 and "done" in branches(main), out
+    out = sh(main, PRUNE)
+    assert out.returncode == 0 and "done" not in branches(main), out
+    stems = [name for name in watch_list(main) if not name.endswith(".md") and not name.startswith(".")]
+    assert len(stems) == 1, f"the stopped run's copy stays hidden: {watch_list(main)}"
+    copied = sorted(os.listdir(os.path.join(main, ".git", "agents", "watch-shop", stems[0], "checks")))
+    assert copied == ["P2-lib.sh", "P2.sh"], f"the whole checks/, not what the stopped run left: {copied}"
+
+
+def a_branch_with_no_waiting_step_needs_no_watch_list(base):
+    main = setup(base)
+    sh(main, "git", "branch", "done", "trunk")
+    kit_files(main, "done", WAITING_GUIDE.replace("| P2 | WAITING |", "| P2 | PASS |"))
+    watch = os.path.join(main, ".git", "agents", "watch-shop")
+    open(watch, "w").close()  # where the list would go, something it can't make a directory of
+    out = sh(main, PRUNE)
+    assert out.returncode == 0 and line_of(out, "done").startswith("deleted branch done"), out
+    assert "done" not in branches(main) and os.path.isfile(watch), out.stdout
+
+
+def a_watch_entry_holds_each_sub_step_and_its_latest_row(base):
+    main = setup(base)
+    sh(main, "git", "branch", "done", "trunk")
+    guide = ("# Checks guide\n\n### P2a. The first run\n\nrun a\n\n### P2b. The next run\n\nrun b\n\n### P3. Later\n\n"
+             "## Results\n\n| Step | Result | Evidence |\n|---|---|---|\n| P2a | PENDING | after the install |\n"
+             "| P2b | PENDING | after the install |\n| P3 | PENDING | after the install |\n\n"
+             "## Results after the deploy (2026-12-06)\n\n| Step | Result | Evidence |\n|---|---|---|\n| P2a | PASS | a.txt |\n"
+             "| P2b | WAITING | the run on 2027-01-01 |\n| P3 | PASS | p3.txt |\n\n"
+             "## Results after the deploy (2026-12-07)\n\n| Step | Result | Evidence |\n|---|---|---|\n| P2b | | |\n")
+    kit_files(main, "done", guide)
+    tip = sh(main, "git", "rev-parse", "done").stdout.strip()[:12]
+    out = sh(main, PRUNE)
+    assert out.returncode == 0 and watch_list(main) == entries(f"done-{tip}-P2"), (out, watch_list(main))
+    text = open(os.path.join(main, ".git", "agents", "watch-shop", f"done-{tip}-P2.md")).read()
+    for kept in ("### P2a. The first run\n\nrun a\n", "### P2b. The next run\n\nrun b\n",
+                 "## Results after the deploy (2026-12-06)\n\n| Step | Result | Evidence |\n|---|---|---|\n"
+                 "| P2a | PASS | a.txt |\n| P2b | WAITING | the run on 2027-01-01 |\n"):
+        assert kept in text, (kept, text)
+    assert "PENDING" not in text and "2026-12-07" not in text and "### P3" not in text, text
+
+
+def a_renamed_branch_moves_the_waiting_step_of_each_of_its_guides(base):
+    main = setup(base)
+    renamed = worktree(base, main, "feat/old")
+    sh(renamed, "git", "branch", "-m", "feat/old", "done")
+    sh(main, "git", "worktree", "remove", renamed)
+    kit_files(main, "feat~old", WAITING_GUIDE)
+    kit_files(main, "done", WAITING_GUIDE.replace("the monthly run on 2027-01-01", "the yearly run on 2027-12-31"))
+    tip = sh(main, "git", "rev-parse", "done").stdout.strip()[:12]
+    out = sh(main, PRUNE)
+    assert out.returncode == 0 and "done" not in branches(main), out
+    assert watch_list(main) == sorted(entries(f"done-{tip}-P2") + entries(f"feat~old-{tip}-P2")), watch_list(main)
+    watch = os.path.join(main, ".git", "agents", "watch-shop")
+    assert "the yearly run on 2027-12-31" in open(os.path.join(watch, f"done-{tip}-P2.md")).read()
+    assert "the monthly run on 2027-01-01" in open(os.path.join(watch, f"feat~old-{tip}-P2.md")).read()
+
+
 def keeps_a_branch_when_it_cannot_search_for_its_guide(base):
     main = setup(base)
     sh(main, "git", "branch", "done", "trunk")
@@ -464,7 +709,13 @@ for test in kit_home.selected((removes_merged_and_keeps_the_rest_with_reasons, k
                                keeps_a_branch_whose_guide_link_is_dangling,
                                says_when_it_cannot_check_the_switches, keeps_the_switches_when_it_cannot_name_the_repo,
                                deletes_the_files_kept_for_the_branches_it_deletes, deletes_the_files_of_a_renamed_branch_but_not_of_a_copy_source,
-                               keeps_a_branch_whose_steps_after_the_merge_have_not_passed, names_the_files_it_cannot_delete)):
+                               keeps_a_branch_whose_steps_after_the_merge_have_not_passed, names_the_files_it_cannot_delete,
+                               moves_a_waiting_step_to_the_watch_list_and_deletes_the_branch, a_watch_entry_it_cannot_write_keeps_the_branch,
+                               a_branch_it_cannot_delete_leaves_no_watch_entry, a_branch_deleted_by_another_run_keeps_the_entries_it_wrote,
+                               a_branch_with_no_waiting_step_needs_no_watch_list, a_watch_entry_copies_the_checks_a_sandbox_kept_in_tmpdir,
+                               a_copy_cut_short_is_made_again_on_the_next_run,
+                               a_watch_entry_holds_each_sub_step_and_its_latest_row,
+                               a_renamed_branch_moves_the_waiting_step_of_each_of_its_guides)):
     base = os.path.realpath(tempfile.mkdtemp(prefix="agents-test-prune-"))
     # the copies of reports a sandbox keeps in $TMPDIR/agents-specs: never the user's own, nor another test's.
     os.environ["TMPDIR"] = os.path.join(base, "tmp")

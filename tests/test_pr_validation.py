@@ -202,6 +202,21 @@ def a_guide_with_only_steps_after_the_merge_lists_them(base):
         "a sibling's FAIL from an earlier table still fails the step"
 
 
+def a_step_that_waits_or_is_waived_says_so_with_its_date(base):
+    repo = new_repo(base)
+    write(repo, "verify", "# Verify: PASS\n\nran: tests/test_cart.py\n")
+    write(repo, "review", "Self-review (risk: low; lenses: correctness)\nFixed:\nRejected: none.\n")
+    write(repo, "checks-guide", "# Checks guide\n\n## After the merge\n\n### P1. Load the job\n\n### P2. The next monthly run\n\n"
+                                "### P3. Publish the site\n\n"
+                                "## Results after the deploy (2026-12-06)\n\n| Step | Result | Evidence |\n|---|---|---|\n"
+                                "| P1 | PASS | p1.txt |\n| P2 | WAITING | the monthly run on 2027-01-01 |\n"
+                                "| P3 | WAIVED | publishing is the owner's step |\n")
+    out = sh(repo, PR_VALIDATION)
+    assert out.stdout.endswith("- After the merge: P1 Load the job: PASS (2026-12-06).\n"
+                               "- After the merge: P2 The next monthly run: WAITING (2026-12-06).\n"
+                               "- After the merge: P3 Publish the site: WAIVED (2026-12-06).\n"), out.stdout
+
+
 def says_when_the_guide_has_no_steps_or_cannot_be_read(base):
     repo = new_repo(base)
     write(repo, "verify", "# Verify: PASS\n\nran: tests/test_cart.py\n")
@@ -329,7 +344,8 @@ for test in kit_home.selected((names_the_phases_the_user_switched_off, builds_th
                                lists_pre_existing_findings_only_when_there_are_some,
                                names_each_test_run_that_did_not_run,
                                keeps_qualified_verdicts_and_bounded_sections,
-                               a_guide_with_only_steps_after_the_merge_lists_them, says_when_the_guide_has_no_steps_or_cannot_be_read,
+                               a_guide_with_only_steps_after_the_merge_lists_them, a_step_that_waits_or_is_waived_says_so_with_its_date,
+                               says_when_the_guide_has_no_steps_or_cannot_be_read,
                                counts_findings_listed_under_their_label, a_missing_verify_or_review_fails_naming_it, turns_tabs_into_spaces,
                                a_long_unclosed_link_is_read_in_time, a_lenses_table_adds_no_entry)):
     base = tempfile.mkdtemp(prefix="agents-test-pr-validation-")

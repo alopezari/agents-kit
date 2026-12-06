@@ -110,7 +110,7 @@ def validation_lines(text):
 
 
 def checks_lines(text):
-    """One line per step of the checks guide: its latest PASS or FAIL with that table's date, else who runs it."""
+    """One line per step of the checks guide: its latest PASS, FAIL, WAITING or WAIVED with that table's date, else who runs it."""
     steps = review_stamp.guide_steps(text)
     if not steps:
         return ["- Checks guide: no steps."]

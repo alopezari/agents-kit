@@ -512,10 +512,9 @@ def notes_mode(path):
     return "investigation" if len(text) <= REPORT_LIMIT and is_investigation(text.replace("\r\n", "\n")) else "change"
 
 
-def result_table(lines, results=RESULTS):
-    """(index in lines, column names, cells, result) for each row whose Result is one of results, of the tables in lines
-    that have Result and Evidence columns."""
-    word = re.compile(r"[*_]*(?:(" + "|".join(map(re.escape, results)) + r")\b)?")
+def table_rows(lines):
+    """(index in lines, column names, cells) for each row with a Result cell, of the tables in lines that have Result and
+    Evidence columns."""
     names = None
     for index, line in enumerate(lines):
         cells = table_cells(line)
@@ -524,9 +523,22 @@ def result_table(lines, results=RESULTS):
         elif {"Result", "Evidence"} <= {c.strip("*_") for c in cells}:
             names = [c.strip("*_") for c in cells]
         elif names and len(cells) > names.index("Result"):
-            result = word.match(cells[names.index("Result")]).group(1)
-            if result:
-                yield index, names, cells, result
+            yield index, names, cells
+
+
+def result_word(results):
+    """Matches a result cell's leading word, emphasis allowed: group 1 is the word, when it is one of results."""
+    return re.compile(r"[*_]*(?:(" + "|".join(map(re.escape, results)) + r")\b)?")
+
+
+def result_table(lines, results=RESULTS):
+    """(index in lines, column names, cells, result) for each row whose Result is one of results, of the tables in lines
+    that have Result and Evidence columns."""
+    word = result_word(results)
+    for index, names, cells in table_rows(lines):
+        result = word.match(cells[names.index("Result")]).group(1)
+        if result:
+            yield index, names, cells, result
 
 
 def result_rows(lines, evidence):
@@ -548,11 +560,33 @@ def result_rows(lines, evidence):
 
 
 GUIDE_STEP = r"([MSP]\d+)[a-z]*\b"  # S: a step before the merge in a guide from before checks-guide; M3a: a sub-step of M3
+# WAITING: a step after the merge that waits on a later event, named in its Evidence; WAIVED: optional, or the owner's.
+GUIDE_RESULTS = RESULTS + ("WAITING", "WAIVED")
+GUIDE_ORDER = ("FAIL", "NOT RUN", "WAITING", "WAIVED", "PASS")  # how a step's sub-steps add up: the first one any has
+
+
+def guide_rows(text):
+    """(its table's heading, row id (P2 or P2b), step (P2), result, the row as a Step | Result | Evidence line) for each
+    row of a checks guide's results tables that gives a step a result, in order, so the last one of a row id is its
+    latest. Every results table counts, ship's `## Results after the deploy` too."""
+    word = result_word(GUIDE_RESULTS)
+    for heading, table in re.findall(r"^(## Results[^\n]*)\n?(.*?)(?=^## |\Z)", text, re.M | re.S):
+        for _, names, cells in table_rows(table.splitlines()):
+            step, cell = re.match(r"[*_]*(" + GUIDE_STEP + ")", cells[0]), cells[names.index("Result")]
+            if not step or not re.search(r"\w", cell):
+                continue
+            # Any other word (PENDING) asks for the step again, so it replaces an earlier result; a later NOT RUN too.
+            result = word.match(cell).group(1) or "NOT RUN"
+            evidence = cells[names.index("Evidence")] if len(cells) > names.index("Evidence") else ""
+            if result in ("WAITING", "WAIVED") and not has_reason(evidence):  # the event, or whose step it is, is the point
+                result = "NOT RUN"
+            yield heading, step.group(1), step.group(2), result, f"| {cells[0]} | {cell} | {evidence} |"
 
 
 def guide_steps(text):
-    """{step: {"name", "owner": "agent" or "you", "result": "PASS", "FAIL" or None, "date": " (<date>)" or ""}} for each
-    step of a checks guide, its result the latest one its results tables give, None while it has none to stand on."""
+    """{step: {"name", "owner": "agent" or "you", "result": "PASS", "FAIL", "WAITING", "WAIVED" or None, "date":
+    " (<date>)" or ""}} for each step of a checks guide, its result the latest one its results tables give, None while
+    it has none to stand on."""
     steps, declared = {}, {}  # declared: the sub-steps given a heading of their own (### P2a, ### P2b)
     # A step ends at the next heading of any level; a results table only at the next `## `, past its own lines.
     for step, sub, name, body in re.findall(r"^### ([MSP]\d+)([a-z]*)\b\.?[ \t]*([^\n]*)\n?(.*?)(?=^##|\Z)", text, re.M | re.S):
@@ -560,19 +594,15 @@ def guide_steps(text):
         steps[step] = {"name": name.strip(), "owner": "agent" if where else "you", "result": None, "date": ""}
         if sub:
             declared.setdefault(step, set()).add(step + sub)
-    # Every results table counts, ship's `## Results after the deploy` too; a later NOT RUN asks for the step again.
     rows, dates = {}, {}  # the latest result of each row (P2 or its sub-step P2b), and each step's latest table
-    for heading, table in re.findall(r"^## Results([^\n]*)\n?(.*?)(?=^## |\Z)", text, re.M | re.S):
+    for heading, row, step, result, _ in guide_rows(text):
         when = re.search(r"\(([^)]*)\)", heading)
-        for first, result, *_ in result_rows(table.splitlines(), None):
-            step = re.match(r"[*_]*(" + GUIDE_STEP + ")", first)
-            if step:
-                rows.setdefault(step.group(2), {})[step.group(1)] = result
-                dates[step.group(2)] = f" ({when.group(1)})" if when else ""
+        rows.setdefault(step, {})[row] = result
+        dates[step] = f" ({when.group(1)})" if when else ""
     for step, found in rows.items():  # a step's sub-steps add up: any FAIL fails it, any NOT RUN or none leaves it to run
         if step not in found:
             found.update({sub: "NOT RUN" for sub in declared.get(step, ()) if sub not in found})
-        result = next(r for r in ("FAIL", "NOT RUN", "PASS") if r in found.values())
+        result = next(r for r in GUIDE_ORDER if r in found.values())
         info = steps.setdefault(step, {"name": "", "owner": "you"})
         info["result"], info["date"] = (None, "") if result == "NOT RUN" else (result, dates[step])
     return steps

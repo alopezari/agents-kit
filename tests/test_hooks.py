@@ -2370,6 +2370,34 @@ def a_checks_guide_results_table_needs_no_expected_column(base):
     assert steps["M1"]["result"] == "PASS" and steps["P1"]["result"] == "FAIL", (done.stdout, done.stderr)
 
 
+def a_checks_guide_step_can_wait_or_be_waived(base):
+    code = (f"import json, sys; sys.path.insert(0, {H!r}); import review_stamp; text = sys.stdin.read(); "
+            "print(json.dumps([{s: i['result'] for s, i in review_stamp.guide_steps(text).items()}, "
+            "[row[1] for row in review_stamp.result_rows(text.splitlines(), None)]]))")
+
+    def read(rows, *later):
+        guide = "### P1. Load\n\n### P2. One run\n\n### P3. Publish\n" + "".join(
+            f"\n## Results (2026-12-0{n})\n\n| Step | Result | Evidence |\n|---|---|---|\n{table}" for n, table in enumerate((rows,) + later, 1))
+        done = subprocess.run(["python3", "-B", "-c", code], input=guide, capture_output=True, text=True)
+        assert done.returncode == 0, done.stderr
+        return json.loads(done.stdout)
+    steps, rows = read("| P1 | PASS | p1.txt |\n| P2 | WAITING | the next monthly run, 2027-01-01 |\n"
+                       "| P3 | **WAIVED** | publishing the site is the owner's step |\n")
+    assert steps == {"P1": "PASS", "P2": "WAITING", "P3": "WAIVED"}, steps
+    assert rows == ["PASS"], f"a validation report's rows stay PASS, FAIL and NOT RUN: {rows}"
+    steps, _ = read("| P1 | WAITING | |\n| P2 | WAIVED | - |\n| P3 | WAIVED | the owner's step |\n")
+    assert steps == {"P1": None, "P2": None, "P3": "WAIVED"}, f"a WAITING or WAIVED row that says no why reads as not run: {steps}"
+    steps, _ = read("| P1 | PASS | p1.txt |\n| P2 | WAITING | the next build |\n| P3 | PASS | p3.txt |\n", "| P1 | | |\n| P2 | | |\n")
+    assert steps == {"P1": "PASS", "P2": "WAITING", "P3": "PASS"}, f"a later row with no result changes nothing: {steps}"
+    sums = {"P1": ("WAITING", "WAIVED"), "P2": ("WAIVED", "PASS"), "P3": ("WAITING", "NOT RUN")}
+    steps, _ = read("".join(f"| {step}{sub} | {result} | e{step}{sub} |\n" for step, results in sums.items()
+                            for sub, result in zip("ab", results)))
+    assert steps == {"P1": "WAITING", "P2": "WAIVED", "P3": None}, f"sub-steps add up NOT RUN, WAITING, WAIVED, PASS: {steps}"
+    steps, _ = read("| P1a | FAIL | p1a.txt |\n| P1b | WAITING | the next build |\n| P2 | PASS | p2.txt |\n| P3 | WAITING | the next build |\n",
+                    "| P2 | PENDING | waits for the next review |\n| P3 | PENDING | after the install |\n")
+    assert steps == {"P1": "FAIL", "P2": None, "P3": None}, f"a later PENDING row replaces a PASS or a WAITING: {steps}"
+
+
 def probe_environment(repo, *probes, path=None):
     """(the record bin/evidence-env prints in repo, with the repo's environment file listing probes, its seconds, the
     children's CPU seconds)."""
@@ -3563,6 +3591,23 @@ def evidence_needs_a_branch(base):
     git(repo, "switch", "-q", "trunk")
     on_branch = subprocess.run([reports, "path", "evidence"], cwd=repo, capture_output=True, text=True)
     assert on_branch.returncode == 0 and on_branch.stdout.strip() == named.stdout.strip(), on_branch
+
+
+def the_watch_list_is_one_per_repository(base):
+    repo = new_repo(base, "shop")
+    reports = os.path.expanduser("~/.agents/bin/reports")
+    expected = os.path.join(os.path.realpath(repo), ".git", "agents", "watch-shop")
+    wt = os.path.join(base, "shop-feature")
+    git(repo, "worktree", "add", "-q", "-b", "feat/x", wt, "trunk")
+    for name, cwd in (("the main checkout", repo), ("a worktree on another branch", wt)):
+        git(cwd, "switch", "-q", "--detach")
+        out = subprocess.run([reports, "path", "watch"], cwd=cwd, capture_output=True, text=True)
+        assert out.returncode == 0 and out.stdout == expected + "\n", (name, "detached", out)
+        git(cwd, "switch", "-q", "-")
+        out = subprocess.run([reports, "path", "watch"], cwd=cwd, capture_output=True, text=True)
+        assert out.returncode == 0 and out.stdout == expected + "\n", (name, out)
+    named = subprocess.run([reports, "--branch", "feat/x", "path", "watch", "verify"], cwd=repo, capture_output=True, text=True)
+    assert named.returncode == 0 and named.stdout.splitlines()[0] == expected, named
 
 
 def report_paths_asks_one_reports_process_for_all_kinds(base):
@@ -6607,7 +6652,7 @@ TESTS = [a_stacked_branch_is_measured_against_its_parent, a_phase_line_switches_
          a_plain_request_approves_a_database_statement_for_that_turn, a_message_asking_to_merge_approves_gh_pr_merge_for_that_turn,
          a_message_asking_to_push_approves_that_protected_branch, a_first_push_to_an_empty_remote_needs_no_approval, guard_mcp_logs_browser_mcp, pr_gate_review_and_validation, validate_stamp_refuses_empty_recordings, validate_stamp_needs_a_video_per_check, validate_stamp_checks_criteria_coverage, validate_stamp_needs_a_readable_spec, validate_stamp_checks_test_types, validate_stamp_refuses_failed_lookups, evidence_records_the_code_fingerprint, validate_stamp_needs_a_full_suite_run,
          validate_stamp_refuses_a_suite_run_that_doesnt_count, validate_stamp_suite_overlay_edge_cases,
-          stamps_survive_merging_the_default_branch, validate_stamp_needs_evidence, validate_stamp_refuses_stale_evidence, validate_stamp_requires_an_expected_result, a_checks_guide_results_table_needs_no_expected_column, evidence_env_records_the_environment, evidence_env_survives_probes_that_fail_hang_or_flood, evidence_env_keeps_its_bounds, validate_stamp_needs_a_current_environment_record, unrun_checks_never_hold_the_pr, pr_gate_follows_worktrees, guard_fails_closed, the_pr_gate_launches_few_processes, the_pr_gate_answers_with_slow_git, the_pr_gate_reads_renamed_and_legacy_stamps, a_stamp_check_past_the_budget_denies, a_stamp_check_exiting_above_one_denies, a_stamp_check_killed_by_a_signal_denies, a_stamp_check_printing_nothing_denies, a_stamp_check_answer_cut_short_denies, a_stamp_check_answer_the_guard_does_not_expect_denies, a_stamp_step_that_could_not_tell_denies, a_target_check_that_could_not_tell_denies, the_pr_gate_measures_the_change_again_after_moving_its_files, the_pr_gate_measures_the_change_again_after_a_rename_alone, the_pr_gate_measures_the_change_again_after_a_move_alone, what_the_gate_remembers_tells_writes_and_directories_apart, importers_of_the_stamp_tool_see_no_memo, codex_pr_commands_name_their_checkout, reports_survive_worktree_removal, reports_brief_gives_one_line_per_report, reports_reads_another_branch, report_paths_asks_one_reports_process_for_all_kinds, evidence_needs_a_branch, overlay_found_from_worktree_with_another_name, overlay_edited_while_it_runs_still_runs_as_it_started, stop_catches_leftovers_in_worktree, stop_checks_edits_after_its_directory_is_removed, stop_skips_a_checkout_removed_while_checked, stop_starts_each_profile_after_turn, stop_never_waits_for_profile_after_turn, stop_logs_an_after_turn_that_cannot_start, hook_log_names_the_suite_run_only_inside_one, stop_catches_committed_leftover,
+          stamps_survive_merging_the_default_branch, validate_stamp_needs_evidence, validate_stamp_refuses_stale_evidence, validate_stamp_requires_an_expected_result, a_checks_guide_results_table_needs_no_expected_column, a_checks_guide_step_can_wait_or_be_waived, evidence_env_records_the_environment, evidence_env_survives_probes_that_fail_hang_or_flood, evidence_env_keeps_its_bounds, validate_stamp_needs_a_current_environment_record, unrun_checks_never_hold_the_pr, pr_gate_follows_worktrees, guard_fails_closed, the_pr_gate_launches_few_processes, the_pr_gate_answers_with_slow_git, the_pr_gate_reads_renamed_and_legacy_stamps, a_stamp_check_past_the_budget_denies, a_stamp_check_exiting_above_one_denies, a_stamp_check_killed_by_a_signal_denies, a_stamp_check_printing_nothing_denies, a_stamp_check_answer_cut_short_denies, a_stamp_check_answer_the_guard_does_not_expect_denies, a_stamp_step_that_could_not_tell_denies, a_target_check_that_could_not_tell_denies, the_pr_gate_measures_the_change_again_after_moving_its_files, the_pr_gate_measures_the_change_again_after_a_rename_alone, the_pr_gate_measures_the_change_again_after_a_move_alone, what_the_gate_remembers_tells_writes_and_directories_apart, importers_of_the_stamp_tool_see_no_memo, codex_pr_commands_name_their_checkout, reports_survive_worktree_removal, reports_brief_gives_one_line_per_report, reports_reads_another_branch, the_watch_list_is_one_per_repository, report_paths_asks_one_reports_process_for_all_kinds, evidence_needs_a_branch, overlay_found_from_worktree_with_another_name, overlay_edited_while_it_runs_still_runs_as_it_started, stop_catches_leftovers_in_worktree, stop_checks_edits_after_its_directory_is_removed, stop_skips_a_checkout_removed_while_checked, stop_starts_each_profile_after_turn, stop_never_waits_for_profile_after_turn, stop_logs_an_after_turn_that_cannot_start, hook_log_names_the_suite_run_only_inside_one, stop_catches_committed_leftover,
           stop_falls_back_to_auto_verify, stop_continues_only_once, the_stop_message_forbids_working_around_a_check_and_names_no_heading,
           stop_flags_secrets_redacted, stop_flags_marked_override_only,
           stop_finds_override_in_primary_checkout_and_health_finds_it_later, verify_stamp_and_effort_nudge,

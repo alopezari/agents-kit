@@ -11,16 +11,21 @@ session may still work there). A worktree it can't inspect is kept. Then each lo
 origin/<default> and checked out nowhere is deleted, if it hasn't moved since, with the phases the user switched for it
 (`phase off … branch`) and the kit's files for it: its stamps, spec, reports, evidence and decision page, in .git/agents and
 $TMPDIR/agents-specs, also under the earlier names it was renamed from. A new branch of that name starts with every phase
-on and no reports. A branch whose checks guide has a step after the merge that hasn't passed, or can't be read, is kept
-with its files, as is one whose rename history can't be read. Prints one line per linked worktree and merged branch: what it removed, or why it kept it, exiting 1
+on and no reports. A branch whose checks guide has a step after the merge that failed or has no result, or can't be read,
+is kept with its files, as is one whose rename history can't be read. A step marked WAITING (it waits on a later event,
+named in its Evidence) or WAIVED (optional, or the owner's) doesn't hold it: before the branch goes, each WAITING step is
+written to the repository's watch list (`reports path watch`), one file per branch, tip and step, with the guide's step 0 and a copy of the evidence's checks/,
+for kit-ship to review at every ship after a merge (its part 2); a branch whose entry can't be written is kept with its files. Prints one line per linked worktree and merged branch: what it removed, or why it kept it, exiting 1
 when something it should have removed stays. --dry-run prints what it would do and changes nothing else.
 """
 import importlib.machinery
 import importlib.util
 import os
+import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 sys.dont_write_bytecode = True  # loading free-branch would leave bin/__pycache__ behind
@@ -106,29 +111,112 @@ def kit_files(root, repo, keys):
     return [path for path in found if os.path.lexists(path)]
 
 
-def unfinished_guide(root, repo, keys):
-    """Why the branch's checks guide asks to keep it: a step after the merge whose latest result isn't PASS, or the guide
-    can't be read. None when no guide does."""
+def read_guides(root, repo, keys):
+    """(why the branch's checks guide asks to keep it, or None, {(key, step): (guide, text)} for each step after the merge
+    marked WAITING, under the branch key its guide was written for): it asks to keep it when a step after the merge has no
+    PASS, WAITING or WAIVED as its latest result, or when the guide can't be read."""
+    waiting = {}
     for where in (os.path.join(root, "agents"), review_stamp.TMP_SPECS):
         for key in keys:
             # Guides written before checks-guide were named staging-guide: reports reads that one only without the other.
             for guide in [os.path.join(where, f"{kind}-{repo}-{key}.md") for kind in ("checks-guide", "staging-guide")]:
                 try:
                     with open(guide) as fh:
-                        steps = review_stamp.guide_steps(fh.read())
+                        text = fh.read()
+                    steps = review_stamp.guide_steps(text)
                     break
                 except FileNotFoundError as error:
                     if os.path.lexists(guide):  # a link to a guide that's gone: unknown, as an unreadable one
-                        return f"couldn't read its checks guide {guide}: {error}"
+                        return f"couldn't read its checks guide {guide}: {error}", {}
                     continue
                 except (OSError, UnicodeDecodeError) as error:  # unknown is never safe, a directory it can't search too
-                    return f"couldn't read its checks guide {guide}: {error}"
+                    return f"couldn't read its checks guide {guide}: {error}", {}
             else:
                 continue
-            pending = [step for step, info in steps.items() if step.startswith("P") and info["result"] != "PASS"]
+            after = {step: info["result"] for step, info in steps.items() if step.startswith("P")}
+            pending = [step for step, result in after.items() if result not in ("PASS", "WAITING", "WAIVED")]
             if pending:
-                return f"its checks guide {guide} has steps after the merge that haven't passed: {', '.join(pending)}"
-    return None
+                return f"its checks guide {guide} has steps after the merge that haven't passed: {', '.join(pending)}", {}
+            for step in after:
+                if after[step] == "WAITING":  # .git/agents' guide wins over $TMPDIR's copy of the same key
+                    waiting.setdefault((key, step), (guide, text))
+    return None, waiting
+
+
+def guide_sections(text, heading):
+    """Each section of a checks guide whose heading text matches the regex heading, verbatim to the next heading of its
+    level or higher."""
+    found, level = [], None
+    for line, fenced in review_stamp.outside_fences(text):
+        mark = None if fenced else re.match(r"(#+)\s+(.*)", line)
+        if mark and (level is None or len(mark.group(1)) <= level):
+            level = len(mark.group(1)) if re.match(heading, mark.group(2)) else None
+            if level:
+                found.append([])
+        if level:
+            found[-1].append(line)
+    return ["\n".join(lines).strip("\n") + "\n" for lines in found]
+
+
+def watch_entry(branch, oid, guide, text, step, evidence):
+    """The watch list's file for a WAITING step: the branch and its tip, the directory to run it with as EVIDENCE_DIR,
+    the guide's step 0, the step's sections and its latest results rows, each under the heading of its table."""
+    rows = {}  # each sub-step's latest row: (its table's heading, the row)
+    for heading, row, of, _, line in review_stamp.guide_rows(text):
+        if of == step:
+            rows[row] = (heading, line)
+    results = ""
+    for heading in dict.fromkeys(heading for heading, _ in rows.values()):
+        results += f"\n{heading}\n\n| Step | Result | Evidence |\n|---|---|---|\n"
+        results += "".join(line + "\n" for where, line in rows.values() if where == heading)
+    setup = guide_sections(text, r"(?:Step 0|[MSP]0)\b")
+    return (f"# Waiting: {step} of branch {branch}\n\nBranch {branch} at {oid}, merged and deleted; its checks guide was "
+            f"{guide}. Run it after step 0's exports with EVIDENCE_DIR={evidence}, set last, where a copy of the branch's "
+            f"evidence checks/ is kept when it had one.\n\n"
+            + "\n".join(setup + guide_sections(text, re.escape(step) + r"[a-z]*\b")) + results)
+
+
+def write_watch_entries(watch, branch, oid, waiting, evidence_of):
+    """Write a watch-list file for each WAITING step, and beside it a directory holding a copy of the checks/ in the
+    first of the evidence directories evidence_of(key) lists that has one, each whole or not at all: the paths it created. Raises OSError, having
+    removed the ones it created, when one can't be written."""
+    if not waiting:
+        return []
+    created = []
+    try:
+        os.makedirs(watch, exist_ok=True)
+        for (key, step), (guide, text) in waiting.items():
+            stem = os.path.join(watch, f"{key}-{oid[:12]}-{step}")
+            if not os.path.lexists(stem):
+                # built aside and renamed whole, so a run stopped halfway leaves no directory a retry takes as complete
+                building = tempfile.mkdtemp(dir=watch, prefix=".entry-")
+                try:
+                    for checks in (os.path.join(evidence, "checks") for evidence in evidence_of(key)):
+                        if os.path.isdir(checks):
+                            shutil.copytree(checks, os.path.join(building, "checks"), symlinks=True)
+                            break
+                    os.rename(building, stem)
+                except OSError:
+                    shutil.rmtree(building, ignore_errors=True)
+                    if not os.path.isdir(stem):  # else another run renamed its own, as whole, first
+                        raise
+                else:
+                    created.append(stem)
+            path = stem + ".md"
+            new = not os.path.lexists(path)
+            fh = tempfile.NamedTemporaryFile("w", dir=watch, prefix=".entry-", suffix=".md", delete=False)
+            try:
+                with fh:
+                    fh.write(watch_entry(branch, oid, guide, text, step, stem))
+                os.replace(fh.name, path)  # the same branch, tip and step again: the entry, never a second one
+            except OSError:
+                delete([fh.name])
+                raise
+            created += [path] if new else []
+    except OSError as error:
+        delete(created)
+        raise OSError(f"couldn't write its watch entry in {watch}: {error}") from error
+    return created
 
 
 def delete(paths):
@@ -145,9 +233,11 @@ def delete(paths):
     return problems
 
 
-def branch_line(done, branch, switches, files, problems):
+def branch_line(done, branch, switches, files, problems, watch, waiting):
     return (f"{done} branch {branch}{' and its phase switches' if switches else ''}"
-            f"{', and its files ' + ', '.join(files) if files else ''}{', but ' + '; '.join(problems) if problems else ''}")
+            f"{', and its files ' + ', '.join(files) if files else ''}"
+            f"{', moving its waiting steps ' + ', '.join(waiting) + ' to the watch list ' + watch if waiting else ''}"
+            f"{', but ' + '; '.join(problems) if problems else ''}")
 
 
 def main():
@@ -167,6 +257,7 @@ def main():
             print(f"prune-merged: couldn't fetch {default}, so nothing was removed: {error}", file=sys.stderr)
             return 1
         repo = review_stamp.repo_name_of(root)
+        watch = os.path.join(root, "agents", f"watch-{repo}")
         try:
             common, unnamed = phase_switches.checkout(os.getcwd())[2], None
         except (OSError, subprocess.SubprocessError, ValueError) as error:
@@ -208,7 +299,7 @@ def main():
                 print(f"kept branch {branch}: couldn't read its rename history to find its files: {error}")
                 failed = True
                 continue
-            unfinished = unfinished_guide(root, repo, keys)
+            unfinished, waiting = read_guides(root, repo, keys)
             if unfinished:
                 print(f"kept branch {branch}: {unfinished}")
                 continue
@@ -224,7 +315,14 @@ def main():
                 except (OSError, subprocess.SubprocessError) as error:
                     switched = False
                     problems.insert(0, f"couldn't check its phase switches: {error}")
-                print(branch_line("would delete", branch, switched, files, problems))
+                print(branch_line("would delete", branch, switched, files, problems, watch, [s for _, s in waiting]))
+                continue
+            try:
+                created_entries = write_watch_entries(watch, branch, oid, waiting, lambda key: [
+                    os.path.join(where, f"evidence-{repo}-{key}") for where in (os.path.join(root, "agents"), review_stamp.TMP_SPECS)])
+            except OSError as error:
+                print(f"kept branch {branch}: {error}")
+                failed = True
                 continue
             unfollowed = None
             if not unnamed:
@@ -236,7 +334,12 @@ def main():
                 # Only if it still points where --merged saw it: a branch moved since keeps its new commits.
                 git(root, "update-ref", "--no-deref", "-d", ref, oid)
             except GitFailed as error:
-                print(f"kept branch {branch}: {error}")
+                try:  # gone: another run deleted it, after writing these same entries, which stay for it
+                    git(root, "rev-parse", "--verify", "--quiet", ref)
+                    problems = delete(created_entries)  # its guide stays, so its entries would be written again
+                except GitFailed:
+                    problems = []
+                print(f"kept branch {branch}: {error}{', but ' + '; '.join(problems) if problems else ''}")
                 failed = True
                 continue
             problems = delete(files)
@@ -250,7 +353,8 @@ def main():
                         problems.insert(0, f"kept the phase switches of its earlier name: {unfollowed}")
                 except OSError as error:
                     problems.insert(0, f"kept its phase switches: {error}")
-            print(branch_line("deleted", branch, forgot, [path for path in files if not os.path.lexists(path)], problems))
+            print(branch_line("deleted", branch, forgot, [path for path in files if not os.path.lexists(path)], problems,
+                              watch, [s for _, s in waiting]))
             failed = failed or bool(problems)
     except GitFailed as error:
         print(f"prune-merged: {error}", file=sys.stderr)
