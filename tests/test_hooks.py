@@ -3760,6 +3760,10 @@ def reports_save_writes_a_check_script_into_the_evidence(base):
                                env={**os.environ, "EVIDENCE_DIR": guide_dir})
     assert elsewhere.stdout.strip() == os.path.join(guide_dir, "checks", "P1.sh"), \
         f"a guide's EVIDENCE_DIR is where its checks are saved, as bin/evidence records there: {elsewhere}"
+    empty = subprocess.run([reports, "save", "check", "P2.sh"], cwd=repo, input="echo P2\n", capture_output=True, text=True,
+                           env={**os.environ, "EVIDENCE_DIR": ""})
+    assert empty.returncode == 2 and "set but empty" in empty.stderr, \
+        f"an empty EVIDENCE_DIR is refused, as bin/evidence refuses it: {empty}"
 
 
 def reports_save_refuses_without_touching_the_old_file(base):
