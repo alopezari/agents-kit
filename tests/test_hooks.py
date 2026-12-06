@@ -3690,6 +3690,97 @@ def reports_reads_another_branch(base):
     assert run("--branch").returncode == 2, "--branch needs a name"
 
 
+def reports_save_writes_each_report_where_reports_path_reads_it(base):
+    main = new_repo(base, "main")
+    reports = os.path.expanduser("~/.agents/bin/reports")
+    wt = os.path.join(base, "wt")
+    git(main, "worktree", "add", "-q", "-b", "feat/save", wt, "trunk")
+
+    def run(*args, cwd=wt, stdin=None):
+        return subprocess.run([reports, *args], cwd=cwd, input=stdin, capture_output=True, text=True)
+    draft = os.path.join(base, "draft.md")
+    for kind in ("review", "validation", "checks-guide", "follow-pr", "pr-body", "decision-notes"):
+        text = f"# {kind}\n\nline — with “quotes” and $HOME\n"
+        open(draft, "w").write(text)
+        saved = run("save", kind, draft)
+        assert saved.returncode == 0, (kind, saved.stderr)
+        assert saved.stdout.strip() == run("path", kind).stdout.strip(), (kind, saved.stdout)
+        assert open(saved.stdout.strip()).read() == text, kind
+        assert run("path", kind, cwd=main).stdout.strip() != saved.stdout.strip(), \
+            "the main checkout's own branch has its own file"
+    piped = run("save", "review", stdin="# From stdin\n")
+    assert piped.returncode == 0 and open(piped.stdout.strip()).read() == "# From stdin\n", piped
+    assert os.path.realpath(piped.stdout.strip()).startswith(os.path.realpath(os.path.join(main, ".git", "agents"))), \
+        f"a linked worktree saves into the shared git dir: {piped.stdout}"
+    assert run("--branch", "feat/save", "path", "review", cwd=main).stdout.strip() == piped.stdout.strip(), \
+        "the main checkout reads the file the worktree saved"
+    spec = run("save", "spec", stdin="# feat/save: the spec\n")
+    path_sh = subprocess.run([os.path.expanduser("~/.agents/skills/kit-spec/path.sh")], cwd=wt, capture_output=True, text=True)
+    assert spec.returncode == 0 and spec.stdout.strip() == path_sh.stdout.strip(), (spec, path_sh.stdout)
+    assert open(spec.stdout.strip()).read() == "# feat/save: the spec\n"
+    legacy = os.path.join(os.path.dirname(piped.stdout.strip()), "staging-guide-main-feat~save.md")
+    os.remove(run("path", "checks-guide").stdout.strip())
+    open(legacy, "w").write("# Old guide\n")
+    guide = run("save", "checks-guide", stdin="# Guide with results\n")
+    assert guide.stdout.strip() == legacy and open(legacy).read() == "# Guide with results\n", \
+        f"a branch with only a staging-guide keeps saving the file it reads: {guide}"
+
+
+def reports_save_writes_a_check_script_into_the_evidence(base):
+    repo = new_repo(base, "shop")
+    reports = os.path.expanduser("~/.agents/bin/reports")
+    git(repo, "switch", "-q", "-c", "feat/check")
+
+    def run(*args, stdin=None):
+        return subprocess.run([reports, *args], cwd=repo, input=stdin, capture_output=True, text=True)
+    saved = run("save", "check", "A1.sh", stdin="#!/bin/bash\necho PASS\n")
+    evidence = run("path", "evidence").stdout.strip()
+    assert saved.returncode == 0 and saved.stdout.strip() == os.path.join(evidence, "checks", "A1.sh"), saved
+    assert os.access(saved.stdout.strip(), os.X_OK), "a check script is run by its path"
+    assert subprocess.run([saved.stdout.strip()], capture_output=True, text=True).stdout == "PASS\n"
+    for name in ("../A1.sh", "sub/A1.sh", ".hidden", "..", "", "A 1.sh"):
+        refused = run("save", "check", name, stdin="echo x\n")
+        assert refused.returncode == 2 and refused.stderr and not refused.stdout, (name, refused)
+    assert sorted(os.listdir(os.path.join(evidence, "checks"))) == ["A1.sh"], "a refused name writes nothing"
+
+
+def reports_save_refuses_without_touching_the_old_file(base):
+    repo = new_repo(base, "shop")
+    reports = os.path.expanduser("~/.agents/bin/reports")
+    git(repo, "switch", "-q", "-c", "feat/keep")
+
+    def run(*args, stdin=None):
+        return subprocess.run([reports, *args], cwd=repo, input=stdin, capture_output=True, text=True)
+    review = run("save", "review", stdin="# The review\n").stdout.strip()
+    for args, stdin in [(("save", "review"), ""), (("save", "review", os.path.join(base, "missing.md")), None),
+                        (("save", "verify"), "# x\n"), (("save", "evidence"), "# x\n"), (("save",), "# x\n"),
+                        (("save", "review", "a.md", "b.md"), "# x\n")]:
+        refused = run(*args, stdin=stdin)
+        assert refused.returncode != 0 and refused.stderr, (args, refused)
+        assert open(review).read() == "# The review\n", f"{args} changed the saved review"
+    git(repo, "switch", "-q", "-c", "feat/other")
+    other = run("save", "review", stdin="# Other branch\n").stdout.strip()
+    git(repo, "switch", "-q", "feat/keep")
+    refused = run("--branch", "feat/other", "save", "review", stdin="# x\n")
+    assert refused.returncode == 2 and refused.stderr and open(other).read() == "# Other branch\n", refused
+    run("save", "spec", stdin="# feat/keep: spec\n")  # an existing spec keeps the reports where they are
+    os.chmod(os.path.dirname(review), 0o555)
+    try:
+        refused = run("save", "review", stdin="# New review\n")
+    finally:
+        os.chmod(os.path.dirname(review), 0o755)
+    assert refused.returncode != 0 and refused.stderr and open(review).read() == "# The review\n", \
+        f"a store it can't write leaves the old report: {refused}"
+    git(repo, "switch", "-q", "--detach")
+    for kind in ("pr-body", "decision-notes"):
+        refused = run("save", kind, stdin="# x\n")
+        assert refused.returncode == 2 and "needs a branch" in refused.stderr, (kind, refused)
+    refused = run("save", "check", "A1.sh", stdin="echo x\n")
+    assert refused.returncode == 2 and "needs a branch" in refused.stderr, refused
+    leftovers = [name for name in os.listdir(os.path.dirname(review)) if not name.endswith(".md") and name != "evidence-shop-feat~keep"]
+    assert not [name for name in leftovers if "tmp" in name or name.startswith(".")], f"no temporary files left: {leftovers}"
+
+
 def stop_suggests_a_fresh_session_once_the_pr_is_open(base):
     repo = new_repo(base)
     git(repo, "switch", "-q", "-c", "feat/big")
@@ -6652,7 +6743,7 @@ TESTS = [a_stacked_branch_is_measured_against_its_parent, a_phase_line_switches_
          a_plain_request_approves_a_database_statement_for_that_turn, a_message_asking_to_merge_approves_gh_pr_merge_for_that_turn,
          a_message_asking_to_push_approves_that_protected_branch, a_first_push_to_an_empty_remote_needs_no_approval, guard_mcp_logs_browser_mcp, pr_gate_review_and_validation, validate_stamp_refuses_empty_recordings, validate_stamp_needs_a_video_per_check, validate_stamp_checks_criteria_coverage, validate_stamp_needs_a_readable_spec, validate_stamp_checks_test_types, validate_stamp_refuses_failed_lookups, evidence_records_the_code_fingerprint, validate_stamp_needs_a_full_suite_run,
          validate_stamp_refuses_a_suite_run_that_doesnt_count, validate_stamp_suite_overlay_edge_cases,
-          stamps_survive_merging_the_default_branch, validate_stamp_needs_evidence, validate_stamp_refuses_stale_evidence, validate_stamp_requires_an_expected_result, a_checks_guide_results_table_needs_no_expected_column, a_checks_guide_step_can_wait_or_be_waived, evidence_env_records_the_environment, evidence_env_survives_probes_that_fail_hang_or_flood, evidence_env_keeps_its_bounds, validate_stamp_needs_a_current_environment_record, unrun_checks_never_hold_the_pr, pr_gate_follows_worktrees, guard_fails_closed, the_pr_gate_launches_few_processes, the_pr_gate_answers_with_slow_git, the_pr_gate_reads_renamed_and_legacy_stamps, a_stamp_check_past_the_budget_denies, a_stamp_check_exiting_above_one_denies, a_stamp_check_killed_by_a_signal_denies, a_stamp_check_printing_nothing_denies, a_stamp_check_answer_cut_short_denies, a_stamp_check_answer_the_guard_does_not_expect_denies, a_stamp_step_that_could_not_tell_denies, a_target_check_that_could_not_tell_denies, the_pr_gate_measures_the_change_again_after_moving_its_files, the_pr_gate_measures_the_change_again_after_a_rename_alone, the_pr_gate_measures_the_change_again_after_a_move_alone, what_the_gate_remembers_tells_writes_and_directories_apart, importers_of_the_stamp_tool_see_no_memo, codex_pr_commands_name_their_checkout, reports_survive_worktree_removal, reports_brief_gives_one_line_per_report, reports_reads_another_branch, the_watch_list_is_one_per_repository, report_paths_asks_one_reports_process_for_all_kinds, evidence_needs_a_branch, overlay_found_from_worktree_with_another_name, overlay_edited_while_it_runs_still_runs_as_it_started, stop_catches_leftovers_in_worktree, stop_checks_edits_after_its_directory_is_removed, stop_skips_a_checkout_removed_while_checked, stop_starts_each_profile_after_turn, stop_never_waits_for_profile_after_turn, stop_logs_an_after_turn_that_cannot_start, hook_log_names_the_suite_run_only_inside_one, stop_catches_committed_leftover,
+          stamps_survive_merging_the_default_branch, validate_stamp_needs_evidence, validate_stamp_refuses_stale_evidence, validate_stamp_requires_an_expected_result, a_checks_guide_results_table_needs_no_expected_column, a_checks_guide_step_can_wait_or_be_waived, evidence_env_records_the_environment, evidence_env_survives_probes_that_fail_hang_or_flood, evidence_env_keeps_its_bounds, validate_stamp_needs_a_current_environment_record, unrun_checks_never_hold_the_pr, pr_gate_follows_worktrees, guard_fails_closed, the_pr_gate_launches_few_processes, the_pr_gate_answers_with_slow_git, the_pr_gate_reads_renamed_and_legacy_stamps, a_stamp_check_past_the_budget_denies, a_stamp_check_exiting_above_one_denies, a_stamp_check_killed_by_a_signal_denies, a_stamp_check_printing_nothing_denies, a_stamp_check_answer_cut_short_denies, a_stamp_check_answer_the_guard_does_not_expect_denies, a_stamp_step_that_could_not_tell_denies, a_target_check_that_could_not_tell_denies, the_pr_gate_measures_the_change_again_after_moving_its_files, the_pr_gate_measures_the_change_again_after_a_rename_alone, the_pr_gate_measures_the_change_again_after_a_move_alone, what_the_gate_remembers_tells_writes_and_directories_apart, importers_of_the_stamp_tool_see_no_memo, codex_pr_commands_name_their_checkout, reports_survive_worktree_removal, reports_brief_gives_one_line_per_report, reports_reads_another_branch, reports_save_writes_each_report_where_reports_path_reads_it, reports_save_writes_a_check_script_into_the_evidence, reports_save_refuses_without_touching_the_old_file, the_watch_list_is_one_per_repository, report_paths_asks_one_reports_process_for_all_kinds, evidence_needs_a_branch, overlay_found_from_worktree_with_another_name, overlay_edited_while_it_runs_still_runs_as_it_started, stop_catches_leftovers_in_worktree, stop_checks_edits_after_its_directory_is_removed, stop_skips_a_checkout_removed_while_checked, stop_starts_each_profile_after_turn, stop_never_waits_for_profile_after_turn, stop_logs_an_after_turn_that_cannot_start, hook_log_names_the_suite_run_only_inside_one, stop_catches_committed_leftover,
           stop_falls_back_to_auto_verify, stop_continues_only_once, the_stop_message_forbids_working_around_a_check_and_names_no_heading,
           stop_flags_secrets_redacted, stop_flags_marked_override_only,
           stop_finds_override_in_primary_checkout_and_health_finds_it_later, verify_stamp_and_effort_nudge,

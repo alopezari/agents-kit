@@ -20,7 +20,7 @@ When `~/.agents/bin/phase switches` lists `spec`, the user switched this phase o
 
 ## 2. Write the spec
 
-Save it where the review will find it, outside the working tree (the script handles sandboxes where `.git` is read-only):
+Save it where the review will find it, outside the working tree, with `~/.agents/bin/reports save spec <file>` (write it anywhere first, or pipe it in), and save each later edit the same way: a harness that isolates the session in a worktree refuses its own file tools there. It saves to the path this script prints, which handles sandboxes where `.git` is read-only:
 
 ```bash
 spec="$(~/.agents/skills/kit-spec/path.sh)"

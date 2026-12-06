@@ -357,6 +357,8 @@ reports path pr-body                             where kit-ship and kit-follow-p
 reports path decision-notes                      where kit-ship saves its decision notes for the decision page; left out of the listings
 reports path evidence                            the directory (created) for validation evidence: outputs, screenshots; needs a branch, as pr-body does
 reports path watch                               the repository's watch list, one per repository from any checkout: the steps after the merge prune-merged moved there while they wait, which kit-ship reviews at every ship after a merge; absent while it holds none
+reports save <kind> [<file>]                     saves the file (stdin without one) where `reports path <kind>` points, for review, validation, checks-guide, follow-pr, pr-body and decision-notes, or the spec where kit-spec/path.sh points, and prints that path
+reports save check <name> [<file>]               saves a validation check's script, executable, in the evidence directory's checks/
 reports html                                     writes the branch's decision page (bin/decision-report) next to its reports and prints its path; the investigation page when the decision notes hold a `Mode: investigation` line
 reports                                          every report that exists, with its path, the evidence, the phases off
 reports brief                                    the phase and one line per report, to pick a branch up in a new session; an investigation adds `mode: investigation` and counts its findings: `findings: <n> Supports, <n> Refutes, <n> Inconclusive, <n> NOT RUN`, then `<n> as expected, <n> not as expected` for PASS and FAIL rows

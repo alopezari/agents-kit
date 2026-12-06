@@ -842,7 +842,7 @@ test('the validate runner runs checks on Sonnet, writes no edits to the repo and
   expect(runner.prompt).toContain('outside the working tree')
   expect(runner.prompt).toContain('`~/.agents/bin/evidence-video [--replay] --check <text>')
   expect(runner.prompt).toContain('plus 270 seconds')
-  expect(runner.prompt).toContain('write in `$EV/checks/`')
+  expect(runner.prompt).toContain('save in `$EV/checks/` with `~/.agents/bin/reports save check <id>.sh <file>`')
   expect(runner.description).toContain('`$EV/checks/`')
   expect(runner.prompt).toContain('report its id, exit code, log and video\nand the output line')
   expect(runner.prompt).toContain('never a PASS or FAIL')
@@ -859,6 +859,7 @@ test('the PR description is written on Sonnet from the kit-write-pr-description 
   expect(writer.prompt).toContain('`~/.agents/bin/pr-validation`')
   expect(writer.prompt).toContain('the spec the spawn\nprompt names')
   expect(writer.prompt).toContain('body file')
+  expect(writer.prompt).toContain('`~/.agents/bin/reports save pr-body <file>`')
   expect(writer.prompt).toContain('never open')
 })
 
