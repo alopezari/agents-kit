@@ -5423,6 +5423,17 @@ def the_test_map_draws_one_row_per_layer_with_named_chips(base):
         assert f'id="{chip}"' in markup, f"chip {chip} links to nothing"
 
 
+def a_step_that_waits_or_is_waived_reads_so_not_to_do(base):
+    repo, _, gh = ready_branch(base)
+    report_edit(repo, "checks-guide", "- **If not:** page the cart owner.\n",
+                "- **If not:** page the cart owner.\n\n### P2. Publish the site\n- **Where:** you\n\n"
+                "## Results after the deploy (2026-12-06)\n\n| Step | Result | Evidence |\n|---|---|---|\n"
+                "| P1 | WAITING | an hour of traffic after the deploy |\n| P2 | WAIVED | publishing is the owner's step |\n")
+    drawn = test_map(generate(repo, base, gh)[1])
+    assert drawn["By hand"][1:] == [("s", "todo-P1", "Waiting", "Watch the error log", "P1"), ("s", "todo-P2", "Waived", "Publish the site", "P2")], \
+        drawn["By hand"]
+
+
 def the_review_matrix_counts_each_lens_and_says_unknown(base):
     repo, _, gh = ready_branch(base)
     rows = review_matrix(generate(repo, base, gh)[1])
@@ -5598,7 +5609,7 @@ def the_verdict_shows_eight_chips_then_a_count(base):
 
 DIAGRAM_TESTS = (the_rail_reads_each_phase_from_its_source, the_rail_never_shows_skipped_or_unread_work_as_passed, criterion_links_land_when_the_coverage_table_does_not_fit,
                  the_verdict_lists_each_reason_as_a_chip_led_by_its_name, the_cards_keep_stability_experience_and_undo_short,
-                 the_cut_blocks_are_gone_and_the_absences_that_matter_stay, the_test_map_draws_one_row_per_layer_with_named_chips,
+                 the_cut_blocks_are_gone_and_the_absences_that_matter_stay, the_test_map_draws_one_row_per_layer_with_named_chips, a_step_that_waits_or_is_waived_reads_so_not_to_do,
                  the_review_matrix_counts_each_lens_and_says_unknown, the_regression_matrix_chips_a_check_with_a_result,
                  before_and_after_are_paired_only_when_recorded, a_criterion_is_shown_by_its_text, both_themes_follow_the_system,
                  the_rail_agrees_with_the_verdict_on_a_guide_step_the_ac_column_and_the_spec_switch,

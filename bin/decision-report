@@ -535,7 +535,7 @@ def state(word, tone):
 # A chip context uses the chip tones, a check block the .res tones, the others the state tones; a finding is never passed or failed.
 RESULT_LOOKS = {
     "check chip": {"PASS": ("p", "Passed"), "FAIL": ("f", "Failed"), "NOT RUN": ("s", "Not run"), None: ("s", "Not counted")},
-    "step chip": {"PASS": ("p", "Passed"), "FAIL": ("f", "Failed"), None: ("s", "To do")},
+    "step chip": {"PASS": ("p", "Passed"), "FAIL": ("f", "Failed"), "WAITING": ("s", "Waiting"), "WAIVED": ("s", "Waived"), None: ("s", "To do")},
     "check block": {"PASS": ("ok", "Passed"), "FAIL": ("fail", None), None: ("dim", None)},
     "check actual": {"PASS": (None, "As expected."), "NOT RUN": (None, "Did not run."), None: (None, "")},
     "state": {"PASS": ("ok", None), "FAIL": ("need", None), None: ("dim", None)},
