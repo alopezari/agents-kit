@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """What happened to my merged pull requests, before the kit and since, for the monthly job.
 
-Usage: outcomes.py SINCE_ISO SESSIONS.json OUTPUT.json
+Usage: outcomes.py SINCE_ISO SESSIONS.json OUTPUT.json [UNTIL_ISO]
+
+UNTIL_ISO ends the fetch (tomorrow when left out); cut-effect.py's window passes it.
 
 Per merged PR, from GitHub (github.com plus any host a profile lists in review-mining/hosts.txt):
   review_threads      inline review threads started by a person other than me
@@ -120,10 +122,7 @@ def parse_time(value):
 def my_merged_prs(host, start, end):
     raw = gh(host, "search", "prs", "--author=@me", "--merged", "--merged-at", f"{start}..{end}",
              "--limit", str(SEARCH_LIMIT), "--json", "repository,number")
-    found = [(pr["repository"]["nameWithOwner"], pr["number"]) for pr in json.loads(raw or "[]")]
-    if len(found) == SEARCH_LIMIT:
-        print(f"warning: {host} {start}..{end} hit the {SEARCH_LIMIT} search limit; older PRs are missing", file=sys.stderr)
-    return found
+    return [(pr["repository"]["nameWithOwner"], pr["number"]) for pr in json.loads(raw or "[]")]
 
 
 def pr_metrics(me, node):
@@ -199,6 +198,8 @@ def fetch_window(start, end, now, errors):
         try:
             me = json.loads(gh(host, "api", "user"))["login"]
             found = my_merged_prs(host, start, end)
+            if len(found) >= SEARCH_LIMIT:
+                errors.append(f"{host} {start}..{end}: the search returned {SEARCH_LIMIT} PRs, its limit; some are missing")
             details = pr_details(host, me, found, errors)
             add_follow_ups(host, details, now, errors)
             prs += details
@@ -575,13 +576,14 @@ def summarize(prs):
 
 
 def main():
-    if len(sys.argv) != 4:
+    if len(sys.argv) not in (4, 5):
         print(__doc__)
         return 1
     since, sessions_path, output = sys.argv[1][:10], sys.argv[2], sys.argv[3]
     now = datetime.now(timezone.utc)
     # GitHub's merged:A..B is inclusive and dated in UTC; tomorrow keeps today's merges in any timezone.
     tomorrow = f"{now + timedelta(days=1):%Y-%m-%d}"
+    until = sys.argv[4][:10] if len(sys.argv) == 5 else tomorrow
     baseline_start = f"{parse_time(KIT_START + 'T00:00:00Z') - timedelta(days=30 * BASELINE_MONTHS):%Y-%m-%d}"
     errors = []
 
@@ -598,7 +600,7 @@ def main():
 
     window_start = max(since, KIT_START)
     signals_start = max(f"{parse_time(since + 'T00:00:00Z') - timedelta(days=FOLLOW_UP_DAYS):%Y-%m-%d}", KIT_START)
-    with_earlier = fetch_window(signals_start, tomorrow, now, errors)
+    with_earlier = fetch_window(signals_start, until, now, errors)
     try:
         sessions = json.load(open(sessions_path))
     except (OSError, ValueError) as error:
@@ -615,8 +617,8 @@ def main():
               "follow_up_days": FOLLOW_UP_DAYS, "errors": errors,
               "summary": {"baseline": summarize(baseline["prs"]), "since_kit": summarize(kit)},
               "signals": summarize_signals(with_earlier), "merge_shadow": merge_shadow,
-              "baseline_window": baseline["window"], "window": [window_start, tomorrow],
-              "signals_window": [signals_start, tomorrow],
+              "baseline_window": baseline["window"], "window": [window_start, until],
+              "signals_window": [signals_start, until],
               "prs": [{k: v for k, v in p.items() if k != "files"} for p in kit],
               # Merged before SINCE: the signals block reads them, so the monthly prompt can judge their candidates.
               "earlier_prs": [{k: v for k, v in p.items() if k != "files"} for p in with_earlier if p not in kit]}

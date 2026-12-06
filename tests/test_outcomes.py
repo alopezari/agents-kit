@@ -568,6 +568,42 @@ def the_prompt_asks_for_the_merge_shadow_section(base):
     assert 'kind "merge-shadow"' in prompt, "the inputs never describe the merge-shadow lines"
 
 
+def until_bounds_the_fetch_and_a_capped_search_is_an_error(base):
+    """The cut measurement's second run passes an end date; a search that returns the cap is a failed read, not a
+    complete month."""
+    names = ("fetch_window", "BASELINE_CACHE", "QUALITY_LOG", "gh", "github_hosts", "pr_details", "add_follow_ups")
+    real = {name: getattr(outcomes, name) for name in names}, sys.argv
+    outcomes.QUALITY_LOG = os.path.join(base, "quality.jsonl")
+    outcomes.BASELINE_CACHE = os.path.join(base, "baseline.json")
+    open(outcomes.QUALITY_LOG, "w").write("")
+    sessions, output = os.path.join(base, "sessions.json"), os.path.join(base, "out.json")
+    open(sessions, "w").write("[]")
+    windows = []
+    outcomes.fetch_window = lambda start, end, now, errors: windows.append((start, end)) or []
+    try:
+        sys.argv = ["outcomes.py", "2026-10-20", sessions, output, "2026-11-15"]
+        with contextlib.redirect_stdout(io.StringIO()):
+            outcomes.main()
+        result = json.load(open(output))
+        assert windows[-1] == ("2026-10-06", "2026-11-15") and result["window"][1] == "2026-11-15", (windows, result["window"])
+        outcomes.fetch_window = real[0]["fetch_window"]
+        outcomes.github_hosts = lambda: ["github.com"]
+        outcomes.pr_details = lambda host, me, found, errors: []
+        outcomes.add_follow_ups = lambda host, details, now, errors: None
+        for count, expected in ((outcomes.SEARCH_LIMIT - 1, []),
+                                (outcomes.SEARCH_LIMIT, [f"github.com 2026-10-06..2026-11-15: the search returned "
+                                                         f"{outcomes.SEARCH_LIMIT} PRs, its limit; some are missing"])):
+            found = json.dumps([{"repository": {"nameWithOwner": "o/shop"}, "number": n} for n in range(count)])
+            outcomes.gh = lambda host, *args: '{"login": "me"}' if args[:2] == ("api", "user") else found
+            errors = []
+            outcomes.fetch_window("2026-10-06", "2026-11-15", datetime.now(timezone.utc), errors)
+            assert errors == expected, (count, errors)
+    finally:
+        for name, value in real[0].items():
+            setattr(outcomes, name, value)
+        sys.argv = real[1]
+
+
 RESULTS = []
 for test in kit_home.selected((pr_metrics_count_people_not_me_or_bots, follow_ups_need_a_shared_file_and_a_fix_title,
                                escapes_join_to_their_branch_and_lens, sessions_join_by_repo_and_branch, a_checkout_named_unlike_its_repo,
@@ -577,7 +613,8 @@ for test in kit_home.selected((pr_metrics_count_people_not_me_or_bots, follow_up
                                merge_shadow_compares_each_call_with_what_happened,
                                merge_shadow_reads_a_bounded_batch_and_never_counts_unread_as_clean,
                                merged_prs_carry_their_head, the_monthly_run_writes_the_merge_shadow_block,
-                               the_prompt_asks_for_the_merge_shadow_section)):
+                               the_prompt_asks_for_the_merge_shadow_section,
+                               until_bounds_the_fetch_and_a_capped_search_is_an_error)):
     base = tempfile.mkdtemp(prefix="agents-test-outcomes-")
     try:
         test(base)
