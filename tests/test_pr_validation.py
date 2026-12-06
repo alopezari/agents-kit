@@ -259,13 +259,16 @@ def counts_fixed_nits_apart_and_reads_every_qualified_label(base):
                           "Fixed (nit): a typo in the coupon error — cart.py:9\n"
                           "Fixed (re-check): the refund skipped tax — cart.py:60\n"
                           "Fixed (re-check nit): a stale comment on the refund — cart.py:70\n"
+                          "Fixed (nits): a typo in the receipt; a stale docstring — cart.py:90\n"
                           "Rejected (re-check): a race on refresh — cart.py:80 handles it\n"
-                          "Open: none.\n")
+                          "Open: none.\n"
+                          "Not run (re-check): cross-model, codex failed\n")
     out = sh(repo, PR_VALIDATION)
-    assert ("- Review (risk: standard; lenses: correctness): 4 fixed (2 of them nits), 1 rejected, 0 open.\n"
+    assert ("- Review (risk: standard; lenses: correctness): 5 fixed (3 of them nits), 1 rejected, 0 open.\n"
             "  - Fixed: the total ignored tax.\n  - Fixed (nit): a typo in the coupon error.\n"
             "  - Fixed (re-check): the refund skipped tax.\n  - Fixed (re-check nit): a stale comment on the refund.\n"
-            "  - Rejected (re-check): a race on refresh.\n") in out.stdout, out.stdout
+            "  - Fixed (nits): a typo in the receipt; a stale docstring.\n"
+            "  - Rejected (re-check): a race on refresh.\n  - Not run: cross-model, codex failed\n") in out.stdout, out.stdout
 
 
 def a_lenses_table_adds_no_entry(base):

@@ -4130,10 +4130,12 @@ def the_review_counts_fixed_nits_apart(base):
     assert "2 fixed (1 of them a nit), 1 rejected, 1 open, 1 already there" in text(part), text(part)[:500]
     items = re.findall(r'<li id="review-fixed-\d+">(.*?)</li>', part, re.S)
     assert len(items) == 2 and "Nit" not in text(items[0]) and text(items[1]).startswith("Nit the total ignored tax"), items
-    report_edit(repo, "review", "Open:      two currencies collapse", "Rejected: two currencies collapse")
+    report_edit(repo, "review", "Open:      two currencies collapse", "Rejected (nit): two currencies collapse")
     stamp(repo, "review")
     _, markup = generate(repo, base, gh)
-    assert rail_of(markup)["Review"][1] == "2 fixed (1 of them a nit)",rail_of(markup)["Review"]
+    assert "Nit" not in text(re.search(r'<ul class="find">.*?</ul>', review_section(markup).split('id="review-rejected"')[1], re.S).group(0))
+    review = rail_of(markup)["Review"]
+    assert review[1] == "2 fixed (1 of them a nit)", review
 
 
 def an_open_finding_shows_its_impact_or_says_it_is_missing(base):

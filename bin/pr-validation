@@ -82,7 +82,8 @@ def review_label(outcomes):
 
 
 def is_nit(label):
-    return re.search(r"\(.*\bnit\b.*\)", label, re.I) is not None
+    """Whether a review line's label marks it a Nit: `Fixed (nit)`, `Fixed (re-check nits)`."""
+    return re.search(r"\(.*\bnits?\b.*\)", label, re.I) is not None
 
 
 def fixed_words(labels):
@@ -98,10 +99,11 @@ def review_lines(text):
     findings = [(label, summary.split(" — ")[0].strip().rstrip(".") + ".")
                 for label, summary in labelled(text, review_label(outcomes))]
     kinds = [next(o for o in outcomes if label.startswith(o)) for label, _ in findings]
-    counts = ", ".join(fixed_words([label for (label, _), k in zip(findings, kinds) if k == kind]) if kind == "Fixed" else f"{n} {kind.lower()}"
+    fixed = [label for (label, _), kind in zip(findings, kinds) if kind == "Fixed"]
+    counts = ", ".join(fixed_words(fixed) if kind == "Fixed" else f"{n} {kind.lower()}"
                        for kind in outcomes for n in [kinds.count(kind)] if n or kind != "Pre-existing")
-    not_run = [rest.split(" — ")[0].strip() for _, rest in labelled(text, "Not run")]
-    return [public(f"- {header}: {counts}.")] + [public(f"  - {kind}: {summary}") for kind, summary in findings] + \
+    not_run = [rest.split(" — ")[0].strip() for _, rest in labelled(text, review_label(("Not run",)))]
+    return [public(f"- {header}: {counts}.")] + [public(f"  - {label}: {summary}") for label, summary in findings] + \
         [public(f"  - Not run: {rest}") for rest in not_run]
 
 

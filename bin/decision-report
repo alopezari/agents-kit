@@ -2480,13 +2480,13 @@ def review_tally(c):
     return src + reconstructed
 
 
-def finding_item(page, anchor, entry, label=""):
+def finding_item(page, anchor, entry, nit=False):
     nits = nit_list(entry)
     if nits:
         body = f'<p class="fh">{esc(nits[0])}</p>' + "".join(f'<p class="fr">{page.inline(item)}</p>' for item in nits[1])
     else:
         head, *rest = entry.split(" — ", 1)
-        tag = '<span class="tag">Nit</span> ' if pr_validation.is_nit(label) else ""
+        tag = '<span class="tag">Nit</span> ' if nit else ""
         body = f'<p class="fh">{tag}{page.inline(head)}</p>' + "".join(f'<p class="fr">{page.inline(part)}</p>' for part in rest)
     return f'<li id="{anchor}">{body}</li>'
 
@@ -2556,7 +2556,8 @@ def review_section(c):
     def outcome_fold(outcome, title):
         anchor = f"review-{outcome.lower()}"
         entries = [(label, entry) for kind, label, entry in c.entries if kind == outcome]
-        listed = "".join(finding_item(page, f"{anchor}-{n}", entry, label) for n, (label, entry) in enumerate(entries, 1))
+        listed = "".join(finding_item(page, f"{anchor}-{n}", entry, nit=outcome == "Fixed" and pr_validation.is_nit(label))
+                         for n, (label, entry) in enumerate(entries, 1))
         return fold(title, len(entries), f'<ul class="find">{listed}</ul>' if entries else "<p>None.</p>", inner_id=anchor)
     return section("review", "Code review",
                    head + review_matrix(c) + review_tally(c) + facts + still_open
