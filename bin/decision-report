@@ -538,7 +538,7 @@ RESULT_LOOKS = {
     "step chip": {"PASS": ("p", "Passed"), "FAIL": ("f", "Failed"), "WAITING": ("s", "Waiting"), "WAIVED": ("s", "Waived"), None: ("s", "To do")},
     "check block": {"PASS": ("ok", "Passed"), "FAIL": ("fail", None), None: ("dim", None)},
     "check actual": {"PASS": (None, "As expected."), "NOT RUN": (None, "Did not run."), None: (None, "")},
-    "state": {"PASS": ("ok", None), "FAIL": ("need", None), None: ("dim", None)},
+    "state": {"PASS": ("ok", None), "FAIL": ("need", None), "WAITING": ("dim", "waiting"), "WAIVED": ("dim", "waived"), None: ("dim", None)},
     "finding": {"PASS": ("neutral", "as expected"), "FAIL": ("neutral", "not as expected"), "NOT RUN": ("dim", "Not run"), None: ("neutral", None)},
     "finding chip": {"Supports": ("a", None), "Refutes": ("r", None), "PASS": ("n", "as expected"), "FAIL": ("n", "not as expected"),
                      "NOT RUN": ("s", "Not run"), None: ("n", None)},
@@ -2238,13 +2238,14 @@ def tally(c):
         said.append(f'{counted(len(c.rows), "check")} in the validation report: {passed} passed, {fails} failed, {not_run} did not run.')
         parts += [("p", passed), ("f", fails), ("s", not_run)]
     if steps:
-        done, failed = steps.count("PASS"), steps.count("FAIL")
-        todo = len(steps) - done - failed
+        done, failed, held = steps.count("PASS"), steps.count("FAIL"), steps.count("WAITING") + steps.count("WAIVED")
+        todo = len(steps) - done - failed - held
         if todo == len(steps):
             said.append(f'{counted(len(steps), "step")} in the checks guide, to do by hand.')
         else:
-            said.append(f'{counted(len(steps), "step")} in the checks guide: {done} passed, {failed} failed, {todo} to do by hand.')
-        parts += [("p", done), ("f", failed), ("t", todo)]
+            waits = f" {held} waiting or waived," if held else ""
+            said.append(f'{counted(len(steps), "step")} in the checks guide: {done} passed, {failed} failed,{waits} {todo} to do by hand.')
+        parts += [("p", done), ("f", failed), ("s", held), ("t", todo)]
     if not said:
         return ""
     return (f'<p class="tally">{" ".join(said)}</p><div class="bar" aria-hidden="true">'
@@ -2322,8 +2323,9 @@ def manual_part(c):
 
 def todo_part(c):
     expected = guide_expected(c.texts["checks-guide"]) if c.guide else {}
-    steps = [(step, info) for step, info in c.guide.items() if step not in SETUP_STEPS and info["result"] != "PASS"]
-    done = [(step, info) for step, info in c.guide.items() if step not in SETUP_STEPS and info["result"] == "PASS"]
+    settled = {"PASS": "already passed", "WAITING": "waiting", "WAIVED": "waived"}  # nothing left to do by hand now
+    steps = [(step, info) for step, info in c.guide.items() if step not in SETUP_STEPS and info["result"] not in settled]
+    done = [(step, info) for step, info in c.guide.items() if step not in SETUP_STEPS and info["result"] in settled]
 
     def when(step):
         return "after the merge" if step.startswith("P") else "before the merge"
@@ -2343,7 +2345,7 @@ def todo_part(c):
         inner = "<p>Nothing left to do by hand.</p>"
     else:
         inner = "".join(step_html(*step) for step in steps)
-    inner += "".join(f'<p class="src" id="todo-{esc(step)}"><span class="cid">{esc(step)}</span> {esc(info["name"])}: already passed{esc(info["date"])}.</p>' for step, info in done)
+    inner += "".join(f'<p class="src" id="todo-{esc(step)}"><span class="cid">{esc(step)}</span> {esc(info["name"])}: {settled[info["result"]]}{esc(info["date"])}.</p>' for step, info in done)
     return f'<h3 id="todo">Tests still to do</h3>{inner}'
 
 

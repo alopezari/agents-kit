@@ -2385,8 +2385,10 @@ def a_checks_guide_step_can_wait_or_be_waived(base):
                        "| P3 | **WAIVED** | publishing the site is the owner's step |\n")
     assert steps == {"P1": "PASS", "P2": "WAITING", "P3": "WAIVED"}, steps
     assert rows == ["PASS"], f"a validation report's rows stay PASS, FAIL and NOT RUN: {rows}"
-    steps, _ = read("| P1 | WAITING | |\n| P2 | WAITING | - |\n| P3 | WAIVED | the owner's step |\n")
-    assert steps == {"P1": None, "P2": None, "P3": "WAIVED"}, f"a WAITING row that names no event reads as not run: {steps}"
+    steps, _ = read("| P1 | WAITING | |\n| P2 | WAIVED | - |\n| P3 | WAIVED | the owner's step |\n")
+    assert steps == {"P1": None, "P2": None, "P3": "WAIVED"}, f"a WAITING or WAIVED row that says no why reads as not run: {steps}"
+    steps, _ = read("| P1 | PASS | p1.txt |\n| P2 | WAITING | the next build |\n| P3 | PASS | p3.txt |\n", "| P1 | | |\n| P2 | | |\n")
+    assert steps == {"P1": "PASS", "P2": "WAITING", "P3": "PASS"}, f"a later row with no result changes nothing: {steps}"
     sums = {"P1": ("WAITING", "WAIVED"), "P2": ("WAIVED", "PASS"), "P3": ("WAITING", "NOT RUN")}
     steps, _ = read("".join(f"| {step}{sub} | {result} | e{step}{sub} |\n" for step, results in sums.items()
                             for sub, result in zip("ab", results)))

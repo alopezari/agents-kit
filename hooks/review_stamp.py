@@ -527,6 +527,7 @@ def table_rows(lines):
 
 
 def result_word(results):
+    """Matches a result cell's leading word, emphasis allowed: group 1 is the word, when it is one of results."""
     return re.compile(r"[*_]*(?:(" + "|".join(map(re.escape, results)) + r")\b)?")
 
 
@@ -564,6 +565,24 @@ GUIDE_RESULTS = RESULTS + ("WAITING", "WAIVED")
 GUIDE_ORDER = ("FAIL", "NOT RUN", "WAITING", "WAIVED", "PASS")  # how a step's sub-steps add up: the first one any has
 
 
+def guide_rows(text):
+    """(its table's heading, row id (P2 or P2b), step (P2), result, the row as a Step | Result | Evidence line) for each
+    row of a checks guide's results tables that gives a step a result, in order, so the last one of a row id is its
+    latest. Every results table counts, ship's `## Results after the deploy` too."""
+    word = result_word(GUIDE_RESULTS)
+    for heading, table in re.findall(r"^(## Results[^\n]*)\n?(.*?)(?=^## |\Z)", text, re.M | re.S):
+        for _, names, cells in table_rows(table.splitlines()):
+            step, cell = re.match(r"[*_]*(" + GUIDE_STEP + ")", cells[0]), cells[names.index("Result")]
+            if not step or not re.search(r"\w", cell):
+                continue
+            # Any other word (PENDING) asks for the step again, so it replaces an earlier result; a later NOT RUN too.
+            result = word.match(cell).group(1) or "NOT RUN"
+            evidence = cells[names.index("Evidence")] if len(cells) > names.index("Evidence") else ""
+            if result in ("WAITING", "WAIVED") and not has_reason(evidence):  # the event, or whose step it is, is the point
+                result = "NOT RUN"
+            yield heading, step.group(1), step.group(2), result, f"| {cells[0]} | {cell} | {evidence} |"
+
+
 def guide_steps(text):
     """{step: {"name", "owner": "agent" or "you", "result": "PASS", "FAIL", "WAITING", "WAIVED" or None, "date":
     " (<date>)" or ""}} for each step of a checks guide, its result the latest one its results tables give, None while
@@ -575,22 +594,11 @@ def guide_steps(text):
         steps[step] = {"name": name.strip(), "owner": "agent" if where else "you", "result": None, "date": ""}
         if sub:
             declared.setdefault(step, set()).add(step + sub)
-    # Every results table counts, ship's `## Results after the deploy` too; a later NOT RUN asks for the step again.
     rows, dates = {}, {}  # the latest result of each row (P2 or its sub-step P2b), and each step's latest table
-    word = result_word(GUIDE_RESULTS)
-    for heading, table in re.findall(r"^## Results([^\n]*)\n?(.*?)(?=^## |\Z)", text, re.M | re.S):
+    for heading, row, step, result, _ in guide_rows(text):
         when = re.search(r"\(([^)]*)\)", heading)
-        for _, names, cells in table_rows(table.splitlines()):
-            step, cell = re.match(r"[*_]*(" + GUIDE_STEP + ")", cells[0]), cells[names.index("Result")]
-            if not step or not re.search(r"\w", cell):
-                continue
-            # Any other word (PENDING) asks for the step again, so it replaces an earlier result.
-            result = word.match(cell).group(1) or "NOT RUN"
-            evidence = cells[names.index("Evidence")] if len(cells) > names.index("Evidence") else ""
-            if result == "WAITING" and not has_reason(evidence):  # what it waits for is the point of waiting
-                result = "NOT RUN"
-            rows.setdefault(step.group(2), {})[step.group(1)] = result
-            dates[step.group(2)] = f" ({when.group(1)})" if when else ""
+        rows.setdefault(step, {})[row] = result
+        dates[step] = f" ({when.group(1)})" if when else ""
     for step, found in rows.items():  # a step's sub-steps add up: any FAIL fails it, any NOT RUN or none leaves it to run
         if step not in found:
             found.update({sub: "NOT RUN" for sub in declared.get(step, ()) if sub not in found})

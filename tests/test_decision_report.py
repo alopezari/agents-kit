@@ -5429,9 +5429,17 @@ def a_step_that_waits_or_is_waived_reads_so_not_to_do(base):
                 "- **If not:** page the cart owner.\n\n### P2. Publish the site\n- **Where:** you\n\n"
                 "## Results after the deploy (2026-12-06)\n\n| Step | Result | Evidence |\n|---|---|---|\n"
                 "| P1 | WAITING | an hour of traffic after the deploy |\n| P2 | WAIVED | publishing is the owner's step |\n")
-    drawn = test_map(generate(repo, base, gh)[1])
+    markup = generate(repo, base, gh)[1]
+    drawn = test_map(markup)
     assert drawn["By hand"][1:] == [("s", "todo-P1", "Waiting", "Watch the error log", "P1"), ("s", "todo-P2", "Waived", "Publish the site", "P2")], \
         drawn["By hand"]
+    assert "3 steps in the checks guide: 0 passed, 0 failed, 2 waiting or waived, 1 to do by hand." in tally_of(markup), tally_of(markup)
+    todo = re.search(r'<h3 id="todo">.*?(?=<h3|</section)', markup, re.S).group(0)
+    assert re.search(r'<p class="src" id="todo-P1">.*?Watch the error log: waiting \(2026-12-06\)', todo), todo
+    assert re.search(r'<p class="src" id="todo-P2">.*?Publish the site: waived \(2026-12-06\)', todo), todo
+    assert todo.count("By hand · to do") == 1, todo
+    owned = re.search(r'<ol class="owned">.*?</ol>', markup, re.S).group(0)
+    assert "Watch the error log: " + '<span class="st dim">waiting</span>' in owned, owned
 
 
 def the_review_matrix_counts_each_lens_and_says_unknown(base):

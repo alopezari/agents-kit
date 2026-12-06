@@ -265,16 +265,16 @@ When every P step is PASS, WAITING or WAIVED:
 
 - **Issue:** draft the update (what shipped, the PR link, how it was verified in production, and the steps still waiting and on what). Writing to a tracker needs the user's approval; the MCP guard enforces it.
 - **Repo notes:** a trap that cost time in this change (a flaky check, a missing setup step, a deploy surprise) goes into `~/.agents/repos/<repo>/notes.md`, or better, into a check. A deploy, check or rollback step that turned out wrong goes into ship.md.
-- **Worktrees and local branches:** run `~/.agents/bin/prune-merged` from the main checkout. It removes only the worktrees and branches already in origin's default branch that lose nothing, with the spec, reports, evidence and stamps the kit kept for those branches, and says why it keeps the rest; pass its kept lines on to the user. Before deleting a branch it moves each WAITING step to the watch list (step 4), and keeps the branch when it can't.
+- **Worktrees and local branches:** run `~/.agents/bin/prune-merged` from the main checkout. It removes only the worktrees and branches already in origin's default branch that lose nothing, with the spec, reports, evidence and stamps the kit kept for those branches, and says why it keeps the rest; pass its kept lines on to the user. Before deleting a branch it moves each WAITING step to the watch list (step 4), with a copy of the evidence's `checks/`, and keeps the branch when it can't.
 
 PR outcomes (merged, reverted) reach the monthly analysis on their own; nothing to log here.
 
 ### 4. Review the watch list
 
-At every ship, whatever pull request it is for, read the repository's watch list: `~/.agents/bin/reports path watch` prints its directory from any checkout, and a directory that isn't there holds no entries. Each entry is a step after the merge of a branch `prune-merged` deleted: the branch and its tip, its guide's step 0, the step as the guide gave it and its WAITING row, whose Evidence names the event it waits on.
+At every ship after a merge, whatever pull request it is for, read the repository's watch list: `~/.agents/bin/reports path watch` prints its directory from any checkout, and a directory that isn't there holds no entries. Each entry is a `.md` file there for a step after the merge of a branch `prune-merged` deleted: the branch and its tip, its guide's step 0, the step as the guide gave it and its WAITING row, whose Evidence names the event it waits on. Beside it, a directory of the same name holds a copy of the branch's evidence `checks/`; the entry names it as its `EVIDENCE_DIR`.
 
-- **The event has happened** (its date is past, the run or release it names is there to see): run the step as the entry gives it, with its step 0's exports and `EVIDENCE_DIR` set to this ship's (`~/.agents/bin/reports --branch <the PR's head branch> path evidence`), and judge it against its Expected. A step whose **Where** is `you` goes into section 1's guide for the user and is judged the same way on their evidence.
-- **Delete an entry only on a PASS you observed**, and tell the user which entry closed, with its evidence.
+- **The event has happened** (its date is past, the run or release it names is there to see): run the step as the entry gives it, with its step 0's exports and `EVIDENCE_DIR` set to the entry's directory, saving what the step records there, and judge it against its Expected. A step whose **Where** is `you` goes into section 1's guide for the user and is judged the same way on their evidence.
+- **Close an entry only on a PASS you observed:** append its PASS row, dated, with the evidence by its absolute path, then move the entry and its directory into the watch list's `closed/` directory, and tell the user which entry closed, with its evidence.
 - **Keep it otherwise**, saying why: you couldn't read it, you can't establish that its event has happened, or it failed or couldn't run. A failure is a finding about the merged change the entry names: report it, recorded as an escape as in step 3 when it is one.
 
 ### What to tell the user
