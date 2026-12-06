@@ -252,7 +252,7 @@ Before the user deploys, give ship.md's `## Rollback` in the same format, with t
 
 ### 3. Close the loop
 
-When the user says the deploy is done, or you ran it, read the verification steps' evidence and append a `## Results after the deploy (<date>)` table to the checks guide, with one row per P step (`| Step | Result | Evidence |`), the observation that decided it and a link to its file by its absolute path.
+When the user says the deploy is done, or you ran it, read the verification steps' evidence and append a `## Results after the deploy (<date>)` table to the checks guide, with one row per P step (`| Step | Result | Evidence |`), the observation that decided it and a link to its file by its absolute path. A step that can't pass yet is `WAITING`, with the later event it waits on named in its Evidence, or `WAIVED`, optional or the owner's step, with which one in its Evidence (the kit-validate skill's step 6).
 
 When a post-merge check failed on a defect of the merged change (not the environment, a flaky step or another change, nor one its review reported), record it as an escape. Fetch first (`git fetch origin`): the merge commit may not be here yet. A squash or a merge commit holds the whole change, so give its first parent as the base and the file and line as they are in that commit (`git show <merge commit>:<file>`). A rebase merge's merge commit is only the PR's last commit: find the one that wrote the line with `eval.py escape --at <merge commit>`, as kit-review step 3 does, and record there instead.
 ```bash
@@ -261,13 +261,21 @@ When a post-merge check failed on a defect of the merged change (not the environ
 ```
 It counts as recorded only when the command prints `eval.py: added a bug case` or `that case is already in`; name a case you couldn't record, with why, in a line under the results table.
 
-When every step passed:
+When every P step is PASS, WAITING or WAIVED:
 
-- **Issue:** draft the update (what shipped, the PR link, how it was verified in production). Writing to a tracker needs the user's approval; the MCP guard enforces it.
+- **Issue:** draft the update (what shipped, the PR link, how it was verified in production, and the steps still waiting and on what). Writing to a tracker needs the user's approval; the MCP guard enforces it.
 - **Repo notes:** a trap that cost time in this change (a flaky check, a missing setup step, a deploy surprise) goes into `~/.agents/repos/<repo>/notes.md`, or better, into a check. A deploy, check or rollback step that turned out wrong goes into ship.md.
-- **Worktrees and local branches:** run `~/.agents/bin/prune-merged` from the main checkout. It removes only the worktrees and branches already in origin's default branch that lose nothing, with the spec, reports, evidence and stamps the kit kept for those branches, and says why it keeps the rest; pass its kept lines on to the user.
+- **Worktrees and local branches:** run `~/.agents/bin/prune-merged` from the main checkout. It removes only the worktrees and branches already in origin's default branch that lose nothing, with the spec, reports, evidence and stamps the kit kept for those branches, and says why it keeps the rest; pass its kept lines on to the user. Before deleting a branch it moves each WAITING step to the watch list (step 4), and keeps the branch when it can't.
 
 PR outcomes (merged, reverted) reach the monthly analysis on their own; nothing to log here.
+
+### 4. Review the watch list
+
+At every ship, whatever pull request it is for, read the repository's watch list: `~/.agents/bin/reports path watch` prints its directory from any checkout, and a directory that isn't there holds no entries. Each entry is a step after the merge of a branch `prune-merged` deleted: the branch and its tip, its guide's step 0, the step as the guide gave it and its WAITING row, whose Evidence names the event it waits on.
+
+- **The event has happened** (its date is past, the run or release it names is there to see): run the step as the entry gives it, with its step 0's exports and `EVIDENCE_DIR` set to this ship's (`~/.agents/bin/reports --branch <the PR's head branch> path evidence`), and judge it against its Expected. A step whose **Where** is `you` goes into section 1's guide for the user and is judged the same way on their evidence.
+- **Delete an entry only on a PASS you observed**, and tell the user which entry closed, with its evidence.
+- **Keep it otherwise**, saying why: you couldn't read it, you can't establish that its event has happened, or it failed or couldn't run. A failure is a finding about the merged change the entry names: report it, recorded as an escape as in step 3 when it is one.
 
 ### What to tell the user
 
@@ -278,3 +286,4 @@ Lead with the result (which P steps passed or failed, from their evidence, or th
 - The deploy guide and its verification steps you gave the user, or that you ran them here because the repo is installed on this machine.
 - The rollback, from ship.md with this change's values, and any data it leaves behind.
 - What you closed: the issue update drafted or posted, the repo notes updated, the branch deleted or kept and why.
+- The watch list: the steps moved to it, and each entry you closed or kept, with why.
