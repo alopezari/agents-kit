@@ -1,9 +1,20 @@
 #!/bin/bash
 # Mid-month trends scan: what changed in the harnesses, models and tools, and what the kit could adopt or retire.
 # Proposes only; the model gets read and web tools, no write or shell access, and the script saves its answer.
-#   ~/.agents/monitors/trends.sh
+#   ~/.agents/monitors/trends.sh [--scheduled]   --scheduled: launchd's run, skipped when this month's already started
 set -euo pipefail
+case "$*" in
+  "") scheduled=0 ;;
+  --scheduled) scheduled=1 ;;
+  *) echo "usage: trends.sh [--scheduled]" >&2; exit 2 ;;
+esac
 K="$HOME/.agents"
+if [ $scheduled = 1 ]; then
+  due=0; python3 "$K/monitors/due-run.py" agents-trends || due=$?
+  [ $due = 1 ] && exit 0
+  [ $due = 0 ] || exit $due
+fi
+python3 "$K/monitors/due-run.py" agents-trends --started
 MONTH=$(date +%Y-%m)
 OUT="$K/research/opportunities/$MONTH.md"
 PREV=$(ls "$K"/research/opportunities/*.md 2>/dev/null | grep -v "$MONTH" | tail -1 || true)

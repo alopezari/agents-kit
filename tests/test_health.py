@@ -4,9 +4,12 @@ writes nothing to stderr."""
 import kit_home  # noqa: F401  (first: refuses to test another checkout)
 import glob
 import os
+import plistlib
+import pwd
 import shutil
 import subprocess
 import tempfile
+import time
 
 KIT = os.path.realpath(os.path.expanduser("~/.agents"))
 HEALTH = os.path.join(KIT, "monitors", "health.sh")
@@ -18,17 +21,19 @@ def script(path, body):
     os.chmod(path, 0o755)
 
 
-def health(base, suite_output, suite_status, dangling_links=()):
-    """health.sh under a HOME of its own, whose kit has no repo overlay, no log and a suite that prints suite_output,
-    with each of dangling_links (relative to HOME) linked to a file the kit no longer has:
-    (exit status, report, stderr)."""
+def health_home(base, suite_output, suite_status, dangling_links=()):
+    """A HOME of its own for health.sh, whose kit has no repo overlay, no log and a suite that prints suite_output and
+    counts its runs in base/suite-runs, with each of dangling_links (relative to HOME) linked to a file the kit no
+    longer has: the environment to run health.sh in."""
     home, fakes, tmp = os.path.join(base, "home"), os.path.join(base, "fakes"), os.path.join(base, "tmp")
     kit = os.path.join(home, ".agents")
-    for folder in (os.path.join(kit, "tests"), os.path.join(kit, "hooks"), os.path.join(home, ".claude"),
-                   os.path.join(home, ".codex"), fakes, tmp):
+    for folder in (os.path.join(kit, "tests"), os.path.join(kit, "hooks"), os.path.join(kit, "monitors"),
+                   os.path.join(home, ".claude"), os.path.join(home, ".codex"), fakes, tmp):
         os.makedirs(folder)
+    for name in ("health.sh", "due-run.py"):
+        os.symlink(os.path.join(KIT, "monitors", name), os.path.join(kit, "monitors", name))
     open(os.path.join(base, "suite.txt"), "w").write(suite_output)
-    script(os.path.join(kit, "tests", "run.sh"), f'cat "{base}/suite.txt"\nexit {suite_status}')
+    script(os.path.join(kit, "tests", "run.sh"), f'echo run >> "{base}/suite-runs"\ncat "{base}/suite.txt"\nexit {suite_status}')
     open(os.path.join(kit, "hooks", "stop_checks.py"), "w").write("")  # leftover-overrides: none
     for program, body in (("osascript", "exit 0"), ("launchctl", "exit 0"), ("claude", "echo 2.1.0"), ("codex", "echo 0.50.0")):
         script(os.path.join(fakes, program), body)
@@ -36,9 +41,14 @@ def health(base, suite_output, suite_status, dangling_links=()):
     open(os.path.join(home, ".codex", "config.toml"), "w").write("[features]\nfast_mode = false\n")
     for link in dangling_links:
         os.symlink(os.path.join(kit, "AGENTS.md"), os.path.join(home, link))
-    env = {**os.environ, "HOME": home, "PATH": f"{fakes}:{os.environ['PATH']}", "TMPDIR": tmp}
+    return {**os.environ, "HOME": home, "PATH": f"{fakes}:{os.environ['PATH']}", "TMPDIR": tmp}
+
+
+def health(base, suite_output, suite_status, dangling_links=()):
+    """health.sh --quiet in health_home: (exit status, report, stderr)."""
+    env = health_home(base, suite_output, suite_status, dangling_links)
     done = subprocess.run(["bash", HEALTH, "--quiet"], capture_output=True, text=True, env=env, timeout=120)
-    reports = glob.glob(os.path.join(kit, "research", "health", "*.md"))
+    reports = glob.glob(os.path.join(env["HOME"], ".agents", "research", "health", "*.md"))
     assert len(reports) == 1, (reports, done.stdout, done.stderr)
     return done.returncode, open(reports[0]).read(), done.stderr
 
@@ -123,10 +133,88 @@ def a_dangling_instructions_link_needs_attention(base):
     ], report
 
 
+HEALTHY_SUITE = "\n== hooks\nok   passes\n\nALL PASSED\n"
+
+
+def install_job(env, installed_days_ago):
+    """The kit's agents-health plist rendered into the HOME as install.sh does, installed that many days ago:
+    the command launchd runs."""
+    home = env["HOME"]
+    label = f"com.{pwd.getpwuid(os.getuid()).pw_name}.agents-health"
+    rendered = open(os.path.join(KIT, "launchd", "agents-health.plist")).read() \
+        .replace("__HOME__", home).replace("__LABEL__", label).replace("__NODEBIN__", "/usr/local/bin")
+    plist = os.path.join(home, "Library", "LaunchAgents", f"{label}.plist")
+    os.makedirs(os.path.dirname(plist))
+    open(plist, "w").write(rendered)
+    installed = time.time() - installed_days_ago * 86400
+    os.utime(plist, (installed, installed))
+    job = plistlib.loads(rendered.encode())
+    assert job.get("RunAtLoad") is True, f"RunAtLoad is {job.get('RunAtLoad')!r}"
+    return job["ProgramArguments"]
+
+
+def run_health(env, command):
+    """(exit status, stdout, stderr, the reports written, the suite's runs so far)."""
+    done = subprocess.run(command, capture_output=True, text=True, env=env, timeout=120)
+    reports = glob.glob(os.path.join(env["HOME"], ".agents", "research", "health", "*.md"))
+    runs_file = os.path.join(os.path.dirname(env["HOME"]), "suite-runs")
+    runs = len(open(runs_file).read().splitlines()) if os.path.exists(runs_file) else 0
+    return done.returncode, done.stdout, done.stderr, reports, runs
+
+
+def stamp_of(env):
+    return os.path.join(env["HOME"], ".agents", "monitors", "state", "agents-health.started")
+
+
+def a_scheduled_week_missed_while_off_runs_once_at_login(base):
+    env = health_home(base, HEALTHY_SUITE, 0)
+    command = install_job(env, installed_days_ago=30)
+    assert command[2:] == ["--quiet", "--scheduled"], command
+    status, stdout, stderr, reports, runs = run_health(env, command)
+    assert (status, len(reports), runs) == (0, 1, 1), (status, stdout, stderr)
+    assert "Healthy." not in stdout, stdout
+    assert os.path.exists(stamp_of(env)), "no start recorded"
+    os.remove(reports[0])
+    status, stdout, stderr, reports, runs = run_health(env, command)
+    assert (status, reports, runs) == (0, [], 1), (status, stdout, stderr, reports, runs)
+
+
+def a_manual_run_counts_for_its_week(base):
+    env = health_home(base, HEALTHY_SUITE, 0)
+    command = install_job(env, installed_days_ago=30)
+    status, stdout, stderr, reports, runs = run_health(env, ["bash", HEALTH])
+    assert (status, len(reports), runs) == (0, 1, 1), (status, stdout, stderr)
+    assert "Healthy." in stdout, stdout
+    os.remove(reports[0])
+    status, stdout, stderr, reports, runs = run_health(env, command)
+    assert (status, reports, runs) == (0, [], 1), (status, stdout, stderr, reports, runs)
+
+
+def quiet_holds_beside_scheduled_in_either_order(base):
+    env = health_home(base, HEALTHY_SUITE, 0)
+    install_job(env, installed_days_ago=30)
+    status, stdout, stderr, reports, runs = run_health(env, ["bash", HEALTH, "--scheduled", "--quiet"])
+    assert (status, len(reports), runs) == (0, 1, 1), (status, stdout, stderr)
+    assert "Healthy." not in stdout, stdout
+
+
+def a_check_that_cant_tell_stops_the_job(base):
+    env = health_home(base, HEALTHY_SUITE, 0)
+    command = install_job(env, installed_days_ago=30)
+    os.makedirs(os.path.dirname(stamp_of(env)))
+    open(stamp_of(env), "w").write("last monday\n")
+    status, stdout, stderr, reports, runs = run_health(env, command)
+    assert status >= 2 and (reports, runs) == ([], 0), (status, stdout, stderr, reports, runs)
+    assert stamp_of(env) in stderr, stderr
+    assert open(stamp_of(env)).read() == "last monday\n"
+
+
 for test in kit_home.selected((the_failing_tests_are_named_not_the_summary_line, warnings_dont_take_the_failing_tests_places,
                                a_failing_block_keeps_its_traceback_and_detail,
                                a_runner_that_names_no_failure_gives_its_status_and_last_lines,
-                               a_healthy_week_writes_nothing_to_stderr, a_dangling_instructions_link_needs_attention)):
+                               a_healthy_week_writes_nothing_to_stderr, a_dangling_instructions_link_needs_attention,
+                               a_scheduled_week_missed_while_off_runs_once_at_login, a_manual_run_counts_for_its_week,
+                               quiet_holds_beside_scheduled_in_either_order, a_check_that_cant_tell_stops_the_job)):
     base = tempfile.mkdtemp(prefix="agents-test-health-")
     try:
         test(base)

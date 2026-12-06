@@ -778,6 +778,49 @@ check "--doctor warns about a job that differs in more than node, even beside it
   '[ "$(warned)" = 3 ] && grep -qx "Done." <<<"$doctor"'
 HOME="$home" "$kit/install.sh" --yes >/dev/null 2>&1  # back to the jobs the rest of the test expects
 rm "$home/stuck"
+# The kit's jobs also start at login (RunAtLoad), where a run missed while the Mac was off happens. Each asks due-run.py
+# first, so a login, a reload or the calendar never starts one whose latest due run already started.
+job_plist() { echo "$home/Library/LaunchAgents/com.$(id -un).$1.plist"; }
+job_args() { plutil -extract ProgramArguments json -o - "$(job_plist "$1")" | jq -r '.[]'; }
+runs_at_load() { [ "$(plutil -extract RunAtLoad raw -o - "$(job_plist "$1")" 2>/dev/null)" = true ]; }
+check "the kit's jobs start at load and pass --scheduled, health still --quiet" \
+  'runs_at_load agents-health && runs_at_load agents-review-mining && runs_at_load agents-trends \
+   && [ "$(job_args agents-health | tr "\n" " ")" = "/bin/bash $kit/monitors/health.sh --quiet --scheduled " ] \
+   && [ "$(job_args agents-review-mining | tr "\n" " ")" = "/bin/bash $kit/review-mining/run.sh --scheduled " ] \
+   && [ "$(job_args agents-trends | tr "\n" " ")" = "/bin/bash $kit/monitors/trends.sh --scheduled " ]'
+run_job() {  # <job>: its command as its plist has launchd run it, with the job's fakes first in PATH
+  local args=() arg
+  while IFS= read -r arg; do args+=("$arg"); done < <(job_args "$1")
+  HOME="$home" PATH="$home/fakes/$1:$PATH" "${args[@]}"
+}
+catches_up() {  # <job> <its script> <the file a run writes> <what the fake claude does>
+  local job=$1 script=$2 output=$3 stamp="$kit/monitors/state/$1.started" missed=2000-01-01T00:00:00+00:00
+  local calls="$home/$1.calls" first second manual manual_wrote=0 after_manual
+  fakes "$job"; printf '#!/bin/sh\necho call >> "%s"\n%s\n' "$calls" "$4" > "$home/fakes/$job/claude"; chmod +x "$home/fakes/$job/claude"
+  echo "$missed" > "$stamp"; rm -f "$output"
+  run_job "$job" >/dev/null 2>&1; first=$?
+  check "$job, scheduled after a run missed while the Mac was off, runs and records its start" \
+    '[ $first = 0 ] && [ -s "$output" ] && [ "$(wc -l < "$calls" | tr -d " ")" = 1 ] && [ "$(cat "$stamp")" != "$missed" ]'
+  rm -f "$output"; run_job "$job" >/dev/null 2>&1; second=$?
+  check "$job, scheduled again right after, skips: no output, no model call" \
+    '[ $second = 0 ] && [ ! -e "$output" ] && [ "$(wc -l < "$calls" | tr -d " ")" = 1 ]'
+  HOME="$home" PATH="$home/fakes/$job:$PATH" "$script" >/dev/null 2>&1; manual=$?
+  [ -s "$output" ] && manual_wrote=1
+  rm -f "$output"; run_job "$job" >/dev/null 2>&1; after_manual=$?
+  check "$job, run by hand when nothing is due, runs, and the scheduled run after it skips" \
+    '[ $manual = 0 ] && [ $manual_wrote = 1 ] && [ $after_manual = 0 ] && [ ! -e "$output" ] && [ "$(wc -l < "$calls" | tr -d " ")" = 2 ]'
+  local unreadable
+  echo "last month" > "$stamp"; run_job "$job" >/dev/null 2>"$home/$job.err"; unreadable=$?
+  check "$job, scheduled with a stamp the check can't read, stops before it works and says why" \
+    '[ $unreadable -ge 2 ] && [ ! -e "$output" ] && [ "$(wc -l < "$calls" | tr -d " ")" = 2 ] \
+     && [ "$(cat "$stamp")" = "last month" ] && grep -q "$stamp holds" "$home/$job.err"'
+}
+catches_up agents-review-mining "$kit/review-mining/run.sh" "$proposal_file" 'echo "scheduled proposal" > proposal.md'
+echo 2000-01-01T00:00:00+00:00 > "$kit/monitors/state/agents-review-mining.started"
+check "a fetch-only review mining run doesn't count as the month's" \
+  'HOME="$home" PATH="$home/fakes/agents-review-mining:$PATH" FETCH_ONLY=1 "$kit/review-mining/run.sh" >/dev/null 2>&1 \
+   && [ "$(cat "$kit/monitors/state/agents-review-mining.started")" = 2000-01-01T00:00:00+00:00 ]'
+catches_up agents-trends "$kit/monitors/trends.sh" "$kit/research/opportunities/$month.md" 'echo "# Opportunities scheduled"'
 S="$home/.claude/settings.json"
 jq '.hooks.Stop += [{matcher: "", hooks: [{type: "command", command: "my-own-hook"}]}] | .hooks.Notification = [{matcher: "x", hooks: []}]' \
   "$S" > "$S.tmp" && mv "$S.tmp" "$S"
