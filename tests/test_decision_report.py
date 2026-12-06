@@ -4121,6 +4121,21 @@ def the_review_counts_what_held_up_and_explains_the_difference(base):
     assert re.search(r"2 fixed, 1 rejected, 1 open, 1 already there", said), said[:500]
 
 
+def the_review_counts_fixed_nits_apart(base):
+    repo, _, gh = ready_branch(base)
+    report_edit(repo, "review", "Fixed:     the total ignored tax", "Fixed (re-check nit): the total ignored tax")
+    stamp(repo, "review")
+    _, markup = generate(repo, base, gh)
+    part = review_section(markup)
+    assert "2 fixed (1 of them a nit), 1 rejected, 1 open, 1 already there" in text(part), text(part)[:500]
+    items = re.findall(r'<li id="review-fixed-\d+">(.*?)</li>', part, re.S)
+    assert len(items) == 2 and "Nit" not in text(items[0]) and text(items[1]).startswith("Nit the total ignored tax"), items
+    report_edit(repo, "review", "Open:      two currencies collapse", "Rejected: two currencies collapse")
+    stamp(repo, "review")
+    _, markup = generate(repo, base, gh)
+    assert rail_of(markup)["Review"][1] == "2 fixed (1 of them a nit)",rail_of(markup)["Review"]
+
+
 def an_open_finding_shows_its_impact_or_says_it_is_missing(base):
     repo, _, gh = ready_branch(base)
     _, markup = generate(repo, base, gh)
@@ -5193,7 +5208,7 @@ REDESIGN_TESTS = (the_page_holds_its_parts_in_order, an_unreadable_validation_na
                   a_missing_scene_costs_only_its_figure, two_scenes_leave_no_duplicate_id, the_pause_rule_covers_the_progress_bar,
                   a_scene_holds_still_without_motion, old_notes_without_a_scene_carry_no_player, a_figure_series_with_a_scene_stops_at_it,
                   the_ship_skill_example_scene_plays,
-                  the_review_section_says_who_and_what_each_lens_is_for, the_review_counts_what_held_up_and_explains_the_difference,
+                  the_review_section_says_who_and_what_each_lens_is_for, the_review_counts_what_held_up_and_explains_the_difference, the_review_counts_fixed_nits_apart,
                   an_open_finding_shows_its_impact_or_says_it_is_missing, a_legacy_review_keeps_its_findings, a_missing_review_report_is_named,
                   a_stale_review_is_named_in_its_section, reconstructed_counts_are_flagged, the_criteria_map_to_their_proof_and_a_gap_shows,
                   every_link_on_the_page_lands_inside_a_fold_it_can_open, a_guide_step_already_passed_is_not_to_do,

@@ -1132,9 +1132,8 @@ def parse_review(text):
     lines = text.split("\n")
     header = next((re.sub(r"^#+[ \t]+", "", line.strip()) for line in lines
                    if re.match(r"(?:#+[ \t]+)?(Self-review|Review)( \(|$)", line)), None)
-    labels = "|".join(re.escape(o) for o in REVIEW_OUTCOMES)
     entries = []
-    for label, entry in pr_validation.labelled(WRAPPED_LINE.sub(" ", text), rf"(?:{labels})(?: \([^)\n]*\))?"):
+    for label, entry in pr_validation.labelled(WRAPPED_LINE.sub(" ", text), pr_validation.review_label(REVIEW_OUTCOMES)):
         entries.append((next(o for o in REVIEW_OUTCOMES if label.startswith(o)), label, entry))
     if header is None and not entries:
         return None
@@ -2474,19 +2473,21 @@ def review_tally(c):
         explained.append("The report&#x27;s lines differ from the confirmed count because it groups related findings and small ones.")
     if c.lenses is None:
         explained.append("The report has no Lenses table, so per-lens counts not recorded.")
-    src = (f'<p class="src">{tally["Fixed"]} fixed, {tally["Rejected"]} rejected, {tally["Open"]} open, {tally["Pre-existing"]} already there before this change. '
+    fixed = pr_validation.fixed_words([label for outcome, label, _ in c.entries if outcome == "Fixed"])
+    src = (f'<p class="src">{fixed}, {tally["Rejected"]} rejected, {tally["Open"]} open, {tally["Pre-existing"]} already there before this change. '
            f'{" ".join(explained)}</p>')
     reconstructed = "".join(f'<p class="src need">{esc(line.strip())}</p>' for line in c.texts["review"].split("\n") if RECONSTRUCTED.search(line))
     return src + reconstructed
 
 
-def finding_item(page, anchor, entry):
+def finding_item(page, anchor, entry, label=""):
     nits = nit_list(entry)
     if nits:
         body = f'<p class="fh">{esc(nits[0])}</p>' + "".join(f'<p class="fr">{page.inline(item)}</p>' for item in nits[1])
     else:
         head, *rest = entry.split(" — ", 1)
-        body = f'<p class="fh">{page.inline(head)}</p>' + "".join(f'<p class="fr">{page.inline(part)}</p>' for part in rest)
+        tag = '<span class="tag">Nit</span> ' if pr_validation.is_nit(label) else ""
+        body = f'<p class="fh">{tag}{page.inline(head)}</p>' + "".join(f'<p class="fr">{page.inline(part)}</p>' for part in rest)
     return f'<li id="{anchor}">{body}</li>'
 
 
@@ -2555,7 +2556,7 @@ def review_section(c):
     def outcome_fold(outcome, title):
         anchor = f"review-{outcome.lower()}"
         entries = [(label, entry) for kind, label, entry in c.entries if kind == outcome]
-        listed = "".join(finding_item(page, f"{anchor}-{n}", entry) for n, (_, entry) in enumerate(entries, 1))
+        listed = "".join(finding_item(page, f"{anchor}-{n}", entry, label) for n, (label, entry) in enumerate(entries, 1))
         return fold(title, len(entries), f'<ul class="find">{listed}</ul>' if entries else "<p>None.</p>", inner_id=anchor)
     return section("review", "Code review",
                    head + review_matrix(c) + review_tally(c) + facts + still_open
@@ -2915,13 +2916,13 @@ def rail_steps(c, stops, calls):
         return None
 
     lens_down = [lens for lens in c.failed_lenses if not SWITCHED_OFF.search(lens["findings"])]
-    fixed = sum(entry[0] == "Fixed" for entry in c.entries) if c.review else 0
+    fixed = [label for outcome, label, _ in c.entries if outcome == "Fixed"] if c.review else []
     review = (unread("review", "review", "review")
               or (("not run", esc(f'the {lens_down[0]["model"]} {lens_down[0]["lens"]} lens did not run'), "wait") if lens_down else None)
               or (("not run", "a reviewer did not run", "wait") if c.failed_reviewers else None)
               or (("open", f'{counted(len(c.open_items), "finding")} left open', "wait") if c.open_items else None)
               or held("review")
-              or ("passed", f"{fixed} fixed" if fixed else "", "pass"))
+              or ("passed", pr_validation.fixed_words(fixed) if fixed else "", "pass"))
 
     total, fails, not_run = len(c.rows), c.counts["FAIL"], c.counts["NOT RUN"]
     words = [row.get("fresh") for row in c.rows]
@@ -3530,8 +3531,8 @@ code{font:400 max(.86em,12.5px) var(--mono);background:var(--sunk);padding:.06em
 .lc{--k:var(--faint);display:inline-flex;align-items:baseline;flex-wrap:wrap;gap:0 6px;font-size:13px;line-height:1.45;padding:3px 8px;border-radius:6px;border:1px solid var(--k);background:var(--card);color:var(--text);text-decoration:none;max-width:100%}
 a.lc:hover{box-shadow:inset 0 0 0 1px var(--k)}
 .lc b{color:var(--k);font-weight:700}
-.lc .id,.lc .tag{font:400 12px/1.6 var(--mono);color:var(--faint)}
-.lc .tag{border:1px solid var(--line);border-radius:4px;padding:0 4px;color:var(--soft)}
+.lc .id,.lc .tag,.find .tag{font:400 12px/1.6 var(--mono);color:var(--faint)}
+.lc .tag,.find .tag{border:1px solid var(--line);border-radius:4px;padding:0 4px;color:var(--soft)}
 .lc.p{--k:var(--pass)}.lc.f{--k:var(--fail)}.lc.w{--k:var(--wait)}
 .lc.s{border-style:dashed;color:var(--soft)}
 .lc.a{--k:var(--teal)}.lc.r{--k:var(--violet)}.lc.n{--k:var(--soft)}

@@ -51,7 +51,7 @@ Unless switched off, run the other family once per lens triage sends it; if its 
 
 1. Reproduce it: trace the path, or better, run a failing test (outside the tree while a first round runs).
 2. One verdict, on evidence you observed: **Confirmed** (failing test, output, or file:line trace), **Rejected** (where it's handled, or proof it can't happen, including a bypass only an actor outside the check's threat model would write) or **Uncertain** (the concern, and what would settle it). A line under `Suspected, not traced` is verified the same way: confirmed, it's a finding rated Important, Nit or Pre-existing by the evidence; rejected, it goes on the `Rejected:` line; else it's an uncertain finding, since a possible Important defect is not dropped in silence. A verdict without evidence is Uncertain. Each counts as a finding in step 4's log. Findings reported by two reviewers need evidence too. Pre-existing needs `git show <merge-base>:<file>` to have it and the change not to make it reachable.
-3. With kit-validate's first round alongside, stay read-only until every lens, the cross-model pass and its checks have finished. Then fix the confirmed findings and the failed checks in one batch and commit it; otherwise fix each once verified. Fix confirmed Important findings minimally, with the failing test when there is one, and at most five confirmed Nits (or the guide's cap), dropping the rest from the report. Don't fix a confirmed Pre-existing finding: it goes on `Pre-existing:` and to the user at the end of your reply, and stays Pre-existing in later rounds.
+3. With kit-validate's first round alongside, stay read-only until every lens, the cross-model pass and its checks have finished. Then fix the confirmed findings and the failed checks in one batch and commit it; otherwise fix each once verified. Fix confirmed Important findings minimally, with the failing test when there is one, and at most five confirmed Nits (or the guide's cap), dropping the rest from the report. A fixed Nit goes on a `Fixed (nit):` line, so the PR and the decision page count it apart from the defects. Don't fix a confirmed Pre-existing finding: it goes on `Pre-existing:` and to the user at the end of your reply, and stays Pre-existing in later rounds.
 
    Before committing the fixes, record each confirmed Important finding you fix as a review eval case, at every tier:
    ```bash
@@ -104,6 +104,7 @@ Save the report to `$(~/.agents/bin/reports path review)` and tell the user as A
 Review (risk: standard; lenses: correctness, tests; cross-model: codex; re-check rounds: 1 (default))
 Correctness lens tables: spec, paths, derived data
 Fixed:     <finding> — <file:line> — evidence: <failing test or output before the fix> — <test that now covers it>
+Fixed (nit): <finding> — <file:line>
 Rejected:  <finding> — evidence: <where it's handled, or what disproves it>
 Pre-existing: <finding> — <file:line> — evidence: <the line on the base branch>
 Open:      <finding> — <uncertain | unfixed after the last re-check: why | needs another round: the design question> — <what would settle it> — If it goes wrong: <what the user would see> — Worst case: <the worst it can do> — Can wait because: <why the merge needn't wait>

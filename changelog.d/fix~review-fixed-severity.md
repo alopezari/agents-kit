@@ -1,0 +1,1 @@
+- The review lists a fixed Nit on a `Fixed (nit):` line, and the PR description and the decision page say how many of the fixed findings were Nits ("4 fixed (2 of them nits)"). The PR description now also counts qualified lines such as `Fixed (re-check):`, which it used to leave out.
