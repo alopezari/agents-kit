@@ -3801,11 +3801,17 @@ def reports_save_keeps_a_recorded_log(base):
         refused = run("save", "evidence", f"{log_id}.txt", stdin="PASS\n")
         assert refused.returncode == 2 and log in refused.stderr and not refused.stdout, (log_id, refused)
         assert open(log, "rb").read() == recorded, f"a refused save leaves the recorded {log_id}.txt byte for byte"
-    figure = run("save", "evidence", "D1-audit.md", stdin="# Audit\n").stdout.strip()
+    older = os.path.join(evidence, "S1.txt")  # the header before the commit and tree, which the validate stamp still reads
+    with open(older, "w") as fh:
+        fh.write(f"$ tests/run.sh\n# in {repo}, 2026-10-25 10:00:00 +0200, exit 0\n\nsuite ran\n")
+    refused = run("save", "evidence", "S1.txt", stdin="PASS\n")
+    assert refused.returncode == 2 and open(older).read().endswith("suite ran\n"), refused
+    audit = run("save", "evidence", "D1-audit.md", stdin="# in short, exit 0, we pass\n").stdout.strip()
     replaced = run("save", "evidence", "D1-audit.md", stdin="# Audit, again\n")
-    assert replaced.returncode == 0 and open(figure).read() == "# Audit, again\n", "an evidence file no recorder wrote is replaced"
-    fresh = run("save", "evidence", "B2.txt", stdin="notes\n")
-    assert fresh.returncode == 0 and open(fresh.stdout.strip()).read() == "notes\n", fresh
+    assert replaced.returncode == 0 and open(audit).read() == "# Audit, again\n", "a file that only looks like a log is replaced"
+    for text in ("notes\n", "more notes\n"):
+        fresh = run("save", "evidence", "B2.txt", stdin=text)
+        assert fresh.returncode == 0 and open(fresh.stdout.strip()).read() == text, fresh
     run("save", "check", "A1.sh", stdin="echo one\n")
     again = run("save", "check", "A1.sh", stdin="echo two\n")
     assert again.returncode == 0 and open(again.stdout.strip()).read() == "echo two\n", "a check script is still re-saved"

@@ -102,9 +102,19 @@ if [ "${1:-}" = "save" ]; then
       fi
       [ "$kind:$(printf %s "$name" | tr "[:upper:]" "[:lower:]")" != evidence:checks ] || { echo "reports save evidence: checks/ holds the check scripts, save them with reports save check" >&2; exit 2; }
       if [ "$kind" = check ]; then target="$evidence/checks/$name" mode=755; else target="$evidence/$name" mode=644; fi
-      if [ "$kind" = evidence ] && [ -f "$target" ] && IFS= read -r first_line < "$target" \
-        && [[ $first_line =~ ^#\ in\ .*,\ exit\ [0-9]+, ]]; then
-        echo "reports save evidence: $target is a log bin/evidence recorded; save under another name" >&2; exit 2
+      if [ "$kind" = evidence ] && [ -f "$target" ]; then
+        recorded=0
+        python3 - "$target" <<'PY' || recorded=$?
+import os, sys
+sys.path.insert(0, os.path.expanduser("~/.agents/hooks"))
+import review_stamp
+sys.exit(3 if review_stamp.evidence_header(sys.argv[1]) else 0)
+PY
+        case $recorded in
+          0) ;;
+          3) echo "reports save evidence: $target is a log bin/evidence recorded; save under another name" >&2; exit 2 ;;
+          *) echo "reports save evidence: couldn't tell whether $target is a log bin/evidence recorded" >&2; exit 1 ;;
+        esac
       fi
       mkdir -p "$(dirname "$target")" ;;
     *) echo "$usage" >&2; exit 2 ;;
