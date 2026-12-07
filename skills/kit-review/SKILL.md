@@ -98,7 +98,7 @@ Log every lens that ran, cross-model included, one outcome per finding by what b
 
 A lens both families ran in step 2 gets `--shared` on both rows: how many confirmed findings the other also reported; omit it if the other pass failed or was skipped. Log re-check rounds as `correctness-recheck`, without `--shared`.
 
-Save the report to `$(~/.agents/bin/reports path review)` and tell the user as AGENTS.md → Communication asks. Its shape:
+Save the report with `~/.agents/bin/reports save review <file>` (with `<file>` a draft kept outside the working tree, where a file counts as part of the change, or left out to pipe the text in) and tell the user as AGENTS.md → Communication asks. Its shape:
 
 ```
 Review (risk: standard; lenses: correctness, tests; cross-model: codex; re-check rounds: 1 (default))
