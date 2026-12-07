@@ -3698,9 +3698,11 @@ def reports_refuses_a_word_it_does_not_know(base):
     def run(*args):
         return subprocess.run([reports, *args], cwd=main, capture_output=True, text=True)
     git(main, "branch", "feat/other")
-    for args in (("bogus",), ("pathx",), ("--branch", "feat/other", "bogus")):
+    for args, word in ((("bogus",), "bogus"), (("pathx",), "pathx"), (("--help",), "--help"), (("",), ""),
+                       (("--branch", "feat/other", "bogus"), "bogus"), (("brief", "--branch", "feat/other"), "--branch"),
+                       (("--branch", "feat/other", "brief", "extra"), "extra"), (("html", "extra"), "extra")):
         got = run(*args)
-        assert got.returncode == 2 and f"'{args[-1]}'" in got.stderr and "usage: reports" in got.stderr \
+        assert got.returncode == 2 and f"'{word}'" in got.stderr and "usage: reports" in got.stderr \
             and not got.stdout, f"a typo would print every report and pass as done: {args} {got}"
     for args in ((), ("--branch", "feat/other")):
         got = run(*args)

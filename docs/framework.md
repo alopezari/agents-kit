@@ -359,7 +359,7 @@ reports path watch                               the repository's watch list, on
 reports save <kind> [<file>]                     saves the file (stdin without one) where `reports path <kind>` points, for review, validation, checks-guide, follow-pr, pr-body and decision-notes, or the spec where kit-spec/path.sh points, and prints that path
 reports save <check|evidence> <name> [<file>]    saves a validation check's script, executable, in the evidence directory's checks/, or another evidence file (an audit report) in the evidence directory; both use EVIDENCE_DIR when set, as bin/evidence does
 reports html                                     writes the branch's decision page (bin/decision-report) next to its reports and prints its path; the investigation page when the decision notes hold a `Mode: investigation` line
-reports                                          every report that exists, with its path, the evidence, the phases off
+reports                                          every report that exists, with its path, the evidence, the phases off; any other word, or a word after html or brief, exits 2 with the usage
 reports brief                                    the phase and one line per report, to pick a branch up in a new session; an investigation adds `mode: investigation` and counts its findings: `findings: <n> Supports, <n> Refutes, <n> Inconclusive, <n> NOT RUN`, then `<n> as expected, <n> not as expected` for PASS and FAIL rows
 reports --branch <name> …                        the same for another branch of this repo, without phase and switches
 ```
