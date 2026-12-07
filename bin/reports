@@ -8,10 +8,15 @@
 #   reports save <kind> [<file>]                     saves the file (stdin without one) where `reports path <kind>` points, for review, validation, checks-guide, follow-pr, pr-body and decision-notes, or the spec where kit-spec/path.sh points, and prints that path
 #   reports save <check|evidence> <name> [<file>]    saves a validation check's script, executable, in the evidence directory's checks/, or another evidence file (an audit report) in the evidence directory; both use EVIDENCE_DIR when set, as bin/evidence does
 #   reports html                                     writes the branch's decision page (bin/decision-report) next to its reports and prints its path; the investigation page when the decision notes hold a `Mode: investigation` line
-#   reports                                          every report that exists, with its path, the evidence, the phases off
+#   reports                                          every report that exists, with its path, the evidence, the phases off; any other word, or a word after html or brief, exits 2 with the usage
 #   reports brief                                    the phase and one line per report, to pick a branch up in a new session; an investigation adds `mode: investigation` and counts its findings: `findings: <n> Supports, <n> Refutes, <n> Inconclusive, <n> NOT RUN`, then `<n> as expected, <n> not as expected` for PASS and FAIL rows
 #   reports --branch <name> …                        the same for another branch of this repo, without phase and switches
 set -euo pipefail
+refuse_word() {
+  echo "reports: unknown command '$1'" >&2
+  echo "usage: reports [path <kind>... | save <kind> [<name>] [<file>] | html | brief], or reports --branch <name> [path <kind>... | brief]" >&2
+  exit 2
+}
 if [ "${1:-}" = "--branch" ]; then
   [ -n "${2:-}" ] || { echo "usage: reports --branch <name> [path <kind>... | brief]" >&2; exit 2; }
   # Only reads: path.sh would move the current branch's reports, never another's.
@@ -119,12 +124,14 @@ fi
 if [ "${1:-}" = "html" ]; then
   # The page reads this checkout's stamps, diff and HEAD, which another branch's name doesn't reach.
   [ $other_branch = 0 ] || { echo "reports html works on the checked-out branch: run it from that branch's checkout" >&2; exit 2; }
+  [ $# -eq 1 ] || refuse_word "$2"
   [ -n "$(git branch --show-current)" ] \
     || { echo "reports html needs a branch: run it from the branch's checkout" >&2; exit 2; }
   exec python3 "$(dirname "$0")/decision-report" "$dir/decision-$suffix.html" "$dir/evidence-$suffix"
 fi
 
 if [ "${1:-}" = "brief" ]; then
+  [ $# -eq 1 ] || refuse_word "$2"
   if [ $other_branch = 0 ]; then
     phase="$("$HOME/.agents/bin/phase" --refresh 2>&1)" || phase="unknown (bin/phase failed: ${phase##*$'\n'})"
     echo "phase: $phase"
@@ -174,6 +181,7 @@ PY
   exit 0
 fi
 
+[ $# -eq 0 ] || refuse_word "$1"
 found=0
 for kind in spec verify review validation checks-guide follow-pr; do
   f="$(report_file "$kind")"
