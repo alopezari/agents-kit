@@ -1,0 +1,1 @@
+- `reports` given a word it doesn't know (a typo, or a subcommand an older install lacks) now exits 2 with the word and its usage on stderr, instead of printing every report and exiting 0 as if it had worked. Bare `reports` and `reports --branch <name>` still list.
