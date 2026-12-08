@@ -31,6 +31,10 @@ chmod +x "$bin/brew"
 # A program whose first launch outlasts the doctor's 10 s, as a newly installed one can on macOS; later ones answer at once.
 printf '#!/bin/sh\n[ -e "%s/coldstart.launched" ] || { touch "%s/coldstart.launched"; sleep 11; }\necho "coldstart 2.3.4"\n' \
   "$home" "$home" > "$formulas/coldstart"
+# Only a time-out warns: a --version that fails at once is no sign of a slow first launch.
+printf '#!/bin/sh\nexit 2\n' > "$formulas/noversion"
+# A semgrep that waits on its online update check unless told to skip it, past the first-launch bound.
+printf '#!/bin/sh\n[ "$SEMGREP_ENABLE_VERSION_CHECK" = 0 ] || sleep 600\necho 1.176.0\n' > "$formulas/semgrep"
 real_path=$PATH q="'"
 export PATH="$bin:/usr/bin:/bin:/usr/sbin:/sbin"
 # The harnesses report looks for apps here, so this machine's own apps don't show in the test's runs.
@@ -38,7 +42,7 @@ export AGENTS_APPLICATIONS_DIR="$home/fakes/apps"
 # A profile needs docker, which the core lists as optional: the stricter tier wins, so it gets installed.
 mkdir -p "$home/.agents/profiles/work"
 printf '%s\n' "required docker brew:docker the profile's containerized verify" "required coldstart brew:coldstart a test" \
-  > "$home/.agents/profiles/work/deps.txt"
+  "required noversion brew:noversion a test" > "$home/.agents/profiles/work/deps.txt"
 fail=0
 # Nobody can answer a prompt here: without --yes nothing is installed, and the warning says how to.
 first=$(HOME="$home" AGENTS_SKIP_LAUNCHD=1 "$home/.agents/install.sh" </dev/null 2>&1)
@@ -80,6 +84,10 @@ if echo "$out" | grep -qF "fix   coldstart installed (brew install coldstart)" &
   && echo "$before" | grep -qx "  ok    coldstart 2.3.4"; then
   echo "ok   install.sh launches a program it installs, so the doctor right after reports it within its 10 s"
 else echo "FAIL coldstart: install: $(echo "$out" | grep coldstart) doctor: $(echo "$before" | grep coldstart)"; fail=1; fi
+if echo "$out" | grep -qF "fix   noversion installed (brew install noversion)" && echo "$out" | grep -qF "fix   semgrep installed" \
+  && ! echo "$out" | grep -qE "warn  (noversion|semgrep)"; then
+  echo "ok   the first launch warns on a time-out only, and skips semgrep's online update check"
+else echo "FAIL first launch: $(echo "$out" | grep -E "noversion|semgrep" | tr '\n' ' ')"; fail=1; fi
 # Without a personal-repos.txt every repository counts as shared: the doctor says so until a profile lists one.
 without=$(HOME="$home" AGENTS_SKIP_LAUNCHD=1 "$home/.agents/install.sh" --doctor 2>&1)
 echo "github.com/someone" > "$home/.agents/profiles/work/personal-repos.txt"
