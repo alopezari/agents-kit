@@ -307,13 +307,9 @@ if [ ${#missing[@]} -gt 0 ]; then
     read -r program formula tier purpose <<<"$entry"
     if [[ $answer == [Yy]* ]] && brew install --quiet "$formula" </dev/null >/dev/null 2>&1 && installed "$program"; then
       fix "$program installed (brew install $formula)"
-      if [ "$program" != impeccable ]; then
-        launched=0
-        SEMGREP_ENABLE_VERSION_CHECK=0 VERSION_TIMEOUT=$FIRST_LAUNCH_TIMEOUT bounded "$program" --version >/dev/null 2>&1 || launched=$?
-        if [ $launched = 124 ]; then
-          warn "$program didn't answer \`$program --version\` within ${FIRST_LAUNCH_TIMEOUT}s of its first launch"
-        fi
-      fi
+      launched=0
+      SEMGREP_ENABLE_VERSION_CHECK=0 VERSION_TIMEOUT=$FIRST_LAUNCH_TIMEOUT bounded "$program" --version >/dev/null 2>&1 || launched=$?
+      if [ $launched = 124 ]; then warn "$program didn't answer \`$program --version\` within ${FIRST_LAUNCH_TIMEOUT}s of its first launch"; fi
       # agent-browser drives a Chrome for Testing it downloads itself; without one, every browser check fails.
       if [ "$program" = agent-browser ]; then
         if agent-browser install </dev/null >/dev/null 2>&1; then fix "agent-browser's Chrome installed (agent-browser install)"
