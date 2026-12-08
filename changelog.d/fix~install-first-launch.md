@@ -1,0 +1,1 @@
+- `install.sh` runs each program it installs with Homebrew once, allowing 60 s for that first launch, so the doctor right after no longer warns that a working program such as semgrep "didn't answer within 10s". A program that doesn't answer in those 60 s is named in a warning, and the install goes on.
