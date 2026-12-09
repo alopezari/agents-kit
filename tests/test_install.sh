@@ -145,6 +145,9 @@ else echo "FAIL --doctor on a dangling codex link: $(echo "$doctor" | grep -i co
 [ $made_codex_dir = 1 ] && rmdir "$home/.codex"
 
 check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fail=1; fi; }
+# A backtick left bare in a double-quoted message runs the command it meant to name.
+bare_backticks() { grep -nE '^[[:space:]]*(warn|echo|printf|say)\b.*"' "$1" | grep -E '(^|[^\\])`'; }
+check "install.sh's messages escape the backticks around a command they name" '! bare_backticks "$home/.agents/install.sh"'
 # A settings file the kit can't read as it expects is named, left byte for byte, and only the steps that need it skip.
 made_claude_dir=0; [ -d "$home/.claude" ] || { mkdir "$home/.claude"; made_claude_dir=1; }
 made_codex_dir=0; [ -d "$home/.codex" ] || { mkdir "$home/.codex"; made_codex_dir=1; }

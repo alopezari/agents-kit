@@ -23,14 +23,27 @@ for name in ("CLAUDECODE", "CODEX_THREAD_ID", "AGENTS_HARNESS"):
 SUPPORT_RUN = os.path.expanduser("~/.agents/bin/support-run")
 SWITCHES = os.path.expanduser("~/.agents/hooks/phase_switches.py")
 ROLES_STORE = os.path.join(os.path.expanduser("~/.agents"), "approvals", "phases")
+AGY_BRAIN = os.path.expanduser("~/.gemini/antigravity-cli/brain")
+CONVERSATION = "f9e8a5b5-5f60-43f0-8415-0bdc55b29b05"
 PROMPT = "Review this change: \u201cna\u00efve\u201d 'quoted' \"text\" $HOME `x`.\n" + "diff line\n" * 2000
 ANSWER = "No findings.\n"
 DEFAULT_AGY_MODEL, DEFAULT_CODEX, DEFAULT_CLAUDE = "gemini-4-neon-high", ("gpt-6.1-sol", "high"), ("opus", "medium")
 
-# Each stub records how it was called, then acts as $STUB says: answer, fail, signed-out, no-output, empty or hang.
+# Each stub records how it was called, then acts as $STUB says: answer, fail, fail-after-start, fail-mentions-sign-in, signed-out, no-output, garbled or hang.
+# agy answers in its JSON shape, and its `conversations clean` is logged apart, failing when $STUB_CLEAN says so.
 STUB = r'''#!{python}
 import json, os, subprocess, sys, time
 argv = sys.argv[1:]
+agy = os.path.basename(sys.argv[0]) == "agy"
+if argv[:1] == ["conversations"]:
+    open(os.environ["STUB_LOG"] + ".clean", "w").write(json.dumps(argv))
+    if os.environ.get("STUB_CLEAN") == "fail":
+        sys.stderr.write("conversation is locked\n"); sys.exit(1)
+    sys.exit(0)
+def said(answer, **more):
+    if not agy:
+        return answer
+    return json.dumps(dict(conversation_id={conversation!r}, status="SUCCESS", response=answer, **more))
 record = {{"argv": argv, "stdin": "" if sys.stdin is None or sys.stdin.isatty() else sys.stdin.read()}}
 if "--add-dir" in argv:
     folder = argv[argv.index("--add-dir") + 1]
@@ -41,18 +54,23 @@ if mode == "hang":
     record["child"] = subprocess.Popen(["sleep", "60"]).pid
 open(os.environ["STUB_LOG"], "w").write(json.dumps(record))
 if mode == "answer":
-    sys.stdout.write({answer!r})
+    sys.stdout.write(said({answer!r}))
 elif mode == "fail":
-    sys.stderr.write("panic: model overloaded\nmore detail\n"); sys.exit(7)
+    sys.stdout.write("partial thoughts\n"); sys.stderr.write("loading model\nError: model overloaded\n"); sys.exit(7)
+elif mode == "fail-mentions-sign-in":
+    sys.stdout.write("Please sign in to read the rest\n"); sys.stderr.write("Error: quota exceeded\n"); sys.exit(7)
 elif mode == "signed-out":
     sys.stderr.write({signed_out!r}); sys.exit(1)
 elif mode == "no-output":
-    sys.stdout.write({no_output!r})
+    sys.stdout.write(said("", denied_actions=[dict(action="command", display_name="Bash")]) if agy else "\n")
+elif mode == "fail-after-start":
+    sys.stdout.write(json.dumps(dict(conversation_id={conversation!r}, status="ERROR", response="")) if agy else ""); sys.stderr.write("Error: model overloaded\n"); sys.exit(3)
+elif mode == "garbled":
+    sys.stdout.write("jetski: something else entirely\n")
 elif mode == "hang":
     time.sleep(60)
 '''
-# agy's own words, as it prints them with exit 0 when its headless mode denied a tool the reviewer asked for
-AGY_NO_OUTPUT = 'jetski: no output produced \u2014 a tool required the "command" permission, which headless mode denies\n'
+SIGN_IN_FIX = {"agy": "run `agy`", "codex": "codex login", "claude": "/login"}
 SIGNED_OUT = {"agy": "Error: not signed in. Run agy to sign in.\n", "codex": "Error: Not logged in. Run `codex login`.\n",
               "claude": "Invalid API key · Please run /login\n"}
 
@@ -78,7 +96,8 @@ def stubs(base, clis=("agy", "codex", "claude")):
     os.makedirs(folder, exist_ok=True)
     for cli in clis:
         path = os.path.join(folder, cli)
-        open(path, "w").write(STUB.format(python=sys.executable, answer=ANSWER, signed_out=SIGNED_OUT[cli], no_output=AGY_NO_OUTPUT))
+        open(path, "w").write(STUB.format(python=sys.executable, answer=ANSWER, signed_out=SIGNED_OUT[cli],
+                                              conversation=CONVERSATION))
         os.chmod(path, 0o755)
     for tool in ("python3", "git"):
         os.symlink(sys.executable if tool == "python3" else shutil.which(tool), os.path.join(folder, tool))
@@ -92,6 +111,9 @@ def support_run(cwd, path, prompt=PROMPT, *args, stub="answer", env=None, timeou
     done = subprocess.run([SUPPORT_RUN, *args], cwd=cwd, input=prompt, capture_output=True, text=True, timeout=timeout,
                           env={**os.environ, "PATH": path, "STUB": stub, "STUB_LOG": log, **(env or {})})
     called = json.load(open(log)) if os.path.exists(log) else None
+    if called is not None and os.path.exists(log + ".clean"):
+        called["cleaned"] = json.load(open(log + ".clean"))
+        os.remove(log + ".clean")
     return done, called
 
 
@@ -101,11 +123,15 @@ def role(cwd, *words):
 
 def runs_each_harness_with_its_own_read_only_command(base):
     repo, path = new_repo(base), stubs(base)
+    os.makedirs(os.path.join(AGY_BRAIN, CONVERSATION, ".system_generated"))
     done, called = support_run(repo, path)
     assert done.returncode == 0 and done.stdout == ANSWER, done
     folder = called["folder"]
     assert called["argv"][:-1] == ["--mode", "plan", "--model", DEFAULT_AGY_MODEL, "--add-dir", folder,
-                                   "--print-timeout", "900s", "-p"], called["argv"]
+                                   "--print-timeout", "840s", "--output-format", "json", "-p"], called["argv"]
+    assert called["cleaned"] == ["conversations", "clean", "--yes", CONVERSATION], "agy forgets the run's conversation"
+    assert not os.path.exists(os.path.join(AGY_BRAIN, CONVERSATION)), "and the brain folder holding its transcript"
+    assert "warning:" not in done.stderr, done.stderr
     assert os.path.join(folder, "prompt.md") in called["argv"][-1], "the instruction names the prompt file"
     assert called["prompt_file"] == PROMPT and called["stdin"] == "", "the prompt goes through the file, not stdin"
     assert not os.path.exists(folder), "the prompt's folder is removed after a run"
@@ -121,27 +147,33 @@ def runs_each_harness_with_its_own_read_only_command(base):
     done, called = support_run(repo, path)
     assert done.returncode == 0 and done.stdout == ANSWER, done
     assert called["argv"] == ["-p", "--model", "sonnet", "--effort", "low", "--no-session-persistence",
-                              "--strict-mcp-config", "--allowedTools", "Read,Grep,Glob",
-                              "--disallowedTools", "Edit,Write,Bash"], called["argv"]
+                              "--strict-mcp-config", "--tools", "Read,Grep,Glob"], called["argv"]
     assert called["stdin"] == PROMPT
 
     role(repo, "support", "antigravity:gemini-4-flash", "repo")
     role(repo, "support", "default")
     done, called = support_run(repo, path, PROMPT, "--timeout", "45")
-    assert called["argv"][3] == "gemini-4-flash" and called["argv"][7] == "45s", called["argv"]
+    assert called["argv"][3] == "gemini-4-flash" and called["argv"][7] == "41s", called["argv"]
+
+    os.makedirs(os.path.join(AGY_BRAIN, CONVERSATION))
+    done, called = support_run(repo, path, env={"STUB_CLEAN": "fail"})
+    assert done.returncode == 0 and done.stdout == ANSWER, "a failed cleanup keeps the answer"
+    assert CONVERSATION in done.stderr and "conversation is locked" in done.stderr, done.stderr
+    assert not os.path.exists(os.path.join(AGY_BRAIN, CONVERSATION)), "the transcript goes even when agy's clean fails"
 
 
 def refuses_before_running_with_the_fix(base):
     repo, path = new_repo(base), stubs(base)
     for prompt in ("", " \n\t\n"):
         done, called = support_run(repo, path, prompt)
-        assert done.returncode != 0 and called is None and "stdin" in done.stderr, done
-    done, called = support_run(repo, path, PROMPT, "--timeout", "soon")
-    assert done.returncode != 0 and called is None and "--timeout" in done.stderr, done
+        assert done.returncode == 2 and called is None and "stdin" in done.stderr, done
+    for wrong in ("soon", "0", "\u00b2", "-5"):
+        done, called = support_run(repo, path, PROMPT, "--timeout", wrong)
+        assert done.returncode == 2 and called is None and "--timeout" in done.stderr, (wrong, done)
 
     no_agy = stubs(os.path.join(base, "no-agy"), clis=("codex", "claude"))
     done, called = support_run(repo, no_agy)
-    assert done.returncode != 0 and called is None, done
+    assert done.returncode == 1 and called is None, done
     assert "agy" in done.stderr and "PATH" in done.stderr and "role support" in done.stderr, done.stderr
 
     sh(repo, sys.executable, SWITCHES, "set", "off", "second-model")
@@ -158,8 +190,8 @@ def refuses_before_running_with_the_fix(base):
     assert done.returncode == 3 and called is None and "codex-review" in done.stderr, done
     sh(repo, sys.executable, SWITCHES, "set", "on", "codex-review", "--global")
 
-    roles = os.path.join(ROLES_STORE, "global.roles.json")
-    os.makedirs(ROLES_STORE, exist_ok=True)
+    roles = os.path.join(ROLES_STORE, "roles", "global.json")
+    os.makedirs(os.path.dirname(roles), exist_ok=True)
     open(roles, "w").write("{not json")
     done, called = support_run(repo, path)
     assert done.returncode == 1 and called is None and roles in done.stderr, done
@@ -171,26 +203,36 @@ def reports_each_reviewer_failure_with_the_fix(base):
     for support, cli in (("antigravity", "agy"), ("codex", "codex"), ("claude-code", "claude")):
         role(repo, "support", support)
         done, called = support_run(repo, path, stub="signed-out")
-        assert done.returncode != 0 and called, done
-        assert "signed in" in done.stderr and cli in done.stderr, (support, done.stderr)
+        assert done.returncode == 1 and called, done
+        assert "signed in" in done.stderr and SIGN_IN_FIX[cli] in done.stderr, (support, done.stderr)
+        done, called = support_run(repo, path, stub="fail-mentions-sign-in")
+        assert done.returncode == 1 and "signed in" not in done.stderr and "quota" in done.stderr, (support, done.stderr)
         done, called = support_run(repo, path, stub="fail")
-        assert done.returncode != 0 and "exit 7" in done.stderr and "model overloaded" in done.stderr, (support, done)
-        assert "more detail" not in done.stdout, "a failure prints no answer"
+        assert done.returncode == 1 and "exit 7" in done.stderr and "model overloaded" in done.stderr, (support, done)
+        assert "loading model" not in done.stderr, "the error is the last thing the CLI said, not its first"
+        assert done.stdout == "", "a failure prints no answer"
         done, called = support_run(repo, path, stub="no-output")
         if support == "antigravity":
-            assert done.returncode != 0 and done.stdout == "", done
-            assert "no output produced" in done.stderr and "run no commands" in done.stderr, done.stderr
+            assert done.returncode == 1 and done.stdout == "", done
+            assert "empty answer" in done.stderr and "Bash" in done.stderr, done.stderr
             assert not os.path.exists(called["folder"]), "the prompt's folder is removed after a failure"
+            assert called["cleaned"][-1] == CONVERSATION, "a failed run is forgotten too"
+            done, called = support_run(repo, path, stub="fail-after-start")
+            assert done.returncode == 1 and "exit 3" in done.stderr and "model overloaded" in done.stderr, done
+            assert called.get("cleaned", [None])[-1] == CONVERSATION, "a run agy ended with an error is forgotten too"
+            done, called = support_run(repo, path, stub="garbled")
+            assert done.returncode == 1 and done.stdout == "" and "JSON" in done.stderr, done
         else:
-            assert done.returncode == 0 and done.stdout == AGY_NO_OUTPUT, "only agy's own message is no answer"
+            assert done.returncode == 1 and done.stdout == "" and "empty answer" in done.stderr, done
 
 
 def a_timeout_kills_the_reviewers_process_group(base):
     repo, path = new_repo(base), stubs(base)
     started = time.monotonic()
     done, called = support_run(repo, path, PROMPT, "--timeout", "1", stub="hang")
-    assert done.returncode != 0 and time.monotonic() - started < 20, done
+    assert done.returncode == 1 and time.monotonic() - started < 20, done
     assert "1 s" in done.stderr and "--timeout" in done.stderr, done.stderr
+    assert "agy conversations list" in done.stderr, "a killed agy run may keep the prompt: say where to find it"
     assert called["argv"][7] == "1s"
     for _ in range(40):  # the orphan is reaped a moment after its group is killed
         try:
@@ -218,7 +260,7 @@ def a_killed_run_removes_the_prompt(base):
     called = json.load(open(log))
     proc.send_signal(signal.SIGTERM)
     proc.wait(timeout=20)
-    assert proc.returncode != 0
+    assert proc.returncode == 128 + signal.SIGTERM
     assert not os.path.exists(called["folder"]), "the prompt's folder is removed when the run is killed"
     for _ in range(40):
         try:

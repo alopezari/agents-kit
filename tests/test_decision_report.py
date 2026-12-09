@@ -2155,13 +2155,14 @@ def the_review_line_counts_lenses_and_rounds_apart(base):
     line = text(review_facts(markup))
     assert "Cross-model: codex" in line and "claude-review off by you" in line, line
     assert "Support: claude-code:opus:medium (branch)" in line and "inactive" not in footer_value(markup, "Phases off"), line
-    broken = os.path.join(os.path.expanduser("~/.agents"), "approvals", "phases", "global.roles.json")
+    broken = os.path.join(os.path.expanduser("~/.agents"), "approvals", "phases", "roles", "global.json")
     try:
+        os.makedirs(os.path.dirname(broken), exist_ok=True)
         with open(broken, "w") as fh:
             fh.write("{not json")
         _, markup = generate(repo, base)
         line = text(review_facts(markup))
-        assert "Support: unavailable" in line and "global.roles.json" in text(markup), line
+        assert "Support: unavailable" in line and os.path.join("roles", "global.json") in text(markup), line
     finally:
         os.remove(broken)
     write(repo, "review", review.replace("Not run:   none (every lens ran)", "Not run:   cross-model, claude-review switched off by the user"))
@@ -2585,6 +2586,21 @@ def an_empty_diff_only_suggests_the_mode(base):
     assert "Decision page for" in text(markup), "AC1: an empty diff switched the mode by itself"
     named = [item for item in listed(markup, "warnings") if "Mode: investigation" in item]
     assert len(named) == 1, f"AC1: no warning names the marker: {listed(markup, 'warnings')}"
+
+
+def an_investigation_page_says_when_the_support_role_is_unreadable(base):
+    repo, _ = investigation_branch(base)
+    out = sh(repo, "python3", os.path.join(KIT, "hooks", "phase_switches.py"), "set", "off", "codex-review")
+    assert out.returncode == 0, out
+    broken = os.path.join(os.path.expanduser("~/.agents"), "approvals", "phases", "roles", "global.json")
+    try:
+        os.makedirs(os.path.dirname(broken), exist_ok=True)
+        with open(broken, "w") as fh:
+            fh.write("{not json")
+        phases = footer_value(generate(repo, base)[1], "Phases off")
+        assert "codex-review" in phases and "unavailable" in phases and os.path.join("roles", "global.json") in phases, phases
+    finally:
+        os.remove(broken)
 
 
 def the_investigation_page_shows_each_section(base):
@@ -6266,6 +6282,7 @@ TESTS = kit_home.selected((writes_the_page_with_its_csp_and_prints_its_path, bou
                      coverage_shows_a_percentage_only_when_measured, signals_without_a_line_say_why, red_checks_that_didnt_run_are_dim,
                      signals_read_only_the_last_2_mb, an_investigation_is_chosen_by_the_marker_only,
                      an_empty_diff_only_suggests_the_mode, the_investigation_page_shows_each_section,
+                     an_investigation_page_says_when_the_support_role_is_unreadable,
                      missing_investigation_sections_are_blockers, blocks_that_need_a_change_do_not_apply,
                      findings_are_not_failures, the_investigation_page_uses_the_change_pages_stylesheet, the_first_screen_answers_the_question,
                      the_body_draws_cards_and_chips, removed_blocks_are_gone_and_absences_stay, the_answers_chips_past_six_say_where_the_rest_are, a_lead_that_is_not_prose_keeps_its_blocks,

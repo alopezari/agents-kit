@@ -5,7 +5,7 @@
 export const FEATURES = [
   {
     "command": "flow",
-    "description": "Show where this branch is in the kit's flow, run verify without a turn, and switch a phase off or on or set the review's re-check rounds",
+    "description": "Show where this branch is in the kit's flow, run verify without a turn, and switch a phase off or on, set the review's re-check rounds or the main and support roles",
     "capabilities": [
       {"name": "Phase and reports", "codex": "`bin/reports brief`"},
       {"name": "The phases switched off, with their scope, also on the default branch", "codex": "`bin/phase switches`"},

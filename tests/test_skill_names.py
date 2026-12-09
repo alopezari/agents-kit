@@ -20,6 +20,14 @@ KEPT = re.compile(r"self-review\.stamp|FORMER_NAMES|\(Self-review\|Review\)|\"Se
 # The second reading runs whatever support role the user set, through bin/support-run, which holds each provider's
 # command and default model: a provider CLI or model id in the agent's text is what went stale when one was cancelled.
 PROVIDER_CALL = re.compile(r"codex exec|claude (?:-p|--print)\b|\bagy |gpt-\d|gemini-\d")
+
+# The check itself: each provider call or model id must be caught, and the kit's own words must not be.
+for sample in ['codex exec "$prompt"', 'claude -p "$p"', "claude --print <<<x", "agy --mode plan -p x", "-m gpt-6.1-sol",
+               "--model gemini-4-neon-high", 'a | claude -p --model opus \\\n  --tools Read']:
+    assert PROVIDER_CALL.search(sample), f"provider call not caught: {sample!r}"
+for sample in ["pipe it into `~/.agents/bin/support-run`", "the support role (`phase roles`)", "claude-code", "codex-review",
+               "an agyle reading", "the claude-review switch"]:
+    assert not PROVIDER_CALL.search(sample), f"the kit's own words counted as a provider call: {sample!r}"
 READ_BY_THE_AGENT = ["instructions.md", "README.md", "skills/kit-*/**/*", "hooks/*.py", "bin/*", "mods/kit/hooks/*.js", "deps.txt"]
 
 failed = False

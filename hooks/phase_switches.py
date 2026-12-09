@@ -13,11 +13,11 @@ phase switched back on needs a real one again.
 The same files hold how many re-check rounds the review runs after its first pass, set the same ways with
 `review-rounds <0-9> [branch|repo|global]` or `/flow review-rounds …`, and read with `bin/phase review-rounds`.
 
-Sibling files, `<scope>.roles.json`, hold the roles: main, the harness and model that does the work, and support, the
+A tree of its own beside them, `phases/roles/`, holds the roles with the same file names: main, the harness and model that does the work, and support, the
 one that gives the second readings (bin/support-run). Set with `role main|support <harness>[:<model>[:<effort>]]
 [branch|repo|global]` or `/flow role …`, cleared with `role main|support default [scope]`, read with `bin/phase roles`.
-They are files of their own because an older kit's read() refuses a key it doesn't know, and would then count every
-phase as on. `codex-review` and `claude-review` switch the support reading off only while support is that harness.
+They are files of their own because an older kit's read() refuses a value other than on or off, and would then count
+every phase as on; a tree of its own because a branch may be named anything a suffix could spell. `codex-review` and `claude-review` switch the support reading off only while support is that harness.
 """
 import hashlib
 import json
@@ -39,6 +39,7 @@ from hooklog import log  # noqa: E402
 PHASES = ("spec", "review", "validate", "verify", "ci", "follow-pr", "audit", "second-model", "claude-review", "codex-review")
 SCOPES = ("branch", "repo", "global")
 STORE = os.path.join(design_files.APPROVALS_DIR, "phases")
+ROLES_STORE = os.path.join(STORE, "roles")
 # A phase's former name, still taken from the user and read from switches stored under it.
 FORMER_NAMES = {"self-review": "review"}
 PHASE_LINE = re.compile(r"\A[ \t]*phase[ \t]+(off|on)(?=\s|\Z)(.*)", re.I)
@@ -145,7 +146,9 @@ def follow_rename(common, branch, deadline):
             if name:
                 own = dict(store_files(common, branch))["branch"]
                 for source in branch_switches(common, name):
-                    os.rename(source, roles_file(own) if source.endswith(".roles.json") else own)
+                    target = roles_file(own) if source.startswith(ROLES_STORE + os.sep) else own
+                    os.makedirs(os.path.dirname(target), exist_ok=True)
+                    os.rename(source, target)
                     log("phase_switches", "phase-switch-rename", {"cwd": common},
                         f"moved {os.path.basename(source)} to the renamed branch {branch}")
 
@@ -220,13 +223,28 @@ def read(path):
 
 
 def roles_file(path):
-    """The roles file beside the switch file at path."""
-    return path[:-len(".json")] + ".roles.json"
+    """The roles file of the scope whose switch file is at path."""
+    return os.path.join(ROLES_STORE, os.path.relpath(path, STORE))
 
 
 def read_roles(path):
-    """{role: "<harness>[:<model>[:<effort>]]"} stored at path. Raises StoreError when it can't be read or names a
-    role the kit can't run."""
+    """{role: "<harness>[:<model>[:<effort>]]"} stored at path, leaving out an entry this kit can't run (one a newer kit
+    wrote, as the phases do): the role then comes from a wider scope. Raises StoreError when the file can't be read."""
+    usable = {}
+    for role, text in stored_roles(path).items():
+        try:
+            if role not in ROLES or not isinstance(text, str):
+                raise ValueError("not a role this kit knows")
+            role_from(role, text, "")
+            usable[role] = text
+        except ValueError as error:
+            log("phase_switches", "role-skipped", {"path": path}, f"left out {role}: {error}")
+    return usable
+
+
+def stored_roles(path):
+    """Everything stored at path, what read_roles() leaves out included, so a write keeps a newer kit's entries.
+    Raises StoreError when the file can't be read."""
     try:
         with open(path) as fh:
             stored = json.load(fh)
@@ -234,14 +252,9 @@ def read_roles(path):
         return {}
     except (OSError, ValueError, RecursionError) as error:
         raise StoreError(f"Couldn't read the roles in {path}: {error}") from error
-    if not isinstance(stored, dict) or any(role not in ROLES or not isinstance(text, str) for role, text in stored.items()):
+    if not isinstance(stored, dict):
         raise StoreError(f"Couldn't read the roles in {path}: expected {{\"main\" | \"support\": "
                          "\"<harness>[:<model>[:<effort>]]\"}")
-    for role, text in stored.items():
-        try:
-            role_from(role, text, "")
-        except ValueError as error:
-            raise StoreError(f"Couldn't read the roles in {path}: {role}: {error}") from error
     return stored
 
 
@@ -317,9 +330,14 @@ def roles_in(common, branch):
 
 
 def phases_and_roles(cwd, timeout=5):
-    """(phases off, roles) for the checkout in cwd, from one look at git. Raises StoreError when a file can't be read."""
+    """(phases off, roles, None) for the checkout in cwd, from one look at git, or (phases off, None, why) when only the
+    roles can't be read. Raises StoreError when a switch file can't be read."""
     common, branch = followed_checkout(cwd, timeout)
-    return phases_off_in(common, branch), roles_in(common, branch)
+    off = phases_off_in(common, branch)
+    try:
+        return off, roles_in(common, branch), None
+    except StoreError as error:
+        return off, None, str(error)
 
 
 def inactive(phase, support):
@@ -329,9 +347,10 @@ def inactive(phase, support):
 
 
 def support_reading_off(off, support):
-    """The switches in `off` that turn the support reading off while `support` is the support role."""
-    return [phase for phase in PHASES if phase in off and (phase == "second-model" or SUPPORT_ALIASES.get(phase) ==
-                                                           support.harness)]
+    """The switches in `off` that turn the support reading off while `support` is the support role. With support
+    unknown (None), every reviewer switch counts: a reading the user may have kept off stays off."""
+    return [phase for phase in PHASES if phase in off and (phase == "second-model" or phase in SUPPORT_ALIASES and (
+        support is None or SUPPORT_ALIASES[phase] == support.harness))]
 
 
 def describe_roles(found):
@@ -483,12 +502,23 @@ def switch(action, words, cwd, form):
         return True, f"Switched {what} for {where}.{still} Review re-check rounds here now: {rounds} ({set_in}).", None
     still = (" A narrower switch keeps it on here." if action == "off" and phase not in off else
              " A narrower switch keeps it off here." if action == "on" and phase in off else "")
-    return True, f"Switched {phase} {action} for {where}.{still} Phases off here now: {describe(off)}.", None
+    try:
+        support = roles_in(common, branch)["support"]
+    except StoreError as error:
+        support = None
+        if phase in SUPPORT_ALIASES:
+            still += f" The support role can't be read ({error}), so {phase} may switch nothing."
+    note = inactive(phase, support) if phase in off else None
+    if note:  # an alias the support role makes inactive: the agent must not skip a reading that still runs
+        still += f" It switches nothing here ({note}), so the support reading still runs."
+    return True, f"Switched {phase} {action} for {where}.{still} Phases off here now: {describe(off, support)}.", None
 
 
 def set_role(role, words, cwd, form):
     """Record `<harness spec>|default [scope]` as `role` for the checkout in cwd, asked in `form`: (whether it was
     recorded, what happened, and when it wasn't, what the user can do)."""
+    if not role:
+        return False, f"Not {form}: nothing was set.", f"the form is {form}, branch when left out."
     if role not in ROLES:
         return False, f"Unknown role `{role}`: nothing was set.", f"the roles are {', '.join(ROLES)}."
     if not 1 <= len(words) <= 2:
@@ -507,7 +537,7 @@ def set_role(role, words, cwd, form):
         else:
             stored.pop(role, None)
     try:
-        repo, branch, common, unfollowed = write_scope(scope, cwd, f"set the {role} role", "Nothing was set", read_roles,
+        repo, branch, common, unfollowed = write_scope(scope, cwd, f"set the {role} role", "Nothing was set", stored_roles,
                                                        change, roles_file)
     except Refused as refused:
         return False, refused.said, refused.hint
@@ -587,7 +617,7 @@ def main():
         switched, said, hint = switch(action, words, cwd, form)
     if switched:
         log("phase_switches", "phase-switch", {"cwd": cwd}, "/flow: " + said)
-    print(said if switched else f"{said} {hint[0].upper() + hint[1:]}")
+    print(f"{said} {hint[0].upper() + hint[1:]}" if hint else said)  # a switch that took can still carry a caveat
     return 0 if switched else REFUSED
 
 

@@ -2533,8 +2533,7 @@ def review_section(c):
     names = (list(dict.fromkeys(lens["lens"] for lens in c.lenses if lens not in c.failed_lenses)) if c.lenses is not None else
              [name.strip() for name in split_outside_parentheses(fields.get("lenses") or "") if name.strip()])
     names = [name for name in names if not name.lower().endswith("-recheck")]  # a re-check round, not a lens
-    readers_off = (phase_switches.support_reading_off(c.off, c.support) if c.support else
-                   [phase for phase in ("second-model", "claude-review", "codex-review") if phase in c.off])
+    readers_off = phase_switches.support_reading_off(c.off, c.support)
     rounds = re.match(r"\d{1,9}", fields.get("re-check rounds") or "")
     who = ((f"{esc(sentence_list(families))}, " if families else "")
            + f'{len(names)} {"lens" if len(names) == 1 else "lenses"}: {esc(", ".join(names)) or "Not recorded"}'
@@ -3173,7 +3172,7 @@ def build(page_path, evidence):
     for kind in kinds:
         texts[kind], whys[kind] = read_report(paths[kind])
     if texts["decision-notes"] is not None and review_stamp.is_investigation(texts["decision-notes"]):
-        return build_investigation(page_path, page, off, phases_error, support, paths, texts, whys), None, None
+        return build_investigation(page_path, page, off, phases_error, support, support_error, paths, texts, whys), None, None
     c = read_change(page, page_path, evidence, off, phases_error, support, support_error, paths, texts, whys)
     c.changed = changed_files(c.base)
 
@@ -3288,7 +3287,7 @@ def findings_tally(rows):
             + "".join(f'<i class="{result_look("finding chip", word)[0]}" style="flex-grow:{n}"></i>' for word, n in counts if n) + "</div>")
 
 
-def build_investigation(page_path, page, off, phases_error, support, paths, texts, whys):
+def build_investigation(page_path, page, off, phases_error, support, support_error, paths, texts, whys):
     """The investigation page: the question and its answer first, then the hypotheses, the options, what wasn't checked,
     the findings and the decisions; nothing on it waits on a pull request, CI, the stamps or ship steps, so gh is never called."""
     page.ids.update(("main", "footer", "question", "question-more", "answer", "answer-more", "blockers", "hypotheses", "options",
@@ -3482,7 +3481,8 @@ def build_investigation(page_path, page, off, phases_error, support, paths, text
               f'<dt>Working tree</dt><dd>{tree}</dd>'
               f'<dt>Branch</dt><dd><code>{esc(branch)}</code></dd>'
               + (f'<dt>Changed files</dt><dd>{changed} against the base</dd>' if changed else "")
-              + f'<dt>Phases off</dt><dd>{esc(phase_switches.describe(off, support)) if not phases_error else state("unavailable", "need")}</dd>'
+              + f'<dt>Phases off</dt><dd>{esc(phase_switches.describe(off, support)) if not phases_error else state("unavailable", "need")}'
+              + (f'<br>Support role: {state("unavailable", "need")} {esc(support_error)}' if support_error else "") + '</dd>'
               f'<dt>Generated</dt><dd>{esc(now)}</dd>'
               f'<dt>Page</dt><dd>local file, not published · <a href="{esc(file_href(page_path))}"><code>{esc(page_path)}</code></a></dd>'
               f'</dl><p class="src">Investigation page for <code>{esc(branch)}</code>, from its notes, findings and evidence.</p></footer>')

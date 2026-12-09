@@ -5637,7 +5637,7 @@ def a_phase_line_switches_phases_by_scope(base):
                              ("Edit", {"file_path": store, "old_string": "off", "new_string": "on"})):
         wrote = run_hook("guard_files.py", {"tool_name": tool, "cwd": a, "tool_input": tool_input})
         assert wrote and wrote["hookSpecificOutput"]["permissionDecision"] == "deny", f"nor with {tool}"
-    roles = os.path.join(PHASE_STORE, "branch", "x", "feature.roles.json")
+    roles = os.path.join(PHASE_STORE, "roles", "branch", "x", "feature.json")
     assert guard(f"echo '{{\"support\": \"codex\"}}' > {roles}", a) == "deny", "the agent can't set a role from the shell"
     wrote = run_hook("guard_files.py", {"tool_name": "Write", "cwd": a, "tool_input": {"file_path": roles, "content": "{}"}})
     assert wrote and wrote["hookSpecificOutput"]["permissionDecision"] == "deny", "nor with Write"

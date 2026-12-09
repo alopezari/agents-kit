@@ -216,7 +216,7 @@ Claude Code also loads the kit as a plugin (`mods/kit/`), whose mod draws in Cla
 
 | Command, hook or agent | Capability | Codex has instead |
 |---|---|---|
-| `/flow`: Show where this branch is in the kit's flow, run verify without a turn, and switch a phase off or on or set the review's re-check rounds | Phase and reports | `bin/reports brief` |
+| `/flow`: Show where this branch is in the kit's flow, run verify without a turn, and switch a phase off or on, set the review's re-check rounds or the main and support roles | Phase and reports | `bin/reports brief` |
 |  | The phases switched off, with their scope, also on the default branch | `bin/phase switches` |
 |  | `/flow off\|on <phase> [--repo\|--global]`, typed at the prompt, switches a phase for the branch, the repo or every repo | a message whose first line is `phase off\|on <phase> [branch\|repo\|global]` |
 |  | `/flow review-rounds <0-9> [--repo\|--global]`, typed at the prompt, sets how many re-checks the review runs after its first pass (1 when unset) | a message whose first line is `review-rounds <0-9> [branch\|repo\|global]`; `bin/phase review-rounds` reads it |
@@ -316,9 +316,9 @@ mutants run <mutants.json> [--jobs N] [--deadline SECONDS]
 ```
 phase             print the cached phase at once; refresh it in the background when older than 15 s
 phase --refresh   work it out now from the spec, stamps, reports and PR state, cache it and print it
-phase switches    the phases the user switched off for this checkout, one per line with why (exit 1 unreadable)
+phase switches    the phases the user switched off for this checkout, one per line with why (exit 1 unreadable; unreadable roles only warn)
 phase review-rounds  how many re-checks the review runs here, and where that's set: `2 (repo)`, `1 (default)`
-phase roles       the main and support roles in effect and where each is set: `support: codex:gpt-6.1-sol:high (repo)`,
+phase roles       the main and support roles in effect, each with where it's set or `(default)` (exit 1 unreadable)
 ```
 
 **`bin/pr-comments`**: Print the current branch's pull request comments that the follow-pr report doesn't list yet.

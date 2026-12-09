@@ -31,13 +31,14 @@ Correctness runs at every tier; its tables go into the report. Run `python3 ~/.a
 
 ### Cross-model reviewer
 
-Unless switched off, have the support role read each lens triage sends it, through `~/.agents/bin/support-run`, which runs the reviewer the user set (`~/.agents/bin/phase roles` prints it) read-only. If it exits non-zero, report a failed reviewer with what it said and go on; a `warning:` line means support is your own harness, so the pass isn't from another model family: say so under `Not run:`. For a very large diff, split it by directory and review the riskiest parts.
+Unless switched off, have the support role read each lens triage sends it, through `~/.agents/bin/support-run`, which runs the reviewer the user set (`~/.agents/bin/phase roles` prints it) read-only. Exit 3 means the reading is switched off: skip it as above. Any other non-zero exit is a failed reviewer: report what it said and go on; a `warning: support is …` line means support is your own harness, so the pass isn't from another model family: say so under `Not run:`. For a very large diff, split it by directory and review the riskiest parts.
 
-Start it in the background (`run_in_background`) once committed; it can take ten minutes. Read only `## Found` (its tables, findings, Nits and suspicions); none means the pass failed: read the error file and report a failed reviewer.
+Start it in the background (`run_in_background`) once committed; it can take ten minutes. Read only `## Found` (its tables, findings, Nits and suspicions) and the error file's `warning:` lines, which a pass that answered still prints (a same-harness support, a reviewer conversation left holding the prompt: tell the user); no `## Found` means the pass failed: read the error file and report a failed reviewer.
 ```bash
 out=$(mktemp "${TMPDIR:-/tmp}/support-review.XXXXXX")   # background command:
 ~/.agents/skills/kit-review/bundle.sh <base> Correctness "<goal>" | ~/.agents/bin/support-run > "$out" 2> "$out.err"
 awk '/^## Found$/ { section = "" } { section = section $0 "\n" } END { if (section ~ /^## Found/) printf "%s", section }' "$out"
+grep '^warning:' "$out.err"
 ```
 
 ## 3. Verify every finding

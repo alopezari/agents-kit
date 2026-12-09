@@ -701,14 +701,17 @@ def cross_model(tier):
     import phase_switches
     wanted = "per lens" if tier == "high" else ("correctness" if tier == "standard" else "none")
     try:
-        off, found = phase_switches.phases_and_roles(os.getcwd())
+        off, found, roles_error = phase_switches.phases_and_roles(os.getcwd())
     except (phase_switches.StoreError, OSError, subprocess.SubprocessError, ValueError) as error:
         # git's stderr may hold newlines
         return f"{wanted} ({' '.join(str(error).split())}, so every phase counts as on: tell the user)", None
-    support = found["support"]
+    support = found and found["support"]
     switched = phase_switches.support_reading_off(off, support)
+    unknown = roles_error and f"{' '.join(roles_error.split())}, so the support role is unknown: tell the user"
     if switched:
-        return f"none ({', '.join(switched)} switched off)", support._asdict()
+        return f"none ({', '.join(switched)} switched off{'; ' + unknown if unknown else ''})", support and support._asdict()
+    if roles_error:
+        return f"{wanted} ({' '.join(roles_error.split())}, so the support role is unknown: tell the user)", None
     return (wanted if wanted == "none" else f"{wanted} via {support.spec}"), support._asdict()
 
 

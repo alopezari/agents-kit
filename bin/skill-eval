@@ -7,8 +7,8 @@ say which of its key steps each version's agent completed, so a cut of the skill
 Each rep runs `claude -p` once per arm, base first, on a fresh copy of evals/fixture/, with the Skill tool disallowed
 and the prompt naming the arm's SKILL.md: the base arm's comes from `git archive REF skills/<skill>` (REF is
 origin/main by default), the other's from this checkout's working tree, uncommitted edits included. Scripts the skill
-calls by their ~/.agents path come from the installed kit in both arms, and `codex` is evals/fixture/bin/codex, a stub
-with one true finding and one false. A step of evals/skills/<skill>.json is hit by a tool call of the transcript whose
+calls by their ~/.agents path come from the installed kit in both arms, and `codex` and `agy`, the support role's CLIs,
+are stubs in evals/fixture/bin with one true finding and one false. A step of evals/skills/<skill>.json is hit by a tool call of the transcript whose
 result is no error, made in the fixture, or by a check of the fixture's end state after the run; a step the agent only
 mentions in text is missed. Each call is capped at --max-budget-usd (5 by default), and the worst case is printed before
 the first call. The agent's quality-log rows, hook log, monitor state and review cases go to the run directory the

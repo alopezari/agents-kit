@@ -417,7 +417,7 @@ if command -v codex >/dev/null || [ -d "$HOME/.codex" ]; then
   answered=0; codex_out=$(bounded codex --version 2>&1) || answered=$?
   if [ $answered = 0 ]; then ok "codex runs ($codex_out)"
   elif [ $answered = 124 ]; then
-    warn "codex didn't answer \`codex --version\` within ${VERSION_TIMEOUT}s: the review's cross-model pass and the spec's second reading need it. Reinstall Codex or relink it."
+    warn "codex didn't answer \`codex --version\` within ${VERSION_TIMEOUT}s: the review's cross-model pass and the spec's second reading need it while codex is the support role (\`phase roles\`). Reinstall Codex or relink it."
   else
     if ! command -v codex >/dev/null; then
       codex_out="not found on PATH"
@@ -426,7 +426,7 @@ if command -v codex >/dev/null || [ -d "$HOME/.codex" ]; then
         [ -L "$dir/codex" ] && [ ! -e "$dir/codex" ] && { codex_out+="; $dir/codex links to $(readlink "$dir/codex"), which no longer exists"; break; }
       done
     fi
-    warn "codex does not run ($(head -1 <<<"$codex_out")): the review's cross-model pass and the spec's second reading need it. Reinstall Codex or relink it."
+    warn "codex does not run ($(head -1 <<<"$codex_out")): the review's cross-model pass and the spec's second reading need it while codex is the support role (\`phase roles\`). Reinstall Codex or relink it."
   fi
   link "$KIT/instructions.md" "$HOME/.codex/AGENTS.md"
   skills "$HOME/.codex/skills"

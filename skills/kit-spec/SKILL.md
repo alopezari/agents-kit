@@ -110,7 +110,7 @@ For a Linear issue, or a request that only exists in the conversation, write all
 ~/.agents/bin/support-run <<<"$prompt"
 ```
 
-It runs the support role read-only and prints its answer. On a non-zero exit it names the fix: exit 3 means the reading is switched off, so skip it as above; otherwise show the spec with `Second reading: failed, <what it said>` and go on without it. A `warning:` line means support is your own harness, so the reading isn't from another model family: say so when you show the spec.
+It runs the support role read-only and prints its answer, in up to 15 minutes: where a command's run time is capped below that (Claude Code's is 10), run it in the background or pass `--timeout` under the cap. On a non-zero exit it names the fix: exit 3 means the reading is switched off, so skip it as above; otherwise show the spec with `Second reading: failed, <what it said>` and go on without it. A `warning: support is …` line means support is your own harness, so the reading isn't from another model family: say so when you show the spec.
 
 Verify each finding as the review does: **confirmed** (the request says so, quoted) → fix the spec; **rejected** → one line on why; **uncertain** → an open question for the user. Then run the lint again, and log the reading so the monthly job can weigh it:
 

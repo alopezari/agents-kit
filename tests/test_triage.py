@@ -358,12 +358,18 @@ with tempfile.TemporaryDirectory(prefix="agents-test-triage-") as home, \
     fail |= not ok or got["support"] is not None
     print(f"{'ok  ' if ok and got['support'] is None else 'FAIL'} an unreadable switch store keeps the usual share and says why: {got['cross_model']}")
     os.remove(os.path.join(store, "global.json"))
-    with open(os.path.join(store, "global.roles.json"), "w") as f:
+    os.makedirs(os.path.join(store, "roles"), exist_ok=True)
+    with open(os.path.join(store, "roles", "global.json"), "w") as f:
         f.write("not json")
     got = triage_json()
     ok = got["cross_model"].startswith(f"{share} (Couldn't read the roles") and got["cross_model"].endswith("tell the user)")
     fail |= not ok or got["support"] is not None
     print(f"{'ok  ' if ok and got['support'] is None else 'FAIL'} an unreadable roles store keeps the usual share and says why: {got['cross_model']}")
+    switch("off", "codex-review", "branch")
+    got = triage_json()
+    ok = got["cross_model"].startswith("none (codex-review switched off; Couldn't read the roles") and got["cross_model"].endswith("tell the user)")
+    fail |= not ok
+    print(f"{'ok  ' if ok else 'FAIL'} an alias off with the roles unreadable still says the roles are unreadable: {got['cross_model']}")
 
 # bundle.sh: the cross-model prompt carries the severities, the bug-class rule, the repo's review guide and the findings
 # an earlier round decided. Its HOME holds a kit whose repos/ is the test's own, so the guide is the test's.

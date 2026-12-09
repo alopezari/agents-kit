@@ -4,10 +4,9 @@ spec → build → review → validate → ship → PR open → merged.
 
   phase             print the cached phase at once; refresh it in the background when older than 15 s
   phase --refresh   work it out now from the spec, stamps, reports and PR state, cache it and print it
-  phase switches    the phases the user switched off for this checkout, one per line with why (exit 1 unreadable)
+  phase switches    the phases the user switched off for this checkout, one per line with why (exit 1 unreadable; unreadable roles only warn)
   phase review-rounds  how many re-checks the review runs here, and where that's set: `2 (repo)`, `1 (default)`
-  phase roles       the main and support roles in effect and where each is set: `support: codex:gpt-6.1-sol:high (repo)`,
-                    `(default)` when unset (exit 1 unreadable)
+  phase roles       the main and support roles in effect, each with where it's set or `(default)` (exit 1 unreadable)
 
 A phase the user switched off (`phase off <phase>` in a message, or `/flow off <phase>` in Claude Code) leaves the flow, and the label ends `· off: <phases>`.
 `codex-review` and `claude-review` off while support is another harness switch nothing: they show `(inactive: support is <harness>)`.
@@ -92,13 +91,14 @@ def compute(previous):
         extra = {"pr_state": state, "pr_checked_at": checked_at}
         pr = {"MERGED": "merged", "CLOSED": "PR closed"}.get(state, "PR open" if followed or state == "OPEN" else None)
     off, unreadable = phase_switches.phases_off_or_error(toplevel)
+    support, unreadable_part = None, "switches" if unreadable else None
     try:
         support = phase_switches.roles(toplevel)["support"] if off else None
     except (phase_switches.StoreError, OSError, subprocess.SubprocessError, ValueError):
-        support, unreadable = None, unreadable or "roles"
+        unreadable_part = unreadable_part or "roles"
     inactive = {p: phase_switches.inactive(p, support) for p in off}
     switched = (f" · off: {', '.join(p + (f' ({inactive[p]})' if inactive[p] else '') for p in phase_switches.PHASES if p in off)}"
-                if off else "") + (f" · {'roles' if unreadable == 'roles' else 'switches'} unreadable" if unreadable else "")
+                if off else "") + (f" · {unreadable_part} unreadable" if unreadable_part else "")
     if pr in ("merged", "PR closed"):
         return pr + switched, extra
 
@@ -168,24 +168,29 @@ def refresh_in_background(lock):
                      start_new_session=True)
 
 
+READS = {"switches": "phase switches", "review-rounds": "review rounds", "roles": "roles"}
+
+
 def main():
     if sys.argv[1:2] in (["switches"], ["review-rounds"], ["roles"]):
         try:
             if sys.argv[1] == "review-rounds":
                 print("%d (%s)" % phase_switches.review_rounds(os.getcwd()))
                 return 0
-            off, roles = phase_switches.phases_and_roles(os.getcwd())
+            if sys.argv[1] == "roles":
+                for name, role in phase_switches.roles(os.getcwd()).items():
+                    print(f"{name}: {role.spec} ({role.scope})")
+                return 0
+            off, roles, roles_error = phase_switches.phases_and_roles(os.getcwd())
         except (phase_switches.StoreError, OSError, subprocess.SubprocessError, ValueError) as error:
-            print(error if isinstance(error, phase_switches.StoreError) else f"Couldn't read the phase switches: {error}",
+            print(error if isinstance(error, phase_switches.StoreError) else f"Couldn't read the {READS[sys.argv[1]]}: {error}",
                   file=sys.stderr)
             return 1
-        if sys.argv[1] == "roles":
-            for name, role in roles.items():
-                print(f"{name}: {role.spec} ({role.scope})")
-            return 0
+        if roles_error:
+            print(roles_error, file=sys.stderr)
         for phase in phase_switches.PHASES:
             if phase in off:
-                note = phase_switches.inactive(phase, roles["support"])
+                note = phase_switches.inactive(phase, roles and roles["support"])
                 print(f"{phase}: off ({off[phase]})" + (f" ({note})" if note else ""))
         return 0
     files = cache_files()
