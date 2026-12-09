@@ -44,8 +44,9 @@ def fail(message, code=1):
 
 
 def agy_stop(timeout):
-    """agy's own --print-timeout: before support-run's, so agy still prints the conversation id that forget() needs."""
-    return max(1, timeout - max(1, min(60, timeout // 10)))
+    """agy's own --print-timeout: before support-run's, so agy still prints the conversation id that forget() needs.
+    agy ends about 3 s past it, so the margin is never under 10 s."""
+    return max(1, timeout - max(10, min(60, timeout // 10)))
 
 
 def kept_conversation():

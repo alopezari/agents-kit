@@ -70,7 +70,8 @@ elif mode == "fail-after-start":
 elif mode == "garbled":
     sys.stdout.write("jetski: something else entirely\n")
 elif mode == "stops-itself":  # agy's own --print-timeout ends the run
-    time.sleep(float(argv[argv.index("--print-timeout") + 1].rstrip("s")))
+    # the real agy ends about 3 s past its --print-timeout (measured with 15s: 18 s)
+    time.sleep(float(argv[argv.index("--print-timeout") + 1].rstrip("s")) + float(os.environ.get("STUB_OVERRUN", "0")))
     sys.stdout.write(json.dumps(dict(conversation_id={conversation!r}, status="TIMEOUT", response=""))); sys.exit(1)
 elif mode == "hang":
     time.sleep(60)
@@ -158,7 +159,7 @@ def runs_each_harness_with_its_own_read_only_command(base):
     role(repo, "support", "antigravity:gemini-4-flash", "repo")
     role(repo, "support", "default")
     done, called = support_run(repo, path, PROMPT, "--timeout", "45")
-    assert called["argv"][3] == "gemini-4-flash" and called["argv"][7] == "41s", called["argv"]
+    assert called["argv"][3] == "gemini-4-flash" and called["argv"][7] == "35s", called["argv"]
 
     os.makedirs(os.path.join(AGY_BRAIN, CONVERSATION))
     done, called = support_run(repo, path, env={"STUB_CLEAN": "fail"})
@@ -230,8 +231,11 @@ def reports_each_reviewer_failure_with_the_fix(base):
             assert "agy conversations list" in done.stderr and "antigravity-cli/brain" in done.stderr, \
                 "with no id to forget, it says where the prompt may still be"
             done, called = support_run(repo, path, "x", "--timeout", "3", stub="stops-itself")
-            assert called["argv"][7] == "2s", "agy stops before support-run, even on a short timeout"
+            assert float(called["argv"][7].rstrip("s")) < 3, "agy stops before support-run, even on a short timeout"
             assert done.returncode == 1 and "--timeout" in done.stderr, f"a run agy stopped at its limit says so: {done}"
+            done, called = support_run(repo, path, "x", "--timeout", "14", stub="stops-itself", env={"STUB_OVERRUN": "3"})
+            assert called.get("cleaned", [None])[-1] == CONVERSATION, \
+                f"agy, running past its own limit as the real one does, still ends in time to be forgotten: {done.stderr}"
             done, called = support_run(repo, path, stub="fail-after-start")
             assert "--timeout" not in done.stderr, f"a run that failed early isn't told to take longer: {done.stderr}"
             started = time.monotonic()
