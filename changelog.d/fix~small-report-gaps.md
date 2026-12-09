@@ -1,0 +1,2 @@
+- `reports save evidence` no longer replaces a log bin/evidence recorded (a check's `<id>.txt`, `environment.txt`): it exits 2 and names the file, so a mistaken name can't swap the evidence behind a result. Other evidence files are still replaced.
+- kit-validate tells check scripts that `evidence-video` runs them with `EVIDENCE_DIR` set to the branch's evidence, so one that saves for a throwaway repository unsets it first.
