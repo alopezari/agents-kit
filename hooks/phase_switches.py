@@ -27,7 +27,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import NamedTuple
+from typing import NamedTuple, Optional
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import fcntl  # noqa: E402
@@ -66,7 +66,7 @@ class StoreError(Exception):
 class Role(NamedTuple):
     harness: str
     model: str
-    effort: str | None
+    effort: Optional[str]
     scope: str  # where it was set, or "default"
 
     @property

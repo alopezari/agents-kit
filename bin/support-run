@@ -28,7 +28,9 @@ CLIS = {"antigravity": "agy", "codex": "codex", "claude-code": "claude"}
 SIGN_IN = {"agy": "run `agy` and sign in", "codex": "run `codex login`", "claude": "run `claude` and sign in with /login"}
 SIGNED_OUT = re.compile(r"not (signed|logged) in|sign(ed)? in|log ?in\b|/login|api key|unauthori[sz]ed|authenticat", re.I)
 # agy's headless mode denies every command and still exits 0, printing only this.
-AGY_NO_OUTPUT = "no output produced"
+# agy prints it with exit 0, prefixed ("jetski: no output produced — a tool required …"); anchored to the first line
+# so a review that quotes the phrase still counts as an answer.
+AGY_NO_OUTPUT = re.compile(r"\A\s*(?:\w+: )?no output produced\b", re.I)
 
 
 def fail(message, code=1):
@@ -125,8 +127,8 @@ def main():
             fail(f"{cli} isn't signed in: {SIGN_IN[cli]}, then run this again.")
         said = next((line.strip() for line in (err + out).splitlines() if line.strip()), "nothing on stderr")
         fail(f"{cli} failed (exit {code}): {said}")
-    if support.harness == "antigravity" and out.strip().lower() == AGY_NO_OUTPUT:
-        fail(f"agy printed `{AGY_NO_OUTPUT}`: its headless mode denies commands, so the reviewer likely tried one. Put "
+    if support.harness == "antigravity" and (AGY_NO_OUTPUT.match(out) or AGY_NO_OUTPUT.match(err)):
+        fail("agy printed `no output produced`: its headless mode denies commands, so the reviewer likely tried one. Put "
              "everything it needs in the prompt and tell it to run no commands, then retry.")
     if not out.strip():
         fail(f"{cli} gave an empty answer: retry.")

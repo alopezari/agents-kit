@@ -47,10 +47,12 @@ elif mode == "fail":
 elif mode == "signed-out":
     sys.stderr.write({signed_out!r}); sys.exit(1)
 elif mode == "no-output":
-    sys.stdout.write("no output produced\n")
+    sys.stdout.write({no_output!r})
 elif mode == "hang":
     time.sleep(60)
 '''
+# agy's own words, as it prints them with exit 0 when its headless mode denied a tool the reviewer asked for
+AGY_NO_OUTPUT = 'jetski: no output produced \u2014 a tool required the "command" permission, which headless mode denies\n'
 SIGNED_OUT = {"agy": "Error: not signed in. Run agy to sign in.\n", "codex": "Error: Not logged in. Run `codex login`.\n",
               "claude": "Invalid API key · Please run /login\n"}
 
@@ -76,7 +78,7 @@ def stubs(base, clis=("agy", "codex", "claude")):
     os.makedirs(folder, exist_ok=True)
     for cli in clis:
         path = os.path.join(folder, cli)
-        open(path, "w").write(STUB.format(python=sys.executable, answer=ANSWER, signed_out=SIGNED_OUT[cli]))
+        open(path, "w").write(STUB.format(python=sys.executable, answer=ANSWER, signed_out=SIGNED_OUT[cli], no_output=AGY_NO_OUTPUT))
         os.chmod(path, 0o755)
     for tool in ("python3", "git"):
         os.symlink(sys.executable if tool == "python3" else shutil.which(tool), os.path.join(folder, tool))
@@ -180,7 +182,7 @@ def reports_each_reviewer_failure_with_the_fix(base):
             assert "no output produced" in done.stderr and "run no commands" in done.stderr, done.stderr
             assert not os.path.exists(called["folder"]), "the prompt's folder is removed after a failure"
         else:
-            assert done.returncode == 0 and done.stdout == "no output produced\n", "only agy's own message is no answer"
+            assert done.returncode == 0 and done.stdout == AGY_NO_OUTPUT, "only agy's own message is no answer"
 
 
 def a_timeout_kills_the_reviewers_process_group(base):
