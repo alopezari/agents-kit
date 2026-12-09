@@ -30,7 +30,7 @@ ANSWER = "No findings.\n"
 DEFAULT_AGY_MODEL, DEFAULT_CODEX, DEFAULT_CLAUDE = "gemini-4-neon-high", ("gpt-6.1-sol", "high"), ("opus", "medium")
 
 # Each stub records how it was called, then acts as $STUB says: answer, fail, fail-after-start, fail-mentions-sign-in, signed-out, no-output, garbled, stops-itself or hang.
-# agy answers in its JSON shape, and its `conversations clean` is logged apart, failing when $STUB_CLEAN says so.
+# agy answers in its JSON shape, and its `conversations clean` is logged apart, failing or hanging when $STUB_CLEAN says so.
 STUB = r'''#!{python}
 import json, os, subprocess, sys, time
 argv = sys.argv[1:]
@@ -39,6 +39,8 @@ if argv[:1] == ["conversations"]:
     open(os.environ["STUB_LOG"] + ".clean", "w").write(json.dumps(argv))
     if os.environ.get("STUB_CLEAN") == "fail":
         sys.stderr.write("conversation is locked\n"); sys.exit(1)
+    if os.environ.get("STUB_CLEAN") == "hang":
+        time.sleep(30)
     sys.exit(0)
 def said(answer, **more):
     if not agy:
@@ -232,6 +234,12 @@ def reports_each_reviewer_failure_with_the_fix(base):
             assert done.returncode == 1 and "--timeout" in done.stderr, f"a run agy stopped at its limit says so: {done}"
             done, called = support_run(repo, path, stub="fail-after-start")
             assert "--timeout" not in done.stderr, f"a run that failed early isn't told to take longer: {done.stderr}"
+            started = time.monotonic()
+            done, called = support_run(repo, path, "x", "--timeout", "3", stub="stops-itself", env={"STUB_CLEAN": "hang"})
+            assert time.monotonic() - started < 6, "a hung cleanup still ends within --timeout"
+            assert "warning:" in done.stderr and "agy conversations clean" in done.stderr, done.stderr
+            done, called = support_run(repo, path, "x", "--timeout", "3", stub="fail-after-start", env={"STUB_CLEAN": "hang"})
+            assert "time limit" not in done.stderr, f"a slow cleanup isn't the reviewer's time limit: {done.stderr}"
         else:
             assert done.returncode == 1 and done.stdout == "" and "empty answer" in done.stderr, done
 

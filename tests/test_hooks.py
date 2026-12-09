@@ -6026,6 +6026,42 @@ def a_session_off_its_main_role_is_told_once(base):
     assert message("hi", "codex-2", codex=True) == "", "a Codex session matches main now"
 
 
+def a_matched_session_reads_its_roles_again_only_when_they_change(base):
+    repo = new_repo(base, "zz-main-role-once")
+    git(repo, "switch", "-q", "-c", "feature")
+    calls, bin_dir = os.path.join(base, "main-role-git-calls"), os.path.join(base, "main-role-bin")
+    os.makedirs(bin_dir)
+    with open(os.path.join(bin_dir, "git"), "w") as fh:
+        fh.write(f'#!/bin/sh\necho "$*" >> {shlex.quote(calls)}\nexec {shutil.which("git")} "$@"\n')
+    os.chmod(os.path.join(bin_dir, "git"), 0o755)
+    env = {k: v for k, v in os.environ.items() if k != "AGENTS_HARNESS"}
+    env["PATH"] = bin_dir + os.pathsep + env["PATH"]
+
+    def message(text, session="claude-once"):
+        if os.path.exists(calls):
+            os.remove(calls)
+        payload = {"prompt": text, "session_id": RUN + session, "cwd": repo}
+        done = subprocess.run(["python3", H + "prompt_approvals.py"], capture_output=True, text=True,
+                              input=json.dumps(payload), env=env)
+        assert done.returncode == 0 and not done.stderr, done.stderr
+        said = json.loads(done.stdout)["hookSpecificOutput"]["additionalContext"] if done.stdout.strip() else ""
+        return said, os.path.exists(calls)
+
+    assert message("look at the parser") == ("", True), "the first message reads the roles"
+    assert message("and the tests") == ("", False), "a later message with nothing changed runs no git"
+    phase_line("role main codex repo", repo)
+    said, ran_git = message("carry on")
+    assert ran_git and "main role" in said and "codex:gpt-6.1-sol:high (repo)" in said, f"a role set since is read: {said}"
+    phase_line("role main default repo", repo)
+    git(repo, "switch", "-q", "-c", "other")
+    phase_line("role main codex branch", repo)
+    git(repo, "switch", "-q", "feature")
+    assert message("hi", "claude-twice") == ("", True)
+    git(repo, "switch", "-q", "other")
+    said, ran_git = message("hi", "claude-twice")
+    assert ran_git and "codex:gpt-6.1-sol:high (branch)" in said, f"a branch switch reads the roles again: {said}"
+
+
 def a_review_rounds_line_sets_the_re_checks_by_scope(base):
     a, b = new_repo(base, "zz-rounds-a"), new_repo(base, "zz-rounds-b")
     for repo in (a, b):
@@ -6848,7 +6884,7 @@ def the_real_ps_listing_parses(base):
     assert orphan_log(base, "orphan-check-failed") == [], "every row of a real listing has the shape expected"
 
 
-TESTS = [a_stacked_branch_is_measured_against_its_parent, a_phase_line_switches_phases_by_scope, the_old_self_review_name_still_switches_the_review, switches_follow_a_branch_rename, a_rename_is_followed_in_the_checkout_read, same_named_repos_keep_their_own_switches, a_review_rounds_line_says_what_an_unreadable_file_means, coming_back_after_hours_asks_for_the_status_first, a_review_rounds_line_sets_the_re_checks_by_scope, a_session_off_its_main_role_is_told_once, only_the_user_runs_the_switch_cli, pr_gate_skips_the_phases_switched_off, stop_skips_the_phases_switched_off,
+TESTS = [a_stacked_branch_is_measured_against_its_parent, a_phase_line_switches_phases_by_scope, the_old_self_review_name_still_switches_the_review, switches_follow_a_branch_rename, a_rename_is_followed_in_the_checkout_read, same_named_repos_keep_their_own_switches, a_review_rounds_line_says_what_an_unreadable_file_means, coming_back_after_hours_asks_for_the_status_first, a_review_rounds_line_sets_the_re_checks_by_scope, a_session_off_its_main_role_is_told_once, a_matched_session_reads_its_roles_again_only_when_they_change, only_the_user_runs_the_switch_cli, pr_gate_skips_the_phases_switched_off, stop_skips_the_phases_switched_off,
          guard_blocks_irreversible, only_the_user_grants_an_approval_in_a_dialog,
          the_agent_stays_out_of_the_approvals,
          guard_allows_routine, guard_resolves_rm_variables, guard_allows_worktree_and_cache_deletes,

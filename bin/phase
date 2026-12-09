@@ -90,12 +90,11 @@ def compute(previous):
         state, checked_at = pr_state(previous)
         extra = {"pr_state": state, "pr_checked_at": checked_at}
         pr = {"MERGED": "merged", "CLOSED": "PR closed"}.get(state, "PR open" if followed or state == "OPEN" else None)
-    off, unreadable = phase_switches.phases_off_or_error(toplevel)
-    support, unreadable_part = None, "switches" if unreadable else None
-    try:
-        support = phase_switches.roles(toplevel)["support"] if off else None
+    try:  # one look at git: this runs on every status-line refresh
+        off, found, roles_error = phase_switches.phases_and_roles(toplevel)
+        support, unreadable_part = found and found["support"], "roles" if roles_error and off else None
     except (phase_switches.StoreError, OSError, subprocess.SubprocessError, ValueError):
-        unreadable_part = unreadable_part or "roles"
+        off, support, unreadable_part = {}, None, "switches"
     inactive = {p: phase_switches.inactive(p, support) for p in off}
     switched = (f" · off: {', '.join(p + (f' ({inactive[p]})' if inactive[p] else '') for p in phase_switches.PHASES if p in off)}"
                 if off else "") + (f" · {unreadable_part} unreadable" if unreadable_part else "")

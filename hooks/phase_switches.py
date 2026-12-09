@@ -237,8 +237,8 @@ def read_roles(path):
                 raise ValueError("not a role this kit knows")
             role_from(role, text, "")
             usable[role] = text
-        except ValueError as error:
-            log("phase_switches", "role-skipped", {"path": path}, f"left out {role}: {error}")
+        except ValueError:
+            pass  # not logged: every status-line refresh reads it
     return usable
 
 

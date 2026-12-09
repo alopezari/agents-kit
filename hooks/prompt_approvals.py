@@ -256,24 +256,71 @@ def hours_away(transcript, prompt):
     raise ValueError("no timestamped conversation entry before the message in the tail")
 
 
-def main_role_notice(payload, session, phase_switches):
-    """What to tell a session whose harness isn't the main role for its branch, the first time only, or None."""
-    marker = os.path.join(MARKER_DIR, f"{session}.main-role-told")
-    if os.path.exists(marker):
-        return None
+def checkout_head(cwd):
+    """The HEAD file of the checkout holding cwd, read without git, or "" outside one."""
+    here = os.path.abspath(cwd)
+    while True:
+        dot_git = os.path.join(here, ".git")
+        try:
+            if os.path.isfile(dot_git):  # a worktree's .git names its own git dir
+                with open(dot_git) as fh:
+                    dot_git = os.path.join(here, fh.read().split("gitdir:", 1)[-1].strip())
+            with open(os.path.join(dot_git, "HEAD")) as fh:
+                return fh.read()
+        except OSError:
+            pass
+        if os.path.dirname(here) == here:
+            return ""
+        here = os.path.dirname(here)
+
+
+def roles_signature(cwd, phase_switches):
+    """What the main role for cwd depends on, read without git: the directory, its branch and every roles file."""
+    parts = [cwd, checkout_head(cwd)]
+    for root, dirs, files in os.walk(phase_switches.ROLES_STORE):
+        dirs.sort()
+        for name in sorted(files):
+            try:
+                stat = os.stat(os.path.join(root, name))
+            except OSError:
+                continue
+            parts.append(f"{os.path.join(root, name)} {stat.st_ino} {stat.st_mtime_ns} {stat.st_size}")
+    return "\n".join(parts)
+
+
+def mark(path, text, payload):
     try:
-        main_role = phase_switches.roles(payload.get("cwd") or os.getcwd())["main"]
+        os.makedirs(MARKER_DIR, exist_ok=True)
+        with open(path, "w") as fh:
+            fh.write(text)
+    except OSError as error:  # checked again next message, rather than never
+        log("prompt_approvals", "marker-failed", payload, str(error))
+
+
+def main_role_notice(payload, session, phase_switches):
+    """What to tell a session whose harness isn't the main role for its branch, the first time only, or None. The
+    roles are read again only when what they depend on changed: the hook runs on every message."""
+    if os.path.exists(os.path.join(MARKER_DIR, f"{session}.main-role-told")):
+        return None
+    cwd = payload.get("cwd") or os.getcwd()
+    checked, signature = os.path.join(MARKER_DIR, f"{session}.main-role-checked"), roles_signature(cwd, phase_switches)
+    try:
+        with open(checked) as fh:
+            if fh.read() == signature:
+                return None
+    except OSError:
+        pass
+    try:
+        main_role = phase_switches.roles(cwd)["main"]
     except (phase_switches.StoreError, OSError, subprocess.SubprocessError, ValueError) as error:
         log("prompt_approvals", "roles-unreadable", payload, str(error))
+        mark(checked, signature, payload)
         return None
     session_harness = harness(payload)
     if session_harness == main_role.harness:
+        mark(checked, signature, payload)
         return None
-    try:
-        os.makedirs(MARKER_DIR, exist_ok=True)
-        open(marker, "w").close()
-    except OSError as error:  # said again next message, rather than never
-        log("prompt_approvals", "marker-failed", payload, str(error))
+    mark(os.path.join(MARKER_DIR, f"{session}.main-role-told"), "", payload)
     log("prompt_approvals", "main-role-mismatch", payload, f"{session_harness} under main {main_role.spec}")
     return (f"This session runs in {session_harness}, but the main role here is {main_role.spec} ({main_role.scope}). "
             f"Tell the user in one line, and that `role main {session_harness} [branch|repo|global]` in a message, or "

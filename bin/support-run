@@ -106,13 +106,13 @@ def agy_answer(out):
     return answer, conversation, None
 
 
-def forget(conversation):
-    """Delete agy's copy of the run: its conversation and the brain folder that keeps the transcript, each even when
-    the other fails."""
+def forget(conversation, seconds):
+    """Delete agy's copy of the run, within `seconds`: its conversation and the brain folder that keeps the transcript,
+    each even when the other fails."""
     brain, failed = os.path.join(AGY_BRAIN, conversation), []
     try:
         cleaned = subprocess.run(["agy", "conversations", "clean", "--yes", conversation], stdin=subprocess.DEVNULL,
-                                 capture_output=True, text=True, errors="replace", timeout=60)
+                                 capture_output=True, text=True, errors="replace", timeout=seconds)
         if cleaned.returncode != 0:
             failed.append(f"`agy conversations clean --yes {conversation}` said {last_line(cleaned.stderr + cleaned.stdout)}")
     except (OSError, subprocess.SubprocessError) as error:
@@ -191,6 +191,7 @@ def main():
         signal.signal(sig, lambda signum, frame: sys.exit(128 + signum))
     started = time.monotonic()
     done = review(support, prompt, timeout)
+    ran = time.monotonic() - started
     if done is None:
         kept = f" {kept_conversation()}" if support.harness == "antigravity" else ""
         fail(f"{cli} gave no answer in {timeout} s and was stopped: retry, or give it longer with --timeout <seconds>."
@@ -200,10 +201,10 @@ def main():
     if support.harness == "antigravity":
         out, conversation, problem = agy_answer(printed)
         if conversation:  # agy keeps a run that failed after it started, too
-            forget(conversation)
+            forget(conversation, max(1, timeout - (time.monotonic() - started)))
         elif printed.strip():
             print(f"warning: {kept_conversation()}", file=sys.stderr)
-        if time.monotonic() - started >= agy_stop(timeout):
+        if ran >= agy_stop(timeout):
             longer = " It ran until its time limit: give it longer with --timeout <seconds>."
     if code != 0:
         if SIGNED_OUT.search(err):
