@@ -21,6 +21,7 @@ PICKED = {
     "hooks": ["only_the_user_runs_the_switch_cli", "pr_text_is_checked_before_gh"],
     "generic-verify": ["no_changes_is_nothing_to_check"],
     "phase": ["status_line_names_the_branch"],
+    "support-run": ["refuses_before_running_with_the_fix"],
     "quality-log": ["refuses_malformed_entries"],
     "test-types": ["counts_each_canonical_type"],
     "pr-comments": ["none_new_says_so"],

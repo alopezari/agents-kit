@@ -1788,10 +1788,10 @@ def stack_table(headers, rows, table_id=""):
             + f'</tr></thead><tbody>{"".join(rows)}</tbody></table>')
 
 
-def read_change(page, page_path, evidence, off, phases_error, paths, texts, whys):
+def read_change(page, page_path, evidence, off, phases_error, support, support_error, paths, texts, whys):
     """Everything the change's page says, read once from the spec, the notes, the reports, git and GitHub."""
     c = SimpleNamespace(page=page, page_path=page_path, evidence=evidence, off=off, phases_error=phases_error,
-                        paths=paths, texts=texts, whys=whys)
+                        support=support, support_error=support_error, paths=paths, texts=texts, whys=whys)
     c.spec_path, c.criteria, spec_why = review_stamp.spec_criteria()
     c.spec_text, c.spec_read_why = read_report(c.spec_path) if c.spec_path else (None, spec_why)
     c.spec_path = c.spec_path or "the spec"
@@ -2533,13 +2533,15 @@ def review_section(c):
     names = (list(dict.fromkeys(lens["lens"] for lens in c.lenses if lens not in c.failed_lenses)) if c.lenses is not None else
              [name.strip() for name in split_outside_parentheses(fields.get("lenses") or "") if name.strip()])
     names = [name for name in names if not name.lower().endswith("-recheck")]  # a re-check round, not a lens
-    readers_off = [phase for phase in ("second-model", "claude-review", "codex-review") if phase in c.off]
+    readers_off = (phase_switches.support_reading_off(c.off, c.support) if c.support else
+                   [phase for phase in ("second-model", "claude-review", "codex-review") if phase in c.off])
     rounds = re.match(r"\d{1,9}", fields.get("re-check rounds") or "")
     who = ((f"{esc(sentence_list(families))}, " if families else "")
            + f'{len(names)} {"lens" if len(names) == 1 else "lenses"}: {esc(", ".join(names)) or "Not recorded"}'
            + (f'. Cross-model: {esc(model)}' if model else ". Cross-model: Not recorded")
            + (f'. {counted(int(rounds.group(0)), "re-check round")}' if rounds else "")
-           + "".join(f". {esc(phase)} off by you" for phase in readers_off) + ".")
+           + "".join(f". {esc(phase)} off by you" for phase in readers_off)
+           + (f". Support: {esc(c.support.spec)} ({esc(c.support.scope)})" if c.support else ". Support: unavailable") + ".")
     worst = re.search(r"^Worst catch:\s*(.+)$", c.texts["review"], re.M)
     skipped = [(entry, label) for outcome, label, entry in c.entries if outcome == "Not run" and not SAYS_NONE.match(entry)
                and not SWITCHED_OFF.search(entry)]
@@ -2840,6 +2842,8 @@ def verdict_reasons(c):
         notes.append(("#freshness", "Evidence freshness", f'{state("freshness warning", "need")} {esc(warning)}'))
     if c.phases_error:
         notes.append(("#footer", "Phase switches", f'{state("unavailable", "need")} {esc(c.phases_error)}'))
+    if c.support_error:
+        notes.append(("#review", "Support role", f'{state("unavailable", "need")} {esc(c.support_error)}'))
     if c.texts["follow-pr"] is not None:
         notes += [("#follow-pr-pending", "Follow-pr, pending", page.inline(line)) for line in follow_pr_pending(c.texts["follow-pr"])]
     if not c.changed:
@@ -3131,7 +3135,7 @@ def change_footer(c):
     ci_html = esc(c.ci_detail).replace(esc(pr["headRefOid"]), page.commit(pr["headRefOid"])) if pr else esc(c.ci_detail)
     pushed = bool(pr) and (c.head == pr["headRefOid"] or bool(review_stamp.git("branch", "-r", "--contains", c.head)))
     head_html = page.commit(c.head, pushed) if re.fullmatch(r"[0-9a-f]{40,64}", c.head) else f"<code>{esc(c.head)}</code>"
-    phases = f'{state("unavailable", "need")} {esc(c.phases_error)}' if c.phases_error else esc(phase_switches.describe(c.off))
+    phases = f'{state("unavailable", "need")} {esc(c.phases_error)}' if c.phases_error else esc(phase_switches.describe(c.off, c.support))
     verify_html = (result_state("state", c.verify_word) if c.verify_word and c.verify_word != "phase off" else source_html(c, "verify", "verify"))
     now = datetime.datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %z")
     return (f'<footer id="footer">{after_merge(c)}{report_annexes(c)}'
@@ -3159,14 +3163,18 @@ def build(page_path, evidence):
     page.ids.update(("main", "footer", "environment", "problem", "fix", "testing", "review", "limits", "decide", "freshness", "automated",
                      "manual", "todo", "regressions", "test-map", "review-matrix", "review-open", "review-not-run", "review-lenses", "verdict-why", "merge-note", "ship-steps"))
     off, phases_error = phase_switches.phases_off_or_error(os.getcwd())
+    try:
+        support, support_error = phase_switches.roles(os.getcwd())["support"], None
+    except (phase_switches.StoreError, OSError, subprocess.SubprocessError, ValueError) as error:
+        support, support_error = None, str(error)
     kinds = ("decision-notes", "pr-body", "verify", "review", "validation", "checks-guide", "follow-pr")
     paths = dict(zip(kinds, review_stamp.report_paths(*kinds)))
     texts, whys = {}, {}
     for kind in kinds:
         texts[kind], whys[kind] = read_report(paths[kind])
     if texts["decision-notes"] is not None and review_stamp.is_investigation(texts["decision-notes"]):
-        return build_investigation(page_path, page, off, phases_error, paths, texts, whys), None, None
-    c = read_change(page, page_path, evidence, off, phases_error, paths, texts, whys)
+        return build_investigation(page_path, page, off, phases_error, support, paths, texts, whys), None, None
+    c = read_change(page, page_path, evidence, off, phases_error, support, support_error, paths, texts, whys)
     c.changed = changed_files(c.base)
 
     # The copies of report text shown outside the annexes: the notes' hero sentences and facts, the review's findings,
@@ -3280,7 +3288,7 @@ def findings_tally(rows):
             + "".join(f'<i class="{result_look("finding chip", word)[0]}" style="flex-grow:{n}"></i>' for word, n in counts if n) + "</div>")
 
 
-def build_investigation(page_path, page, off, phases_error, paths, texts, whys):
+def build_investigation(page_path, page, off, phases_error, support, paths, texts, whys):
     """The investigation page: the question and its answer first, then the hypotheses, the options, what wasn't checked,
     the findings and the decisions; nothing on it waits on a pull request, CI, the stamps or ship steps, so gh is never called."""
     page.ids.update(("main", "footer", "question", "question-more", "answer", "answer-more", "blockers", "hypotheses", "options",
@@ -3474,7 +3482,7 @@ def build_investigation(page_path, page, off, phases_error, paths, texts, whys):
               f'<dt>Working tree</dt><dd>{tree}</dd>'
               f'<dt>Branch</dt><dd><code>{esc(branch)}</code></dd>'
               + (f'<dt>Changed files</dt><dd>{changed} against the base</dd>' if changed else "")
-              + f'<dt>Phases off</dt><dd>{esc(phase_switches.describe(off)) if not phases_error else state("unavailable", "need")}</dd>'
+              + f'<dt>Phases off</dt><dd>{esc(phase_switches.describe(off, support)) if not phases_error else state("unavailable", "need")}</dd>'
               f'<dt>Generated</dt><dd>{esc(now)}</dd>'
               f'<dt>Page</dt><dd>local file, not published · <a href="{esc(file_href(page_path))}"><code>{esc(page_path)}</code></a></dd>'
               f'</dl><p class="src">Investigation page for <code>{esc(branch)}</code>, from its notes, findings and evidence.</p></footer>')

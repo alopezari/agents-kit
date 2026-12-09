@@ -2,7 +2,7 @@
 """Record what a review lens or test type produced, what got past them, and each pull request's quality signals, so
 the monthly job can keep only perspectives that pay off and learn which signals predict trouble.
 
-  quality-log lens <name> --findings N --confirmed M [--secs S] [--model claude|codex] [--shared N] [--criteria N] [--map-items N] [--outcomes fixed=N,wrong=N,...]
+  quality-log lens <name> --findings N --confirmed M [--secs S] [--model antigravity|claude-code|codex] [--shared N] [--criteria N] [--map-items N] [--outcomes fixed=N,wrong=N,...]
   quality-log test <type> --issues N [--flake] [--secs S] [--notes "..."]
   quality-log escape <ci|review|bot> --verdict confirmed|rejected|uncertain --category <taxonomy code> --lens <lens> --pr N
   quality-log pr <number>
@@ -134,7 +134,8 @@ def parse(argv):
     lens.add_argument("--findings", type=count, required=True)
     lens.add_argument("--confirmed", type=count, required=True)
     lens.add_argument("--secs", type=count)
-    lens.add_argument("--model", choices=("claude", "codex"))
+    # claude: the name rows logged before the harness names; kept so older skills still log.
+    lens.add_argument("--model", choices=("antigravity", "claude-code", "codex", "claude"))
     lens.add_argument("--shared", type=count)
     lens.add_argument("--criteria", type=count)
     lens.add_argument("--map-items", type=count)

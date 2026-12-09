@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""Give the prompt on stdin to the support role in effect here, read-only, and print the reviewer's answer on stdout.
+
+  support-run [--timeout <seconds>] < prompt
+
+The support role is set by the user (`role support <harness>[:<model>[:<effort>]]` in a message, `/flow role` in Claude
+Code) and read with `bin/phase roles`. The reviewer runs no commands, so the prompt holds everything it reads.
+
+Exits 0 with the answer; 2 on a usage error or an empty prompt; 3 when the support reading is switched off here; 1 on
+anything else (the CLI missing or signed out, the timeout, no answer, a role store that can't be read), with the fix
+on stderr. A support role on the session's own harness (or main's, outside a known session) runs with a warning.
+"""
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.expanduser("~/.agents/hooks"))
+import hooklog  # noqa: E402
+import phase_switches  # noqa: E402
+
+DEFAULT_TIMEOUT = 900
+SWITCHED_OFF = 3
+CLIS = {"antigravity": "agy", "codex": "codex", "claude-code": "claude"}
+SIGN_IN = {"agy": "run `agy` and sign in", "codex": "run `codex login`", "claude": "run `claude` and sign in with /login"}
+SIGNED_OUT = re.compile(r"not (signed|logged) in|sign(ed)? in|log ?in\b|/login|api key|unauthori[sz]ed|authenticat", re.I)
+# agy's headless mode denies every command and still exits 0, printing only this.
+AGY_NO_OUTPUT = "no output produced"
+
+
+def fail(message, code=1):
+    print(f"support-run: {message}", file=sys.stderr)
+    sys.exit(code)
+
+
+def command(support, folder, timeout):
+    if support.harness == "antigravity":
+        # `agy -p` takes the prompt only as an argument, and a review bundle passes macOS's 1 MB argument limit.
+        ask = (f"Read the file {os.path.join(folder, 'prompt.md')} and do what it says. Answer in text: run no commands "
+               "and change no files.")
+        return ["agy", "--mode", "plan", "--model", support.model, "--add-dir", folder, "--print-timeout", f"{timeout}s",
+                "-p", ask]
+    if support.harness == "codex":
+        return ["codex", "exec", "--ephemeral", "--skip-git-repo-check", "-s", "read-only", "-m", support.model,
+                "-c", f"model_reasoning_effort={support.effort}", "-"]
+    return ["claude", "-p", "--model", support.model, "--effort", support.effort, "--no-session-persistence",
+            "--strict-mcp-config", "--allowedTools", "Read,Grep,Glob", "--disallowedTools", "Edit,Write,Bash"]
+
+
+def stop(reviewer):
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(reviewer.pid, sig)
+            reviewer.wait(timeout=2)
+            return
+        except ProcessLookupError:
+            return
+        except subprocess.TimeoutExpired:
+            continue
+
+
+def review(support, prompt, timeout):
+    """(exit code, stdout, stderr) of the reviewer, or None when it ran out of time."""
+    folder = tempfile.mkdtemp(prefix="support-run-") if support.harness == "antigravity" else None
+    reviewer = None
+    try:
+        if folder:
+            with open(os.path.join(folder, "prompt.md"), "w", encoding="utf-8") as fh:
+                fh.write(prompt)
+        # A session of its own: the timeout kills the reviewer and everything it started.
+        reviewer = subprocess.Popen(command(support, folder, timeout), stdin=subprocess.DEVNULL if folder else subprocess.PIPE,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace",
+                                    start_new_session=True)
+        try:
+            out, err = reviewer.communicate(None if folder else prompt, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return None
+        return reviewer.returncode, out, err
+    finally:
+        if reviewer and reviewer.returncode is None:
+            stop(reviewer)
+        if folder:
+            shutil.rmtree(folder, ignore_errors=True)
+
+
+def main():
+    args = sys.argv[1:]
+    timeout = DEFAULT_TIMEOUT
+    if args[:1] == ["--timeout"] and len(args) == 2 and args[1].isdigit() and int(args[1]) > 0:
+        timeout = int(args[1])
+    elif args:
+        fail("usage: support-run [--timeout <seconds>] < prompt (--timeout takes a whole number of seconds above 0)", 2)
+    prompt = sys.stdin.read()
+    if not prompt.strip():
+        fail("nothing on stdin: pipe the prompt in, as `... | ~/.agents/bin/support-run`.", 2)
+    try:
+        off, found = phase_switches.phases_and_roles(os.getcwd())
+    except (phase_switches.StoreError, ValueError, OSError, subprocess.SubprocessError) as error:
+        fail(f"{error}: fix or remove that file, or set the role again with a `role support <harness>` line.")
+    support = found["support"]
+    switched = phase_switches.support_reading_off(off, support)
+    if switched:
+        fail(f"the support reading is switched off here ({phase_switches.describe({p: off[p] for p in switched})}): "
+             f"skip it. `phase on {switched[0]}` in a message turns it back on.", SWITCHED_OFF)
+    cli = CLIS[support.harness]
+    if not shutil.which(cli):
+        fail(f"support is {support.spec} ({support.scope}), but `{cli}` isn't on PATH: install it (deps.txt names it), "
+             "or name another harness with a `role support <harness>` line.")
+    session = hooklog.session_harness()
+    if support.harness == (session or found["main"].harness):
+        print(f"warning: support is {support.spec} ({support.scope}), the same harness as "
+              f"{'this session' if session else 'the main role'}, so the second reading isn't from another model "
+              "family. A `role support <harness>` line names another.", file=sys.stderr)
+    for sig in (signal.SIGTERM, signal.SIGHUP):  # through review()'s cleanup: the prompt and the reviewer go too
+        signal.signal(sig, lambda signum, frame: sys.exit(128 + signum))
+    done = review(support, prompt, timeout)
+    if done is None:
+        fail(f"{cli} gave no answer in {timeout} s and was stopped: retry, or give it longer with --timeout <seconds>.")
+    code, out, err = done
+    if code != 0:
+        if SIGNED_OUT.search(err + out):
+            fail(f"{cli} isn't signed in: {SIGN_IN[cli]}, then run this again.")
+        said = next((line.strip() for line in (err + out).splitlines() if line.strip()), "nothing on stderr")
+        fail(f"{cli} failed (exit {code}): {said}")
+    if support.harness == "antigravity" and out.strip().lower() == AGY_NO_OUTPUT:
+        fail(f"agy printed `{AGY_NO_OUTPUT}`: its headless mode denies commands, so the reviewer likely tried one. Put "
+             "everything it needs in the prompt and tell it to run no commands, then retry.")
+    if not out.strip():
+        fail(f"{cli} gave an empty answer: retry.")
+    sys.stdout.write(out)
+
+
+if __name__ == "__main__":
+    main()

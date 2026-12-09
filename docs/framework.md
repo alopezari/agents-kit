@@ -11,7 +11,7 @@ The kit gives every coding agent you use the same way of working: one set of ins
 - **Stop checks** run after every turn that edited files: leftovers, weakened tests, secrets (when gitleaks is installed), files outside the spec's Change map, then the repo's verify. After a turn that pushed, they also ask about the pushed commit's CI when it failed, is still running or can't be read (`bin/ci-wait`). Every stop also tells the user, once and without blocking, about orphaned processes that keep burning CPU.
 - **6 stacks** are verified automatically when a repo has no hand-written verify.
 - **3 scheduled jobs** watch the kit's health, look for improvements and learn from code review.
-- **24 command-line tools**: a11y-check, approve, build-ab, changelog, ci-wait, decision-report, docs, evidence, evidence-env, evidence-video, free-branch, gh, mutants, phase, pr-comments, pr-validation, prune-merged, quality-log, repo-name, reports, skill-eval, structure-facts, triage, wp-query-profile.
+- **25 command-line tools**: a11y-check, approve, build-ab, changelog, ci-wait, decision-report, docs, evidence, evidence-env, evidence-video, free-branch, gh, mutants, phase, pr-comments, pr-validation, prune-merged, quality-log, repo-name, reports, skill-eval, structure-facts, support-run, triage, wp-query-profile.
 
 ## How it fits together
 
@@ -49,7 +49,7 @@ It also adds the kit's baseline settings where a key is missing, never overwriti
 
 ```mermaid
 flowchart TD
-  T[Issue or request] --> SP[kit-spec skill: acceptance criteria, second reading]
+  T[Issue or request] --> SP[kit-spec skill: acceptance criteria, the support role's second reading]
   SP --> W[Agent edits code]
   W -->|every shell command| G{guard_bash}
   G -->|irreversible| B[Blocked with the reason]
@@ -60,7 +60,7 @@ flowchart TD
   W -->|end of turn| SC{stop_checks + verify}
   SC -->|problem found, first time| W
   SC -->|clean| CM[Commit the change: with validation, nobody edits it while the first round runs]
-  CM --> SR[kit-review skill: lenses + second model]
+  CM --> SR[kit-review skill: lenses + the support role's reading, through bin/support-run]
   CM -->|behavior change| V[kit-validate skill, first round: suite + local checks]
   SR --> FX[Fix confirmed findings, and failed checks when validation ran, in one batch; then the review's re-check rounds, and with validation the checks re-run on the final code + checks guide]
   V --> FX
@@ -108,7 +108,7 @@ Nothing waits for the checks guide: the PR description lists each of its steps w
 
 **`post_edit.py`**: PostToolUse hook for file edits, shared by Claude Code and Codex. Runs a fast syntax check on each edited file and records that the session edited files, so the Stop hook only runs its checks after real changes.
 
-**`prompt_approvals.py`**: UserPromptSubmit hook for Claude Code and Codex. Asking for a write is approving it: when the user's message names a service guard_mcp.py guards (Linear, or one a profile declares), or one of Impeccable's project files design_files.py guards, writes to it are allowed until the user's next message. A DROP or TRUNCATE statement guard_bash.py refuses needs more than a mention: the message opens with the line `allow <statement>`, or does nothing but ask for it in plain words ("Sí, borra las bases de prueba", "drop the test databases"). The same holds for `gh pr merge` and a push to a protected branch: an opening `allow gh pr merge` or `allow git push main` line, or a plain request ("mergéalo", "push to main"), allows it until the next message (guard_bash.action_approval_names). A message whose first line is `phase off|on <phase> [branch|repo|global]` switches a flow phase (phase_switches.py), and the hook tells the agent what is off now; one whose first line is `review-rounds <0-9> [branch|repo|global]` sets how many re-checks the review runs. A yes to the agent's offer approves too: when the agent's last message ends asking whether to write to a guarded service, naming it ("¿Quieres que la cree en Linear?"), and the user's message accepts it ("Sí, crea la tarea en WCCOM…", "dale", "go ahead"), that service is approved until the next message. Only the transcript's tail is read, and anything it can't show for sure (a missing or corrupt file, a turn that ended on a tool call) approves nothing. Only the user's own messages reach this hook, so an agent can't grant itself one: it can word the question, but the user has to accept it. Mentioning the service only to read from it approves writes for that turn too. Each message first clears the last one's approvals: a folder that can't be removed is moved aside, and one that can't be moved either blocks the message. The objects guard_mcp.py records a session's approved writes to outlast the user's messages: this hook only deletes the ones older than guard_mcp.OBJECT_APPROVAL_HOURS. When the message arrives RETURN_GAP_HOURS or more after the newest conversation entry in the transcript's tail, the hook tells the agent to run `~/.agents/bin/reports brief` and say where the task stands, what was proven and what's left. It runs no report itself, and a tail it can't read only leaves that out (logged as return-gap-unreadable).
+**`prompt_approvals.py`**: UserPromptSubmit hook for Claude Code and Codex. Asking for a write is approving it: when the user's message names a service guard_mcp.py guards (Linear, or one a profile declares), or one of Impeccable's project files design_files.py guards, writes to it are allowed until the user's next message. A DROP or TRUNCATE statement guard_bash.py refuses needs more than a mention: the message opens with the line `allow <statement>`, or does nothing but ask for it in plain words ("Sí, borra las bases de prueba", "drop the test databases"). The same holds for `gh pr merge` and a push to a protected branch: an opening `allow gh pr merge` or `allow git push main` line, or a plain request ("mergéalo", "push to main"), allows it until the next message (guard_bash.action_approval_names). A message whose first line is `phase off|on <phase> [branch|repo|global]` switches a flow phase (phase_switches.py), and the hook tells the agent what is off now; one whose first line is `review-rounds <0-9> [branch|repo|global]` sets how many re-checks the review runs, and `role main|support <harness>[:<model>[:<effort>]] [scope]` a role. A session whose harness isn't the main role for its branch is told so once, so a role switched mid-task shows. A yes to the agent's offer approves too: when the agent's last message ends asking whether to write to a guarded service, naming it ("¿Quieres que la cree en Linear?"), and the user's message accepts it ("Sí, crea la tarea en WCCOM…", "dale", "go ahead"), that service is approved until the next message. Only the transcript's tail is read, and anything it can't show for sure (a missing or corrupt file, a turn that ended on a tool call) approves nothing. Only the user's own messages reach this hook, so an agent can't grant itself one: it can word the question, but the user has to accept it. Mentioning the service only to read from it approves writes for that turn too. Each message first clears the last one's approvals: a folder that can't be removed is moved aside, and one that can't be moved either blocks the message. The objects guard_mcp.py records a session's approved writes to outlast the user's messages: this hook only deletes the ones older than guard_mcp.OBJECT_APPROVAL_HOURS. When the message arrives RETURN_GAP_HOURS or more after the newest conversation entry in the transcript's tail, the hook tells the agent to run `~/.agents/bin/reports brief` and say where the task stands, what was proven and what's left. It runs no report itself, and a tail it can't read only leaves that out (logged as return-gap-unreadable).
 
 **`stop_checks.py`**: Stop hook shared by Claude Code and Codex. After a turn that edited files since the last stop, looks at the lines the branch adds since the merge-base with its base (`review_stamp.branch_base`: the default branch, or the branch it is stacked on; committed or not) and asks the agent to continue, once, for a skipped or focused test, a deleted test file, a debug leftover, a conflict marker, a possible secret, a new option read near a cache, a temporary compose override left behind, or a changed code file the spec's Change map doesn't name (an `__init__.py` with no statement but a docstring doesn't count, unless the change renamed it or emptied statements out of it). It also asks the agent to justify, once per session each, every assertion the branch removes from a test file without adding it back, swaps from a strict matcher to a loose one, or whose expected literal it changes while also changing code. Then runs the repo's verify: the overlay in ~/.agents/repos/<repo-name>/verify when it exists, else repos/_shared/verify_auto.py. After a turn that pushed (the shell guard records it), even one that edited nothing, asks about the pushed commit's CI when it failed, is still running or can't be read. Once a branch's PR is open and the session's context is over CONTEXT_NUDGE_TOKENS, or the session moves on to another change with its context over NEW_CHANGE_NUDGE_TOKENS, tells the user, once, that a new session picks it up for less (Claude Code only: it reads the transcript). Every stop also starts each profile's `after-turn` in the background with the stop payload on stdin, and doesn't wait for it. Every stop, in any session and even the one after an automatic continuation, also tells the user, once per group on the machine and without blocking, about a process group whose orphans keep burning CPU, with what to run to stop them; it stops nothing itself. The Change map question, verify and the CI question each stay quiet for a checkout whose user switched off the spec, verify or ci phase (phase_switches.py); the other checks always run.
 
@@ -220,6 +220,7 @@ Claude Code also loads the kit as a plugin (`mods/kit/`), whose mod draws in Cla
 |  | The phases switched off, with their scope, also on the default branch | `bin/phase switches` |
 |  | `/flow off\|on <phase> [--repo\|--global]`, typed at the prompt, switches a phase for the branch, the repo or every repo | a message whose first line is `phase off\|on <phase> [branch\|repo\|global]` |
 |  | `/flow review-rounds <0-9> [--repo\|--global]`, typed at the prompt, sets how many re-checks the review runs after its first pass (1 when unset) | a message whose first line is `review-rounds <0-9> [branch\|repo\|global]`; `bin/phase review-rounds` reads it |
+|  | `/flow role main\|support <harness>[:<model>[:<effort>]]\|default [--repo\|--global]`, typed at the prompt, sets the harness that does the work (main) or the one that gives the second reading (support) | a message whose first line is `role main\|support <harness>[:<model>[:<effort>]]\|default [branch\|repo\|global]`; `bin/phase roles` reads them |
 |  | Follows the branch into the main checkout once kit-ship detaches the session's own | the commands of this list, run from the main checkout |
 |  | Stamps (verify, review, validate), current or not, and a verify that checked nothing or didn't run every check | `python3 ~/.agents/hooks/review_stamp.py check --kind <kind>` |
 |  | The last verify report's ran/not run/skipped/warning/error lines | `cat "$(~/.agents/bin/reports path verify)"` |
@@ -317,6 +318,7 @@ phase             print the cached phase at once; refresh it in the background w
 phase --refresh   work it out now from the spec, stamps, reports and PR state, cache it and print it
 phase switches    the phases the user switched off for this checkout, one per line with why (exit 1 unreadable)
 phase review-rounds  how many re-checks the review runs here, and where that's set: `2 (repo)`, `1 (default)`
+phase roles       the main and support roles in effect and where each is set: `support: codex:gpt-6.1-sol:high (repo)`,
 ```
 
 **`bin/pr-comments`**: Print the current branch's pull request comments that the follow-pr report doesn't list yet.
@@ -340,7 +342,7 @@ prune-merged [--dry-run]
 **`bin/quality-log`**: Record what a review lens or test type produced, what got past them, and each pull request's quality signals, so the monthly job can keep only perspectives that pay off and learn which signals predict trouble.
 
 ```
-quality-log lens <name> --findings N --confirmed M [--secs S] [--model claude|codex] [--shared N] [--criteria N] [--map-items N] [--outcomes fixed=N,wrong=N,...]
+quality-log lens <name> --findings N --confirmed M [--secs S] [--model antigravity|claude-code|codex] [--shared N] [--criteria N] [--map-items N] [--outcomes fixed=N,wrong=N,...]
 quality-log test <type> --issues N [--flake] [--secs S] [--notes "..."]
 quality-log escape <ci|review|bot> --verdict confirmed|rejected|uncertain --category <taxonomy code> --lens <lens> --pr N
 quality-log pr <number>
@@ -375,6 +377,12 @@ skill-eval is running.
 
 ```
 structure-facts [--json] <base>
+```
+
+**`bin/support-run`**: Give the prompt on stdin to the support role in effect here, read-only, and print the reviewer's answer on stdout.
+
+```
+support-run [--timeout <seconds>] < prompt
 ```
 
 **`bin/triage`**: Deterministic triage of the current change: risk tier, review lenses and test types, with reasons.
@@ -482,6 +490,7 @@ The kit is modular: the core holds nothing tied to one employer, client or proje
 | recommended | `ffmpeg` | brew install ffmpeg | the videos of browser checks (agent-browser's record) in the kit-validate skill |
 | recommended | `vhs` | brew install vhs | the videos of CLI checks (bin/evidence-video) in the kit-validate skill |
 | optional | `claude ≥ 2.1.287` | https://claude.com/claude-code | the kit plugin (mods, from this version on) and the scheduled jobs and `bin/skill-eval` (they run `claude -p`) |
+| optional | `agy` | https://antigravity.google | the support role's reviews on Antigravity, the default support role (bin/support-run) |
 | optional | `playwright-cli` | npm install -g @playwright/cli | agent-browser's fallback, for a browser check it can't do |
 | optional | `chrome` | https://www.google.com/chrome | bin/a11y-check (or: npx playwright install chromium) |
 | optional | `impeccable` | https://github.com/pbakaus/impeccable/releases | the Design lens and validate's design check (the impeccable skill fetches it on first use) |

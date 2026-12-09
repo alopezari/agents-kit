@@ -52,7 +52,7 @@ PY
 
 # Each section is a function section_<name> (dashes as underscores) that returns non-zero on any failure.
 sections=("hooks|hooks" "generic-verify|generic verify" "gh-wrapper|gh proxy wrapper" "baselines|harness baselines"
-  "semgrep|semgrep rules" "phase|flow phase" "quality-log|quality log input" "test-types|test type summary"
+  "semgrep|semgrep rules" "phase|flow phase" "support-run|support role reviewer" "quality-log|quality log input" "test-types|test type summary"
   "pr-comments|pull request comments not handled yet" "free-branch|free a branch from its worktree" "prune-merged|remove merged worktrees and branches"
   "pr-validation|pull request validation section" "decision-report|decision page" "evidence-video|CLI check videos" "approve|approvals from a dialog" "spec|spec lint and second reading" "build-ab|build-model A/B"
   "verify-changed|verify on changed lines" "structure-facts|structure facts for review" "deps|dependencies" "outcomes|outcomes and escapes" "cut-effect|skill cut effect" "review-eval|review evals" "skill-eval|skill evals" "mutants|mutant runner"
@@ -74,6 +74,7 @@ section_semgrep() {
   else echo "FAIL rules differ from fixtures:"; diff <(sort fixtures/semgrep-expected.txt) <(echo "$got"); return 1; fi
 }
 section_phase() { python3 test_phase.py; }
+section_support_run() { python3 test_support_run.py; }
 section_quality_log() { python3 test_quality_log.py; }
 section_test_types() { python3 test_test_types.py; }
 section_pr_comments() { python3 test_pr_comments.py; }

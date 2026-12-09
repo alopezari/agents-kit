@@ -6,7 +6,7 @@ effort: high
 
 # Review
 
-When `~/.agents/bin/phase switches` lists `review`, say so and skip, unless the user asked for it by name. When it lists `second-model` or your cross-model reviewer's phase (`codex-review` on a Claude model, `claude-review` on an OpenAI one), run only same-model lenses: the report's first line says `cross-model: switched off`, and `Not run: cross-model, <that phase> switched off by the user`.
+When `~/.agents/bin/phase switches` lists `review`, say so and skip, unless the user asked for it by name. When it lists `second-model`, or `codex-review` or `claude-review` without `(inactive: …)` after it, run only same-model lenses: the report's first line says `cross-model: switched off`, and `Not run: cross-model, <that phase> switched off by the user`.
 
 ## 1. Scope the diff
 
@@ -31,21 +31,14 @@ Correctness runs at every tier; its tables go into the report. Run `python3 ~/.a
 
 ### Cross-model reviewer
 
-Unless switched off, run the other family once per lens triage sends it; if its CLI is missing or fails, say so and go on. For a very large diff, split it by directory and review the riskiest parts.
+Unless switched off, have the support role read each lens triage sends it, through `~/.agents/bin/support-run`, which runs the reviewer the user set (`~/.agents/bin/phase roles` prints it) read-only. If it exits non-zero, report a failed reviewer with what it said and go on; a `warning:` line means support is your own harness, so the pass isn't from another model family: say so under `Not run:`. For a very large diff, split it by directory and review the riskiest parts.
 
-- **Claude → Codex**: start it in the background (`run_in_background`) once committed; it takes about ten minutes. Read only `## Found` (its tables, findings, Nits and suspicions); none means the pass failed: read the error file and report a failed reviewer.
-  ```bash
-  out=$(mktemp "${TMPDIR:-/tmp}/codex-review.XXXXXX")   # background command:
-  ~/.agents/skills/kit-review/bundle.sh <base> Correctness "<goal>" \
-    | codex exec --ephemeral --skip-git-repo-check -s read-only -m gpt-6.1-sol -c model_reasoning_effort=high - > "$out" 2> "$out.err"
-  awk '/^## Found$/ { section = "" } { section = section $0 "\n" } END { if (section ~ /^## Found/) printf "%s", section }' "$out"
-  ```
-- **OpenAI (Codex) → Claude:**
-  ```bash
-  ~/.agents/skills/kit-review/bundle.sh <base> Correctness "<goal>" \
-    | claude -p --model opus --effort high --allowedTools "Read,Grep,Glob,Bash(git diff:*),Bash(git log:*),Bash(git show:*)" \
-      --disallowedTools "Edit,Write"
-  ```
+Start it in the background (`run_in_background`) once committed; it can take ten minutes. Read only `## Found` (its tables, findings, Nits and suspicions); none means the pass failed: read the error file and report a failed reviewer.
+```bash
+out=$(mktemp "${TMPDIR:-/tmp}/support-review.XXXXXX")   # background command:
+~/.agents/skills/kit-review/bundle.sh <base> Correctness "<goal>" | ~/.agents/bin/support-run > "$out" 2> "$out.err"
+awk '/^## Found$/ { section = "" } { section = section $0 "\n" } END { if (section ~ /^## Found/) printf "%s", section }' "$out"
+```
 
 ## 3. Verify every finding
 
@@ -77,7 +70,7 @@ Each round runs items 1 and 2 at the same time, then item 3; the last round's fi
 A re-check reads only the fixes, from the last commit before them. Round 1's base is the commit the first pass read; commit what each round reviewed before fixing it. A fix after the last round (while validating, or on an open PR, where the pushed head serves) is re-checked from a commit made before it, and a later re-check does not read the last round's own fixes again. With no such commit, re-check the whole change and say so in the report.
 
 1. **Same model, the fixes only.** A Correctness reviewer with fresh context: `kit:review-correctness`, or a general subagent given the lens text; on the Low tier, yourself. Brief it as step 2 does, with the PR's base branch, the fixes named in the goal, and: *Review only the fixes: `git diff <the round's base>` plus the untracked files, whether or not the fixes are committed. Report a defect the fixes introduce or expose, wherever it shows (an unchanged caller counts). Fill the lens's tables only for what the fixes touch. The findings in `<decided-findings file>` were already decided: report only a new instance at another location or a regression a fix introduced. Say so when you have no findings.* Reviewed with no findings: the re-check's row in `## Lenses`, with 0 findings. Skipped, because nothing was fixed since the previous pass: the round runs neither re-check, no row and no log line, and `Not run:` reads `re-check round <n>: skipped, nothing was fixed since the previous pass`. Failed (no answer, or one with neither findings nor a statement that there are none): you re-check the fixes, the row holds what it found, and `Not run:` reads `re-check round <n>, <reviewer>: failed, <why>`.
-2. **Cross-model, the fixes only**, when step 2 ran one: one Correctness re-check, never the whole change, even on High. Skipped with item 1 when nothing was fixed. Name the findings addressed and the PR's base branch in the goal, and send this bundle to step 2's reviewer (`codex exec`, or `claude -p` on an OpenAI model):
+2. **Cross-model, the fixes only**, when step 2 ran one: one Correctness re-check, never the whole change, even on High. Skipped with item 1 when nothing was fixed. Name the findings addressed and the PR's base branch in the goal, and pipe this bundle into `~/.agents/bin/support-run`, as step 2 does:
    ```bash
    ~/.agents/skills/kit-review/bundle.sh <the round's base> Correctness "<goal; fixes for: …>" <decided-findings file>
    ```
@@ -92,7 +85,7 @@ python3 ~/.agents/hooks/review_stamp.py write
 Log every lens that ran, cross-model included, one outcome per finding by what became of it: `fixed`, `wrong` (rejected: can't happen), `intentional` (rejected: deliberate or outside the threat model), `minor` (confirmed Nit dropped), `pre-existing`, `open` (confirmed, left Open), `uncertain`. They sum to the findings, and fixed, minor, pre-existing and open to the confirmed; omit zeros; with none, `--outcomes fixed=0`:
 
 ```bash
-~/.agents/bin/quality-log lens <name> --findings <N> --confirmed <M> --secs <S> --model <claude|codex> [--shared <K>] \
+~/.agents/bin/quality-log lens <name> --findings <N> --confirmed <M> --secs <S> --model <claude-code|codex|antigravity> [--shared <K>] \
   --outcomes fixed=<N>,wrong=<N>,intentional=<N>,minor=<N>,pre-existing=<N>,open=<N>,uncertain=<N>
 ```
 
@@ -101,7 +94,7 @@ A lens both families ran in step 2 gets `--shared` on both rows: how many confir
 Save the report with `~/.agents/bin/reports save review <file>` (with `<file>` a draft kept outside the working tree, where a file counts as part of the change, or left out to pipe the text in) and tell the user as AGENTS.md → Communication asks. Its shape:
 
 ```
-Review (risk: standard; lenses: correctness, tests; cross-model: codex; re-check rounds: 1 (default))
+Review (risk: standard; lenses: correctness, tests; cross-model: antigravity; re-check rounds: 1 (default))
 Correctness lens tables: spec, paths, derived data
 Fixed:     <finding> — <file:line> — evidence: <failing test or output before the fix> — <test that now covers it>
 Fixed (nit): <finding> — <file:line>
@@ -114,7 +107,8 @@ Worst catch: <the worst thing this review stopped, as the user would feel it>
 ## Lenses
 | Lens | Model | Findings | Confirmed | Outcomes |
 |---|---|---|---|---|
-| Correctness | claude | 3 | 2 | fixed=2, wrong=1 |
+| Correctness | claude-code | 3 | 2 | fixed=2, wrong=1 |
+| Correctness | antigravity | 2 | 1 | fixed=1, wrong=1 |
 ```
 
 One row per lens and family, with the logged counts; a first-pass reviewer that failed or was skipped keeps its row (`not run: <why>`, then `—`), and a re-check is recorded as step 4's item 1 says. ` — Blocking: yes` marks only a finding the merge must wait for (verdict: Not ready).

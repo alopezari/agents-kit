@@ -12,6 +12,12 @@ phase switched back on needs a real one again.
 
 The same files hold how many re-check rounds the review runs after its first pass, set the same ways with
 `review-rounds <0-9> [branch|repo|global]` or `/flow review-rounds …`, and read with `bin/phase review-rounds`.
+
+Sibling files, `<scope>.roles.json`, hold the roles: main, the harness and model that does the work, and support, the
+one that gives the second readings (bin/support-run). Set with `role main|support <harness>[:<model>[:<effort>]]
+[branch|repo|global]` or `/flow role …`, cleared with `role main|support default [scope]`, read with `bin/phase roles`.
+They are files of their own because an older kit's read() refuses a key it doesn't know, and would then count every
+phase as on. `codex-review` and `claude-review` switch the support reading off only while support is that harness.
 """
 import hashlib
 import json
@@ -21,6 +27,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from typing import NamedTuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import fcntl  # noqa: E402
@@ -38,11 +45,33 @@ PHASE_LINE = re.compile(r"\A[ \t]*phase[ \t]+(off|on)(?=\s|\Z)(.*)", re.I)
 ROUNDS = "review-rounds"
 ROUNDS_LINE = re.compile(r"\A[ \t]*review-rounds(?=\s|\Z)(.*)", re.I)
 DEFAULT_ROUNDS = 1
+ROLES = ("main", "support")
+ROLE_LINE = re.compile(r"\A[ \t]*role[ \t]+(main|support)(?=\s|\Z)(.*)", re.I)
+ROLE_FORM = "role main|support <harness>[:<model>[:<effort>]]|default"
+# Each harness with the model and effort a role takes when it leaves them out: the one place the kit names them.
+# Antigravity's model ids carry the effort (gemini-4-neon-low … -xhigh), so it takes none.
+HARNESSES = {"claude-code": ("opus", "medium"), "codex": ("gpt-6.1-sol", "high"), "antigravity": ("gemini-4-neon-high", None)}
+DEFAULT_ROLES = {"main": "claude-code", "support": "antigravity"}
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+MODEL_ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
+# The support reading's switch for one harness: while support is another, it switches nothing.
+SUPPORT_ALIASES = {"codex-review": "codex", "claude-review": "claude-code"}
 RENAMED = re.compile(r"Branch: renamed refs/heads/(.+) to refs/heads/")
 
 
 class StoreError(Exception):
     pass
+
+
+class Role(NamedTuple):
+    harness: str
+    model: str
+    effort: str | None
+    scope: str  # where it was set, or "default"
+
+    @property
+    def spec(self):
+        return ":".join(part for part in (self.harness, self.model, self.effort) if part)
 
 
 def checkout(cwd, timeout=5):
@@ -112,22 +141,23 @@ def follow_rename(common, branch, deadline):
                         raise TimeoutError("the phase switch store stayed locked, so a renamed branch's switches "
                                            "couldn't be followed") from None
                     time.sleep(0.05)
-            source = earlier_switches(common, branch, deadline)  # again: another process may have moved them
-            if source:
-                os.rename(source, dict(store_files(common, branch))["branch"])
-                log("phase_switches", "phase-switch-rename", {"cwd": common},
-                    f"moved {os.path.basename(source)} to the renamed branch {branch}")
+            name = earlier_switches(common, branch, deadline)  # again: another process may have moved them
+            if name:
+                own = dict(store_files(common, branch))["branch"]
+                for source in branch_switches(common, name):
+                    os.rename(source, roles_file(own) if source.endswith(".roles.json") else own)
+                    log("phase_switches", "phase-switch-rename", {"cwd": common},
+                        f"moved {os.path.basename(source)} to the renamed branch {branch}")
 
 
 def earlier_switches(common, branch, deadline):
-    """The switch file of this branch's newest earlier name that has one, or None when the branch has its own. A name
-    that is a branch again keeps its file: a fallback read would hand it to whichever branch read it first."""
+    """This branch's newest earlier name that has switches or roles, or None when the branch has its own. A name that
+    is a branch again keeps its files: a fallback read would hand them to whichever branch read them first."""
     if branch_switches(common, branch):
         return None
     for name in earlier_names(common, branch, deadline):
-        source = branch_switches(common, name) if name != branch else None
-        if source and not branch_exists(common, name, deadline):
-            return source
+        if name != branch and branch_switches(common, name) and not branch_exists(common, name, deadline):
+            return name
     return None
 
 
@@ -189,6 +219,53 @@ def read(path):
     return switches
 
 
+def roles_file(path):
+    """The roles file beside the switch file at path."""
+    return path[:-len(".json")] + ".roles.json"
+
+
+def read_roles(path):
+    """{role: "<harness>[:<model>[:<effort>]]"} stored at path. Raises StoreError when it can't be read or names a
+    role the kit can't run."""
+    try:
+        with open(path) as fh:
+            stored = json.load(fh)
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, RecursionError) as error:
+        raise StoreError(f"Couldn't read the roles in {path}: {error}") from error
+    if not isinstance(stored, dict) or any(role not in ROLES or not isinstance(text, str) for role, text in stored.items()):
+        raise StoreError(f"Couldn't read the roles in {path}: expected {{\"main\" | \"support\": "
+                         "\"<harness>[:<model>[:<effort>]]\"}")
+    for role, text in stored.items():
+        try:
+            role_from(role, text, "")
+        except ValueError as error:
+            raise StoreError(f"Couldn't read the roles in {path}: {role}: {error}") from error
+    return stored
+
+
+def role_from(role, text, scope):
+    """The Role that `text`, `<harness>[:<model>[:<effort>]]`, names for `role`, set in `scope`. Raises ValueError
+    saying what is wrong."""
+    parts = text.split(":")
+    if len(parts) > 3:
+        raise ValueError(f"`{text}` has more parts than <harness>:<model>:<effort>")
+    harness, model, effort = parts + [None] * (3 - len(parts))
+    if harness not in HARNESSES:
+        raise ValueError(f"Unknown harness `{harness}`; the harnesses are {', '.join(HARNESSES)}")
+    if role == "main" and harness == "antigravity":
+        raise ValueError("Antigravity can't be the main role: it has no kit adapter yet (instructions, hooks and guards)")
+    if model is not None and not MODEL_ID.fullmatch(model):
+        raise ValueError(f"`{model}` isn't a model id: lowercase letters, digits, dots, dashes and underscores")
+    default_model, default_effort = HARNESSES[harness]
+    if effort is not None and default_effort is None:
+        raise ValueError(f"{harness} takes no effort: its model ids carry it, as {default_model} does")
+    if effort is not None and effort not in EFFORTS:
+        raise ValueError(f"Unknown effort `{effort}`; the efforts are {', '.join(EFFORTS)}")
+    return Role(harness, model or default_model, effort or default_effort, scope)
+
+
 def valid_switch(key, value):
     if key == ROUNDS:
         return type(value) is int and 0 <= value <= 9  # bool is an int subclass: true isn't a count
@@ -226,6 +303,41 @@ def review_rounds_in(common, branch):
     return rounds
 
 
+def roles(cwd, timeout=5):
+    """{role: Role} in effect for the checkout in cwd. Raises StoreError when a roles file can't be read."""
+    return roles_in(*followed_checkout(cwd, timeout))
+
+
+def roles_in(common, branch):
+    found = {role: role_from(role, DEFAULT_ROLES[role], "default") for role in ROLES}
+    for scope, path in store_files(common, branch):
+        for role, text in read_roles(roles_file(path)).items():
+            found[role] = role_from(role, text, scope)
+    return found
+
+
+def phases_and_roles(cwd, timeout=5):
+    """(phases off, roles) for the checkout in cwd, from one look at git. Raises StoreError when a file can't be read."""
+    common, branch = followed_checkout(cwd, timeout)
+    return phases_off_in(common, branch), roles_in(common, branch)
+
+
+def inactive(phase, support):
+    """Why the switch `phase` switches nothing while `support` is the support role, or None when it does."""
+    harness = SUPPORT_ALIASES.get(phase)
+    return f"inactive: support is {support.harness}" if support and harness and harness != support.harness else None
+
+
+def support_reading_off(off, support):
+    """The switches in `off` that turn the support reading off while `support` is the support role."""
+    return [phase for phase in PHASES if phase in off and (phase == "second-model" or SUPPORT_ALIASES.get(phase) ==
+                                                           support.harness)]
+
+
+def describe_roles(found):
+    return ", ".join(f"{role} {found[role].spec} ({found[role].scope})" for role in ROLES)
+
+
 def phases_off_or_error(cwd, timeout=5):
     """(phases off, None), or ({}, a sentence saying why) when the switches can't be read: then every phase is on."""
     try:
@@ -234,13 +346,21 @@ def phases_off_or_error(cwd, timeout=5):
         return {}, f"{error}, so every phase counts as on: tell the user"
 
 
-def describe(off):
-    return ", ".join(f"{phase} ({off[phase]})" for phase in PHASES if phase in off) or "none"
+def describe(off, support=None):
+    """The phases off, each with its scope, and a reviewer switch that switches nothing marked inactive."""
+    return ", ".join(f"{phase} ({off[phase]})" + (f" ({inactive(phase, support)})" if inactive(phase, support) else "")
+                     for phase in PHASES if phase in off) or "none"
 
 
 def apply_phase_line(prompt, cwd):
     """Record the switch the message's first line asks for. Returns what to tell the agent, or None when the
-    message doesn't open with a phase or review-rounds line."""
+    message doesn't open with a phase, review-rounds or role line."""
+    role = ROLE_LINE.match(prompt)
+    if role:
+        done, said, hint = set_role(role.group(1).lower(), role.group(2).lower().split(), cwd,
+                                    f"`{ROLE_FORM} [branch|repo|global]`")
+        then = "Confirm it to the user in one line." if done and not hint else f"Tell the user; {hint}"
+        return f"The user's `role` line: {said} {then}"
     rounds = ROUNDS_LINE.match(prompt)
     if rounds:
         switched, said, hint = switch(ROUNDS, rounds.group(1).lower().split(), cwd,
@@ -265,8 +385,9 @@ class Refused(Exception):
         self.said, self.hint = said, hint
 
 
-def write_scope(scope, cwd, doing, undone, reader, change):
-    """Apply change() to the contents reader() gives of `scope`'s file for the checkout in cwd, under the store's lock,
+def write_scope(scope, cwd, doing, undone, reader, change, file_of=lambda path: path):
+    """Apply change() to the contents reader() gives of `scope`'s file for the checkout in cwd (file_of() of its switch
+    file), under the store's lock,
     and drop bin/phase's cached label. Returns (repo, branch, git common dir, the StoreError following a rename raised
     or None); raises Refused, saying it couldn't `doing` and `undone`, when the scope doesn't apply or the write fails."""
     try:
@@ -288,7 +409,7 @@ def write_scope(scope, cwd, doing, undone, reader, change):
         if scope == "branch":  # only the branch's own file depends on its earlier name
             raise Refused(f"Couldn't {doing}: {error}. {undone}.", "try again once that is fixed.") from error
         unfollowed = StoreError(str(error))
-    path = dict(store_files(common, branch))[scope]
+    path = file_of(dict(store_files(common, branch))[scope])
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         # Two sessions switching at once: the lock keeps one from writing back what it read before the other wrote.
@@ -365,52 +486,105 @@ def switch(action, words, cwd, form):
     return True, f"Switched {phase} {action} for {where}.{still} Phases off here now: {describe(off)}.", None
 
 
+def set_role(role, words, cwd, form):
+    """Record `<harness spec>|default [scope]` as `role` for the checkout in cwd, asked in `form`: (whether it was
+    recorded, what happened, and when it wasn't, what the user can do)."""
+    if role not in ROLES:
+        return False, f"Unknown role `{role}`: nothing was set.", f"the roles are {', '.join(ROLES)}."
+    if not 1 <= len(words) <= 2:
+        return False, f"Not {form}: nothing was set.", f"the form is {form}, branch when left out."
+    text, scope = words[0], words[1] if len(words) == 2 else "branch"
+    try:
+        given = None if text == "default" else role_from(role, text, scope)
+    except ValueError as error:
+        return False, f"{error}: nothing was set.", f"the form is {form}, branch when left out."
+    if scope not in SCOPES:
+        return False, f"Unknown scope `{scope}`: nothing was set.", f"the form is {form}, branch when left out."
+
+    def change(stored):
+        if given:
+            stored[role] = text
+        else:
+            stored.pop(role, None)
+    try:
+        repo, branch, common, unfollowed = write_scope(scope, cwd, f"set the {role} role", "Nothing was set", read_roles,
+                                                       change, roles_file)
+    except Refused as refused:
+        return False, refused.said, refused.hint
+    where = scope_name(scope, repo, branch)
+    done = f"Set the {role} role to {given.spec} for {where}" if given else f"Cleared the {role} role for {where}"
+    try:
+        if unfollowed:
+            raise unfollowed
+        now = roles_in(common, branch)
+    except StoreError as error:
+        return True, f"{done}, but {str(error)[0].lower() + str(error)[1:]}.", \
+            "fix or delete the file the error names: until then the roles can't be read here."
+    still = " A narrower setting overrides it here." if given and now[role].scope != scope else ""
+    return True, f"{done}.{still} Roles here now: {describe_roles(now)}.", None
+
+
 REFUSED = 3  # not 1: Python exits 1 on a crash, which may come after the write
 
 
 def branch_switches(common, branch):
-    """The file holding a branch's own switches, or None when it has none. Raises OSError when it can't tell."""
+    """The files holding a branch's own switches and roles, empty when it has neither. Raises OSError when it can't
+    tell."""
     path = dict(store_files(common, branch))["branch"]
-    try:
-        os.stat(path)  # not os.path.exists, which says no when the store can't be searched
-    except FileNotFoundError:
-        return None
-    return path
+    found = []
+    for candidate in (path, roles_file(path)):
+        try:
+            os.stat(candidate)  # not os.path.exists, which says no when the store can't be searched
+            found.append(candidate)
+        except FileNotFoundError:
+            pass
+    return found
 
 
 def forget_branch(common, branch):
-    """Remove a deleted branch's switches, and bin/phase's cached label for it with its refresh lock, so a new branch of
-    that name starts with every phase on and gets its own label at once. True when it had switches. Raises OSError."""
+    """Remove a deleted branch's switches and roles, and bin/phase's cached label for it with its refresh lock, so a new
+    branch of that name starts with every phase on and gets its own label at once. True when it had either. Raises
+    OSError."""
     for path in (review_stamp.phase_cache(common, branch), review_stamp.phase_lock(common, branch)):
         try:
             os.remove(path)
         except FileNotFoundError:
             pass
+    path, had = dict(store_files(common, branch))["branch"], False
     try:
         with open(os.path.join(STORE, ".lock"), "w") as lock:  # not under a switch() writing it back
             fcntl.flock(lock, fcntl.LOCK_EX)
-            os.remove(dict(store_files(common, branch))["branch"])
-    except FileNotFoundError:  # no store, or no switches for this branch
+            for each in (path, roles_file(path)):
+                try:
+                    os.remove(each)
+                    had = True
+                except FileNotFoundError:
+                    pass
+    except FileNotFoundError:  # no store
         return False
-    return True
+    return had
 
 
 def main():
-    """`set <off|on> <phase> [branch|repo|global]` or `set review-rounds <0-9> [branch|repo|global]`, a scope also as
-    `--repo`: the /flow command's way in. The shell guard keeps the agent from running it; the mod runs it only for a
+    """`set <off|on> <phase> [branch|repo|global]`, `set review-rounds <0-9> [branch|repo|global]` or `set role
+    <main|support> <harness spec|default> [branch|repo|global]`, a scope also as `--repo`: the /flow command's way in. The shell guard keeps the agent from running it; the mod runs it only for a
     command the user typed."""
     if sys.argv[1:2] != ["set"] or len(sys.argv) < 3:
-        print("usage: phase_switches.py set <off|on> <phase> | review-rounds <0-9> [branch|repo|global|--repo|--global]",
-              file=sys.stderr)
+        print("usage: phase_switches.py set <off|on> <phase> | review-rounds <0-9> | role <main|support> "
+              "<harness>[:<model>[:<effort>]]|default [branch|repo|global|--repo|--global]", file=sys.stderr)
         return 2
     action = sys.argv[2].lower()
     words = [word[2:] if word[2:] in SCOPES and word.startswith("--") else word for word in map(str.lower, sys.argv[3:])]
-    if action not in ("off", "on", ROUNDS):
-        print(f"`{action}` must be off, on or {ROUNDS}: nothing was switched.")
+    if action not in ("off", "on", ROUNDS, "role"):
+        print(f"`{action}` must be off, on, {ROUNDS} or role: nothing was switched.")
         return REFUSED
     cwd = os.getcwd()
-    form = f"`/flow {ROUNDS} <0-9> [--repo|--global]`" if action == ROUNDS else f"`/flow {action} <phase> [--repo|--global]`"
-    switched, said, hint = switch(action, words, cwd, form)
+    if action == "role":
+        switched, said, hint = set_role(words[0] if words else "", words[1:], cwd, f"`/flow {ROLE_FORM} [--repo|--global]`")
+    else:
+        form = (f"`/flow {ROUNDS} <0-9> [--repo|--global]`" if action == ROUNDS else
+                f"`/flow {action} <phase> [--repo|--global]`")
+        switched, said, hint = switch(action, words, cwd, form)
     if switched:
         log("phase_switches", "phase-switch", {"cwd": cwd}, "/flow: " + said)
     print(said if switched else f"{said} {hint[0].upper() + hint[1:]}")

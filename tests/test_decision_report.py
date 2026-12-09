@@ -2145,7 +2145,25 @@ def the_review_line_counts_lenses_and_rounds_apart(base):
     line = text(review_facts(markup))
     assert "recheck" not in line and "2 re-check rounds" in line, line
     assert "none (every lens ran)" not in line, line
+    # claude-review switches nothing while support is antigravity, the default.
+    assert "Support: antigravity:gemini-4-neon-high (default)" in line and "claude-review off by you" not in line, line
+    phases = footer_value(markup, "Phases off")
+    assert "claude-review (branch) (inactive: support is antigravity)" in phases, phases
+    out = sh(repo, "python3", os.path.join(KIT, "hooks", "phase_switches.py"), "set", "role", "support", "claude-code")
+    assert out.returncode == 0, out
+    _, markup = generate(repo, base)
+    line = text(review_facts(markup))
     assert "Cross-model: codex" in line and "claude-review off by you" in line, line
+    assert "Support: claude-code:opus:medium (branch)" in line and "inactive" not in footer_value(markup, "Phases off"), line
+    broken = os.path.join(os.path.expanduser("~/.agents"), "approvals", "phases", "global.roles.json")
+    try:
+        with open(broken, "w") as fh:
+            fh.write("{not json")
+        _, markup = generate(repo, base)
+        line = text(review_facts(markup))
+        assert "Support: unavailable" in line and "global.roles.json" in text(markup), line
+    finally:
+        os.remove(broken)
     write(repo, "review", review.replace("Not run:   none (every lens ran)", "Not run:   cross-model, claude-review switched off by the user"))
     line = text(review_facts(generate(repo, base)[1]))
     assert "switched off" not in line and "claude-review off by you" in line, line

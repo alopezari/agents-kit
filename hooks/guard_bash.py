@@ -108,9 +108,10 @@ WRITERS = {"rm", "rmdir", "mv", "cp", "touch", "mkdir", "tee", "ln", "chmod", "c
            "truncate", "unlink", "shred"}
 APPROVALS_WHY = ("Touching `~/.agents/approvals`: approvals for shared-system writes must come from the user, not the "
                  "agent.")
-SWITCHES_PHASE = ("`phase_switches.py set`: the phases and the review's re-check rounds are set by the user, not by the "
-                  "agent: with a `phase off|on <phase>` or `review-rounds <0-9>` line in their message, or "
-                  "`/flow off|on <phase>` or `/flow review-rounds <0-9>` in Claude Code.")
+SWITCHES_PHASE = ("`phase_switches.py set`: the phases, the review's re-check rounds and the main and support roles are "
+                  "set by the user, not by the agent: with a `phase off|on <phase>`, `review-rounds <0-9>` or "
+                  "`role main|support <harness>` line in their message, or `/flow off|on <phase>`, "
+                  "`/flow review-rounds <0-9>` or `/flow role main|support <harness>` in Claude Code.")
 REDIRECT = re.compile(r"&?[<>]+[&|]?")  # >, >>, 2>&1's >&, &>, >|, <<
 CONTINUATION = "\\\n"
 

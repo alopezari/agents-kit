@@ -57,6 +57,14 @@ def records_the_findings_the_other_model_shared(base):
     assert (codex["model"], codex["shared"], claude["shared"], all_shared["shared"]) == ("codex", 2, 0, 1), entries(home)
 
 
+def takes_the_harness_that_ran_the_lens_as_the_model(base):
+    home = setup(base)
+    for model in ("antigravity", "claude-code", "codex", "claude"):
+        done = log(home, "lens", "correctness", "--findings", "1", "--confirmed", "1", "--model", model)
+        assert done.returncode == 0, (model, done.stderr)
+    assert [entry["model"] for entry in entries(home)] == ["antigravity", "claude-code", "codex", "claude"], entries(home)
+
+
 def keeps_lens_names_to_the_lenses_there_are(base):
     home = setup(base)
     for name, key in [("Correctness", "correctness"), ("Performance and scale", "performance"),
@@ -629,7 +637,7 @@ def refuses_a_pr_number_that_isnt_one(base):
     assert entries(home) == [], "nothing was written"
 
 
-for test in kit_home.selected((writes_well_formed_entries, records_the_findings_the_other_model_shared, keeps_lens_names_to_the_lenses_there_are,
+for test in kit_home.selected((writes_well_formed_entries, records_the_findings_the_other_model_shared, takes_the_harness_that_ran_the_lens_as_the_model, keeps_lens_names_to_the_lenses_there_are,
                                refuses_malformed_entries, a_session_on_a_worktree_logs_to_the_main_checkout,
                                other_kit_layouts_keep_their_rows_in_the_kit, records_each_findings_outcome,
                                refuses_malformed_outcomes, a_lens_with_no_findings_logs_without_outcomes, records_the_spec_and_diff_tiers,

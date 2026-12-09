@@ -371,6 +371,28 @@ test('/flow review-rounds runs the switch CLI like a phase switch, and says how 
   expect(ran).toEqual([SWITCH_CLI + ' review-rounds 2 --global', SWITCH_CLI + ' review-rounds 4 --repo', SWITCH_CLI + ' review-rounds 12', SWITCH_CLI + ' review-rounds 3'])
 })
 
+test('/flow role sets a role through the switch CLI, and says how to set it from elsewhere', async ($, on) => {
+  const SET = 'Set the support role to codex:gpt-6.1-sol:high for every repo. Roles here now: main claude-code:opus:medium (default), support codex:gpt-6.1-sol:high (global).'
+  const { ran, cwds } = stub(on, repo({
+    [SWITCH_CLI + ' role support codex --global']: { exitCode: 0, stdout: SET + '\n' },
+    [SWITCH_CLI + ' role main antigravity']: { exitCode: 3, stdout: "Antigravity can't be the main role: it has no kit adapter yet (instructions, hooks and guards): nothing was set. The form is ...\n" },
+    [SWITCH_CLI + ' role support claude-code']: { exitCode: 1, stderr: 'Traceback (most recent call last):\n  boom' },
+  }), { panes: () => [] })
+  const answer = await $.command.run(typed('Role support codex --global'))
+  expect(answer.text).toBe(SET)
+  expect(answer.context).toEqual([`The user set a role with /flow: ${SET}`])
+  expect(cwds).toEqual([SESSION_CWD])
+  const refused = await $.command.run(typed('role main antigravity'))
+  expect(refused.text).toMatch(/no kit adapter yet/)
+  expect(refused.context).toBeUndefined()
+  const crashed = await $.command.run(typed('role support claude-code'))
+  expect(crashed.text).toMatch(/^Couldn't tell whether the support role was set: exit 1: Traceback/)
+  expect(crashed.context).toEqual(['A /flow role setting may or may not have been recorded: read `~/.agents/bin/phase roles` before a second reading.'])
+  const elsewhere = await $.command.run({ command: 'flow', args: 'role support codex --repo' } as any)
+  expect(elsewhere.text).toBe("/flow role sets a role only when typed at this terminal's prompt: nothing was set. A message opening with `role support codex repo` does it from anywhere.")
+  expect(ran).toEqual([SWITCH_CLI + ' role support codex --global', SWITCH_CLI + ' role main antigravity', SWITCH_CLI + ' role support claude-code'])
+})
+
 test('/flow followed by anything but off or on opens the pane', async ($, on) => {
   const { ran, opened } = stub(on, repo())
   await $.command.run(typed('offline'))

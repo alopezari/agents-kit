@@ -11,6 +11,7 @@ Exits 1, printing nothing, when the verify or review report is missing and the u
 """
 import os
 import re
+import subprocess
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "hooks"))
@@ -167,9 +168,12 @@ def main():
         lines.append(public(f"- Checks guide unreadable: {error}."))
     else:
         lines += checks_lines(checks) if checks is not None else []
-    # A reviewer's own switch skips nothing when the other reviewer runs: the review's Not run line says when it did.
+    try:
+        support = phase_switches.roles(os.getcwd())["support"]
+    except (phase_switches.StoreError, OSError, subprocess.SubprocessError, ValueError):
+        support = None  # then no alias counts as inactive: a skipped reading is listed rather than hidden
     lines += [f"- {phase.capitalize()}: skipped by the user ({off[phase]})."
-              for phase in phase_switches.PHASES if phase in off and phase not in ("claude-review", "codex-review")]
+              for phase in phase_switches.PHASES if phase in off and not phase_switches.inactive(phase, support)]
     print("## Validation\n\n" + "\n".join(lines))
 
 

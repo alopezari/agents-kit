@@ -560,6 +560,129 @@ def switched_off_phases_leave_the_flow(base):
         "the default branch has its repo's and the global switches"
 
 
+def told(cwd, line):
+    """What the prompt hook tells the agent after the user's message `line`."""
+    payload = json.dumps({"prompt": line, "session_id": "phase-test", "cwd": cwd})
+    done = subprocess.run(["python3", os.path.expanduser("~/.agents/hooks/prompt_approvals.py")], input=payload, cwd=cwd,
+                          capture_output=True, text=True)
+    assert done.returncode == 0, done.stdout + done.stderr
+    return json.loads(done.stdout)["hookSpecificOutput"]["additionalContext"] if done.stdout.strip() else ""
+
+
+def roles(cwd):
+    done = subprocess.run([PHASE, "roles"], cwd=cwd, capture_output=True, text=True)
+    return done.stdout.splitlines() if done.returncode == 0 else (done.returncode, done.stderr.strip())
+
+
+DEFAULT_MAIN, DEFAULT_SUPPORT = "main: claude-code:opus:medium (default)", "support: antigravity:gemini-4-neon-high (default)"
+
+
+def roles_are_set_and_cleared_by_scope(base):
+    repo = new_repo(base)
+    sh(repo, "git", "checkout", "-q", "-b", "feat")
+    assert roles(repo) == [DEFAULT_MAIN, DEFAULT_SUPPORT], roles(repo)
+    said = told(repo, "role support codex global")
+    assert "codex:gpt-6.1-sol:high" in said and "every repo" in said, said
+    assert roles(repo) == [DEFAULT_MAIN, "support: codex:gpt-6.1-sol:high (global)"], "a left-out model and effort"
+    told(repo, "role support claude-code:sonnet repo")
+    assert roles(repo)[1] == "support: claude-code:sonnet:medium (repo)", "a left-out effort: " + str(roles(repo))
+    told(repo, "ROLE support codex:gpt-6.1-sol:xhigh")
+    assert roles(repo)[1] == "support: codex:gpt-6.1-sol:xhigh (branch)", "branch over repo over global"
+    told(repo, "role main codex:gpt-6.1-sol global")
+    assert roles(repo)[0] == "main: codex:gpt-6.1-sol:high (global)", roles(repo)
+    sh(repo, "git", "checkout", "-q", "trunk")
+    assert roles(repo)[1] == "support: claude-code:sonnet:medium (repo)", "another branch has the repo's role"
+    sh(repo, "git", "checkout", "-q", "feat")
+    said = told(repo, "role support default")
+    assert "claude-code:sonnet:medium (repo)" in said, said
+    assert roles(repo)[1] == "support: claude-code:sonnet:medium (repo)", "clearing the branch's role leaves the repo's"
+    told(repo, "role support default repo")
+    assert roles(repo)[1] == "support: codex:gpt-6.1-sol:high (global)", roles(repo)
+    told(repo, "role support default global")
+    told(repo, "role main default global")
+    assert roles(repo) == [DEFAULT_MAIN, DEFAULT_SUPPORT], roles(repo)
+    told(repo, "role support antigravity:gemini-4-neon-low")
+    assert roles(repo)[1] == "support: antigravity:gemini-4-neon-low (branch)", roles(repo)
+
+
+def a_role_names_what_it_takes_when_refused(base):
+    repo = new_repo(base)
+    for line, names in (("role support gemini", "claude-code, codex, antigravity"),
+                        ("role support codex:gpt/6", "model"),
+                        ("role support codex:gpt-6.1-sol:extreme", "low, medium, high, xhigh, max"),
+                        ("role support antigravity:gemini-4-neon-high:high", "no effort"),
+                        ("role support", "role main|support"),
+                        ("role support codex nowhere", "branch|repo|global")):
+        said = told(repo, line)
+        assert names in said and "nothing was" in said.lower(), (line, said)
+    assert roles(repo) == [DEFAULT_MAIN, DEFAULT_SUPPORT], roles(repo)
+
+
+def roles_outside_a_repo_and_on_a_detached_head(base):
+    outside = os.path.join(base, "loose")
+    os.makedirs(outside)
+    said = told(outside, "role support codex")
+    assert "isn't in a git repository" in said and "global" in said, said
+    told(outside, "role support codex global")
+    assert roles(outside) == [DEFAULT_MAIN, "support: codex:gpt-6.1-sol:high (global)"], roles(outside)
+    repo = new_repo(base)
+    sh(repo, "git", "checkout", "-q", "--detach")
+    said = told(repo, "role support claude-code")
+    assert "on no branch" in said, said
+    told(repo, "role support claude-code repo")
+    assert roles(repo)[1] == "support: claude-code:opus:medium (repo)", roles(repo)
+    assert roles(outside)[1] == "support: codex:gpt-6.1-sol:high (global)", "outside a repo only the global scope applies"
+
+
+def roles_live_beside_the_switches(base):
+    repo = new_repo(base)
+    sh(repo, "git", "checkout", "-q", "-b", "feat")
+    switch(repo, "phase off spec")
+    told(repo, "role support codex")
+    told(repo, "role main codex global")
+    store = os.path.join(os.path.expanduser("~/.agents"), "approvals", "phases")
+    files = sorted(os.path.relpath(os.path.join(d, f), store) for d, _, fs in os.walk(store) for f in fs if f.endswith(".json"))
+    assert "global.roles.json" in files and "global.json" not in files, files
+    assert sum(f.startswith("branch/") and f.endswith(".roles.json") for f in files) == 1, files
+    # An older kit reads only the switch files, and its read() refuses any key it doesn't know.
+    sys.path.insert(0, os.path.join(KIT, "hooks"))
+    sys.dont_write_bytecode = True
+    import phase_switches
+    switch_files = [f for f in files if not f.endswith(".roles.json")]
+    assert len(switch_files) == 1 and switch_files[0].startswith("branch/"), files
+    assert phase_switches.read(os.path.join(store, switch_files[0])) == {"spec": "off"}, switch_files
+    sh(repo, "git", "branch", "-m", "feat", "feat2")
+    assert roles(repo)[1] == "support: codex:gpt-6.1-sol:high (branch)", "a renamed branch keeps its role"
+    assert sh(repo, PHASE, "switches") == "spec: off (branch)", "and its switches"
+    roles_file = os.path.join(store, "global.roles.json")
+    open(roles_file, "w").write("{not json")
+    status, error = roles(repo)
+    assert status == 1 and roles_file in error, error
+    done = subprocess.run([PHASE, "switches"], cwd=repo, capture_output=True, text=True)
+    assert done.returncode == 1 and roles_file in done.stderr, done.stdout + done.stderr
+
+
+def aliases_follow_the_support_role(base):
+    repo = new_repo(base)
+    sh(repo, "git", "checkout", "-q", "-b", "feat")
+    switch(repo, "phase off codex-review global")
+    assert sh(repo, PHASE, "switches") == "codex-review: off (global) (inactive: support is antigravity)"
+    assert phase(repo).endswith(" · off: codex-review (inactive: support is antigravity)"), phase(repo)
+    told(repo, "role support codex repo")
+    assert phase(repo, refresh=False) in ("", "build (no spec) · off: codex-review"), "the role line dropped the stale label"
+    assert sh(repo, PHASE, "switches") == "codex-review: off (global)", "active while support is codex"
+    assert phase(repo).endswith(" · off: codex-review"), phase(repo)
+    switch(repo, "phase on codex-review")
+    assert sh(repo, PHASE, "switches") == "", "the branch's on is narrower than the global off"
+    switch(repo, "phase off claude-review")
+    assert sh(repo, PHASE, "switches") == "claude-review: off (branch) (inactive: support is codex)"
+    told(repo, "role support claude-code global")
+    assert sh(repo, PHASE, "switches") == "claude-review: off (branch) (inactive: support is codex)", \
+        "the repo's support role is narrower than the global one"
+    told(repo, "role support claude-code")
+    assert sh(repo, PHASE, "switches") == "claude-review: off (branch)"
+
+
 def reading_a_reflog_keeps_to_the_deadline(base):
     common = os.path.join(base, "common")
     os.makedirs(os.path.join(common, "logs", "refs", "heads"))
@@ -598,7 +721,9 @@ TESTS = (switched_off_phases_leave_the_flow, status_line_names_the_branch, statu
          slash_and_dash_branches_keep_their_own_files, files_under_the_old_dash_key_move_unless_that_branch_exists,
          fast_path_serves_cache_and_refreshes, concurrent_refreshes_each_write_their_own_file,
          a_branch_recreated_after_prune_gets_its_own_label, reading_a_reflog_keeps_to_the_deadline,
-         reports_path_takes_several_kinds, reports_path_refuses_an_unknown_kind_before_resolving_any)
+         reports_path_takes_several_kinds, reports_path_refuses_an_unknown_kind_before_resolving_any,
+         roles_are_set_and_cleared_by_scope, a_role_names_what_it_takes_when_refused,
+         roles_outside_a_repo_and_on_a_detached_head, roles_live_beside_the_switches, aliases_follow_the_support_role)
 
 if sys.argv[1:]:
     by_name = {t.__name__: t for t in TESTS}
