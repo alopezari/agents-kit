@@ -258,6 +258,62 @@ def apply_phase_line(prompt, cwd):
     return f"The user's `phase {action}` line: {said} {then}"
 
 
+class Refused(Exception):
+    """A write to the store that didn't happen: what happened, and what the user can do."""
+    def __init__(self, said, hint):
+        super().__init__(said)
+        self.said, self.hint = said, hint
+
+
+def write_scope(scope, cwd, doing, undone, reader, change):
+    """Apply change() to the contents reader() gives of `scope`'s file for the checkout in cwd, under the store's lock,
+    and drop bin/phase's cached label. Returns (repo, branch, git common dir, the StoreError following a rename raised
+    or None); raises Refused, saying it couldn't `doing` and `undone`, when the scope doesn't apply or the write fails."""
+    try:
+        repo, branch, common = checkout(cwd)
+    except (OSError, subprocess.SubprocessError, ValueError) as error:
+        raise Refused(f"Couldn't {doing}, git failed: {error}. {undone}.", "try again once git works there.") from error
+    quiet = undone[0].lower() + undone[1:]
+    if scope != "global" and not repo:
+        raise Refused(f"Can't {doing} for the {scope}: {cwd} isn't in a git repository, so {quiet}.",
+                      "the global scope works anywhere.")
+    if scope == "branch" and not branch:
+        raise Refused(f"Can't {doing} for this branch: HEAD in {cwd} is on no branch, so {quiet}.",
+                      "the repo or global scope works there.")
+    unfollowed = None
+    try:
+        if branch:  # before the write reads its file: a renamed branch keeps what its earlier name had
+            follow_rename(common, branch, time.monotonic() + 5)
+    except (OSError, subprocess.SubprocessError) as error:
+        if scope == "branch":  # only the branch's own file depends on its earlier name
+            raise Refused(f"Couldn't {doing}: {error}. {undone}.", "try again once that is fixed.") from error
+        unfollowed = StoreError(str(error))
+    path = dict(store_files(common, branch))[scope]
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        # Two sessions switching at once: the lock keeps one from writing back what it read before the other wrote.
+        with open(os.path.join(STORE, ".lock"), "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            contents = reader(path)
+            change(contents)
+            fd, temporary = tempfile.mkstemp(dir=os.path.dirname(path), suffix=".tmp")
+            with os.fdopen(fd, "w") as fh:
+                json.dump(contents, fh, indent=1, sort_keys=True)
+            os.replace(temporary, path)
+    except (OSError, StoreError) as error:
+        raise Refused(f"Couldn't {doing}: {error}. {undone}.", "fix or delete the file the error names.") from error
+    if branch:  # bin/phase's cached label; other checkouts' age out within its 15 s
+        try:
+            os.remove(review_stamp.phase_cache(common, branch))
+        except OSError:
+            pass
+    return repo, branch, common, unfollowed
+
+
+def scope_name(scope, repo, branch):
+    return {"branch": f"branch {branch} of {repo}", "repo": f"every branch of {repo}", "global": "every repo"}[scope]
+
+
 def switch(action, words, cwd, form):
     """Record `<action> <words>` for the checkout in cwd, asked in `form`: (whether it was recorded, what happened,
     and when it wasn't, or a review-rounds value was but doesn't apply yet, what the user can do). The action is off,
@@ -278,48 +334,16 @@ def switch(action, words, cwd, form):
         key, value, what = phase, action, f"{phase} {action}"
     if scope not in SCOPES:
         return False, f"Unknown scope `{scope}`: nothing was switched.", f"the form is {form}, branch when left out."
+
+    def change(switches):
+        switches[key] = value
+        for former in (f for f, current in FORMER_NAMES.items() if current == key):
+            switches.pop(former, None)
     try:
-        repo, branch, common = checkout(cwd)
-    except (OSError, subprocess.SubprocessError, ValueError) as error:
-        return False, f"Couldn't switch {what}, git failed: {error}. Nothing was switched.", \
-            "try again once git works there."
-    if scope != "global" and not repo:
-        return False, f"Can't switch {what} for the {scope}: {cwd} isn't in a git repository, so nothing was " \
-            "switched.", "the global scope works anywhere."
-    if scope == "branch" and not branch:
-        return False, f"Can't switch {what} for this branch: HEAD in {cwd} is on no branch, so nothing was " \
-            "switched.", "the repo or global scope works there."
-    unfollowed = None
-    try:
-        if branch:  # before the write reads its file: a renamed branch keeps what its earlier name had
-            follow_rename(common, branch, time.monotonic() + 5)
-    except (OSError, subprocess.SubprocessError) as error:
-        if scope == "branch":  # only the branch's own file depends on its earlier name
-            return False, f"Couldn't switch {what}: {error}. Nothing was switched.", "try again once that is fixed."
-        unfollowed = StoreError(str(error))
-    path = dict(store_files(common, branch))[scope]
-    try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        # Two sessions switching at once: the lock keeps one from writing back what it read before the other wrote.
-        with open(os.path.join(STORE, ".lock"), "w") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            switches = read(path)
-            switches[key] = value
-            for former in (f for f, current in FORMER_NAMES.items() if current == key):
-                switches.pop(former, None)
-            fd, temporary = tempfile.mkstemp(dir=os.path.dirname(path), suffix=".tmp")
-            with os.fdopen(fd, "w") as fh:
-                json.dump(switches, fh, indent=1, sort_keys=True)
-            os.replace(temporary, path)
-    except (OSError, StoreError) as error:
-        return False, f"Couldn't switch {what}: {error}. Nothing was switched.", \
-            "fix or delete the file the error names."
-    if branch:  # bin/phase's cached label; other checkouts' age out within its 15 s
-        try:
-            os.remove(review_stamp.phase_cache(common, branch))
-        except OSError:
-            pass
-    where = {"branch": f"branch {branch} of {repo}", "repo": f"every branch of {repo}", "global": "every repo"}[scope]
+        repo, branch, common, unfollowed = write_scope(scope, cwd, f"switch {what}", "Nothing was switched", read, change)
+    except Refused as refused:
+        return False, refused.said, refused.hint
+    where = scope_name(scope, repo, branch)
     try:
         if unfollowed:
             raise unfollowed
