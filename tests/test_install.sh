@@ -23,15 +23,26 @@ for program in python3 git jq node npm claude codex; do
   real_programs+=("$path"); printf '#!/bin/sh\nexec "%s" "$@"\n' "$path" > "$bin/$program"; chmod +x "$bin/$program"
 done
 real_before=$(for path in "${real_programs[@]}"; do stat -Lf '%N %m %z' "$path"; done)
-printf '#!/bin/bash\n[ "$1" = install ] || exit 1\nrm -f "%s/${!#}"; printf "#!/bin/sh\\n" > "%s/${!#}"; chmod +x "%s/${!#}"\n' "$bin" "$bin" "$bin" > "$bin/brew"
+# A formula with a fake in $home/fakes/formulas installs that fake.
+formulas="$home/fakes/formulas"; mkdir -p "$formulas"
+printf '#!/bin/bash\n[ "$1" = install ] || exit 1\nrm -f "%s/${!#}"\nif [ -f "%s/${!#}" ]; then cp "%s/${!#}" "%s/${!#}"; else printf "#!/bin/sh\\n" > "%s/${!#}"; fi\nchmod +x "%s/${!#}"\n' \
+  "$bin" "$formulas" "$formulas" "$bin" "$bin" "$bin" > "$bin/brew"
 chmod +x "$bin/brew"
+# A program whose first launch outlasts the doctor's 10 s, as a newly installed one can on macOS; later ones answer at once.
+printf '#!/bin/sh\n[ -e "%s/coldstart.launched" ] || { touch "%s/coldstart.launched"; sleep 11; }\necho "coldstart 2.3.4"\n' \
+  "$home" "$home" > "$formulas/coldstart"
+# Only a time-out warns: a --version that fails at once is no sign of a slow first launch.
+printf '#!/bin/sh\nexit 2\n' > "$formulas/noversion"
+# A semgrep that waits on its online update check unless told to skip it, past the first-launch bound.
+printf '#!/bin/sh\n[ "$SEMGREP_ENABLE_VERSION_CHECK" = 0 ] || sleep 600\necho 1.176.0\n' > "$formulas/semgrep"
 real_path=$PATH q="'"
 export PATH="$bin:/usr/bin:/bin:/usr/sbin:/sbin"
 # The harnesses report looks for apps here, so this machine's own apps don't show in the test's runs.
 export AGENTS_APPLICATIONS_DIR="$home/fakes/apps"
 # A profile needs docker, which the core lists as optional: the stricter tier wins, so it gets installed.
 mkdir -p "$home/.agents/profiles/work"
-echo "required docker brew:docker the profile's containerized verify" > "$home/.agents/profiles/work/deps.txt"
+printf '%s\n' "required docker brew:docker the profile's containerized verify" "required coldstart brew:coldstart a test" \
+  "required noversion brew:noversion a test" > "$home/.agents/profiles/work/deps.txt"
 fail=0
 # Nobody can answer a prompt here: without --yes nothing is installed, and the warning says how to.
 first=$(HOME="$home" AGENTS_SKIP_LAUNCHD=1 "$home/.agents/install.sh" </dev/null 2>&1)
@@ -68,6 +79,15 @@ if echo "$before" | grep -q "  info  impeccable not installed" && echo "$after" 
   && [ "$(ls "$home/.impeccable/bin")" = "$(basename "$engine")" ] && [ ! -e "$home/downloaded" ]; then
   echo "ok   --doctor reports Impeccable's engine from its cache, without fetching it"
 else echo "FAIL Impeccable engine: before: $(echo "$before" | grep impeccable) after: $(echo "$after" | grep impeccable)"; fail=1; fi
+# $before is the first doctor after the install: the program's first launch must already be behind it.
+if echo "$out" | grep -qF "fix   coldstart installed (brew install coldstart)" && ! echo "$out" | grep -q "warn  coldstart" \
+  && echo "$before" | grep -qx "  ok    coldstart 2.3.4"; then
+  echo "ok   install.sh launches a program it installs, so the doctor right after reports it within its 10 s"
+else echo "FAIL coldstart: install: $(echo "$out" | grep coldstart) doctor: $(echo "$before" | grep coldstart)"; fail=1; fi
+if echo "$out" | grep -qF "fix   noversion installed (brew install noversion)" && echo "$out" | grep -qF "fix   semgrep installed" \
+  && ! echo "$out" | grep -qE "warn  (noversion|semgrep)"; then
+  echo "ok   the first launch warns on a time-out only, and skips semgrep's online update check"
+else echo "FAIL first launch: $(echo "$out" | grep -E "noversion|semgrep" | tr '\n' ' ')"; fail=1; fi
 # Without a personal-repos.txt every repository counts as shared: the doctor says so until a profile lists one.
 without=$(HOME="$home" AGENTS_SKIP_LAUNCHD=1 "$home/.agents/install.sh" --doctor 2>&1)
 echo "github.com/someone" > "$home/.agents/profiles/work/personal-repos.txt"
@@ -170,9 +190,9 @@ made_codex_dir=0; [ -d "$home/.codex" ] || { mkdir "$home/.codex"; made_codex_di
 cp "$home/.agents/profiles/work/deps.txt" "$home/deps.saved"
 printf '%s\n' "required hungdep brew:hungdep a test" "required fastdep>=3.0 brew:fastdep a test" >> "$home/.agents/profiles/work/deps.txt"
 hung_calls=2  # hungdep, codex
-for mode in --yes --doctor; do  # --yes first: on a machine without Codex the .codex made above has no hooks for the doctor
-started=$SECONDS
-# A hard cap past the bound, so a run that hangs fails here instead of hanging the suite.
+# capped <output file> <seconds> <command...>: a hard cap past the bound, so a run that hangs fails here instead of
+# hanging the suite.
+capped() {
 python3 -c 'import os, signal, subprocess, sys
 p = subprocess.Popen(sys.argv[3:], stdout=open(sys.argv[1], "w"), stderr=subprocess.STDOUT, start_new_session=True)
 try:
@@ -183,7 +203,11 @@ try:
     os.killpg(p.pid, signal.SIGKILL)  # and whatever it left behind
 except ProcessLookupError:
     pass
-sys.exit(code)' "$home/hung.out" $((hung_calls * 10 + 60)) \
+sys.exit(code)' "$@"
+}
+for mode in --yes --doctor; do  # --yes first: on a machine without Codex the .codex made above has no hooks for the doctor
+started=$SECONDS
+capped "$home/hung.out" $((hung_calls * 10 + 60)) \
   env PATH="$home/fakes/hung:$PATH" HOME="$home" AGENTS_SKIP_LAUNCHD=1 "$home/.agents/install.sh" $mode; status=$?
 elapsed=$((SECONDS - started)); out=$(cat "$home/hung.out")
 check "install.sh $mode: a --version that never answers gives up after 10 s each ($elapsed s for $hung_calls), says so and the run goes on" \
@@ -197,6 +221,23 @@ done
 mv "$home/deps.saved" "$home/.agents/profiles/work/deps.txt"
 rm -r "$home/fakes/hung" "$home/hung.out"
 [ $made_codex_dir = 1 ] && rm -r "$home/.codex"
+# A program brew installs whose first --version never answers costs the install its 60 s first-launch bound, not the run.
+neverup="$home/fakes/neverup"; mkdir -p "$neverup"
+printf '#!/bin/bash\n[ "$1" = install ] || exit 1\nprintf "#!/bin/sh\\nsleep 600\\n" > "%s/${!#}"; chmod +x "%s/${!#}"\n' \
+  "$neverup" "$neverup" > "$neverup/brew"
+chmod +x "$neverup/brew"
+cp "$home/.agents/profiles/work/deps.txt" "$home/deps.saved"
+echo "required neverup brew:neverup a test" >> "$home/.agents/profiles/work/deps.txt"
+started=$SECONDS
+capped "$home/neverup.out" 120 env PATH="$neverup:$PATH" HOME="$home" AGENTS_SKIP_LAUNCHD=1 "$home/.agents/install.sh" --yes; status=$?
+elapsed=$((SECONDS - started)); out=$(cat "$home/neverup.out")
+check "install.sh --yes: a program it installs that never answers its first --version is given up on after 60 s ($elapsed s), named, and the run goes on" \
+  '[ $status = 0 ] && [ $elapsed -ge 60 ] && [ $elapsed -lt 80 ] \
+   && grep -qF "  fix   neverup installed (brew install neverup)" <<<"$out" \
+   && grep -q "  warn  neverup didn.t answer .neverup --version. within 60s" <<<"$out" && grep -qx "Done." <<<"$out"'
+[ $status = 0 ] || echo "     exit $status: $(tail -3 <<<"$out" | tr '\n' ' ')"
+mv "$home/deps.saved" "$home/.agents/profiles/work/deps.txt"
+rm -r "$neverup" "$home/neverup.out"
 
 # Xirp and Orca start Claude Code and Codex sessions with hooks of their own, and Xirp's wrapper can hold the status
 # line slot: install.sh leaves them all in place, and the doctor reports them.
