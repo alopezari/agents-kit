@@ -1400,6 +1400,7 @@ def videos_have_a_budget_apart_from_text_and_images(base):
              f"| W7 | AC1 | after the videos | + | both shown | PASS | [log]({evidence}/after.txt) [img]({evidence}/after.png) |\n")
     add_rows(repo, rows)
     _, markup = generate(repo, base)
+    assert video_source(check_block(markup, "A1"))[0] == "video/webm", "AC2: A1's run.webm, which makes the boundary exact, isn't embedded"
     for n in range(5):
         assert video_source(check_block(markup, f"W{n}")) == ("video/webm", bytes([n + 1]) * sizes[n]), f"AC2: video {n} isn't embedded whole"
     past = check_block(markup, "W5")
@@ -1410,6 +1411,19 @@ def videos_have_a_budget_apart_from_text_and_images(base):
     assert 'src="file://' in over, "AC2: the linked video lost its file:// player"
     after = check_block(markup, "W7")
     assert "LOG AFTER THE VIDEOS" in after and "data:image/png;base64," in after, "AC2: the videos pushed a log or an image out of the page"
+
+
+def a_video_that_grows_after_it_was_measured_stays_within_the_video_total(base):
+    loader = importlib.machinery.SourceFileLoader("decision_report_growth", os.path.join(KIT, "bin", "decision-report"))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    page = module.Page(base)
+    page.video_embedded = module.VIDEO_TOTAL_LIMIT - 10
+    grown = os.path.join(base, "grown.webm")
+    put(grown, b"\x1aE\xdf\xa3" * 250)
+    uri, tone, why = page.video_uri(grown, 1, "video/webm")  # measured at 1 byte, 1000 bytes by the time it is read
+    assert uri is None and tone == "linked" and "past the 20 MB of video" in why, (tone, why)
+    assert page.video_embedded == module.VIDEO_TOTAL_LIMIT - 10, "AC2: a video read past the total was charged to it"
 
 
 def an_unreadable_video_keeps_its_player_and_says_why(base):
@@ -1477,6 +1491,7 @@ def a_log_and_its_video_show_as_tabs_log_first_unless_passed(base):
         assert len(radio_names) == 1 and not radio_names & names, (name, radio_names, names)
         names |= radio_names
         assert "<video controls" in fieldset and f"{name}.webm" in fieldset, fieldset[:600]
+        assert video_source(fieldset) == ("video/webm", b"\x1aE\xdf\xa3 not really a video"), f"AC1: {name}'s video tab isn't embedded"
         assert '<pre class="out tail">' in fieldset and "PASS the line" in fieldset, "the Log tab doesn't hold the log"
         steps = re.search(r"<dt>Steps</dt><dd>(.*?)</dd>", block, re.S).group(1)
         assert f"step: run {name}" in text(steps), steps
@@ -6212,7 +6227,7 @@ TESTS = kit_home.selected((writes_the_page_with_its_csp_and_prints_its_path, bou
                      a_failure_is_never_folded_away, the_review_line_names_a_skipped_reviewer, the_tests_line_counts_each_level,
                      levels_come_from_the_level_column, levels_fall_back_to_test_types, a_check_opens_to_steps_expected_actual_evidence,
                      a_long_log_shows_its_tail, a_check_proving_many_criteria_counts_them, a_video_plays_inline, a_video_the_notes_name_is_embedded, videos_have_a_budget_apart_from_text_and_images,
-                     an_unreadable_video_keeps_its_player_and_says_why, a_suite_output_lists_its_tests, the_review_shows_each_lens,
+                     an_unreadable_video_keeps_its_player_and_says_why, a_video_that_grows_after_it_was_measured_stays_within_the_video_total, a_suite_output_lists_its_tests, the_review_shows_each_lens,
                      a_review_without_lenses_says_not_recorded, merge_and_ship_reads_ship_md, a_partial_or_missing_ship_md,
                      reports_are_annexes_without_built_from, the_skills_ask_for_the_new_formats,
                      runner_lines_take_linear_time, hostile_text_in_the_new_parts_renders_inert,
