@@ -31,7 +31,9 @@ to it, and it never calls gh.
   decision-report <page> <evidence dir>    run by `reports html`, which passes both paths; prints the page's path
 
 The page runs no script and loads nothing from the network. Of the files the reports name, it reads only those inside
-the evidence directory, and embeds text up to 200 KB (head and tail kept), images up to 2 MB, 20 MB in all; the rest is linked by file:// path.
+the evidence directory, and embeds text up to 200 KB (head and tail kept), images up to 2 MB, 20 MB of text and images
+in all, and .webm and .mp4 videos up to 4 MB, 20 MB of video in all, apart from that total; the rest is linked by
+file:// path (past a limit, with the reason), and a .webm or .mp4 past a limit keeps its file:// player.
 Besides the reports, the change page reads the repository's ship.md under ~/.agents/repos and the review's lenses.md, bounded as a report is,
 and the last 2 MB of the kit's logs/quality.jsonl for the signals `quality-log pr` recorded for the PR.
 It is written to a temporary file and renamed into place; when generation fails, the page is removed and the error
@@ -100,7 +102,7 @@ triage = load("triage", os.path.join(HERE, "triage"))
 quality_log_cli = load("quality_log_cli", os.path.join(HERE, "quality-log"))
 ci_wait.GH_TIMEOUT = GH_TIMEOUT = 20
 
-CSP = "default-src 'none'; img-src file: data:; media-src file:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+CSP = "default-src 'none'; img-src file: data:; media-src file: data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
 TEXT_LIMIT = 200 * 1024
 CRITERION_WORDS = 12
 LABEL_CHARS = 120  # a chip's name or a criterion's label, repeated wherever a matrix names it: its full text is in its own block
@@ -108,6 +110,8 @@ NAMED_CHECKS = 2
 NAMED_CRITERIA = 2
 IMAGE_LIMIT = 2 * 1024 * 1024
 TOTAL_LIMIT = 20 * 1024 * 1024
+VIDEO_LIMIT = 4 * 1024 * 1024
+VIDEO_TOTAL_LIMIT = 20 * 1024 * 1024  # apart from TOTAL_LIMIT: a video must never push a log or an image out of the page
 REPORT_LIMIT = review_stamp.REPORT_LIMIT
 IMAGES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp"}
 IMAGE_AND_VIDEO = tuple(IMAGES) + (".svg", ".webm", ".mp4", ".mov")
@@ -597,6 +601,7 @@ class Page:
         self.evidence = evidence
         self.root = os.path.realpath(evidence)
         self.embedded = 0
+        self.video_embedded = 0
         self.scenes = 0
         self.id_counts = {}
         self.scene_css = []
@@ -668,9 +673,12 @@ class Page:
             self.shown[real] = block_id
             replay = (f'<p class="meta">A replay of {esc(os.path.splitext(os.path.basename(real))[0])}.txt, recorded after the '
                       'check ran in full: not a live recording.</p>' if is_replay(real) else "")
+            uri, tone, why = self.video_uri(real, size, PLAYABLE[ext])
+            source = uri or esc(file_href(real))
+            reason = f' {state(tone, "dim" if tone == "linked" else "need")} {why}' if uri is None else ""
             return (f'<div class="file video" id="{block_id}">{replay}<video controls preload="metadata" aria-label="{esc(os.path.basename(real))}">'
-                    f'<source src="{esc(file_href(real))}" type="{PLAYABLE[ext]}">{link}</video>'
-                    f'<p class="name">{link} <span class="size">{size} bytes</span></p></div>')
+                    f'<source src="{source}" type="{PLAYABLE[ext]}">{link}</video>'
+                    f'<p class="name">{link} <span class="size">{size} bytes</span>{reason}</p></div>')
         if ext in VIDEOS:
             return f'<div class="file" id="{block_id}">{link} {state("linked", "dim")} video, {size} bytes</div>'
         if ext in IMAGES or is_svg:
@@ -685,7 +693,7 @@ class Page:
     def image_uri(self, real, size):
         """(the image as a data: URI, charged to the total, None, None), or (None, a state word, why): one bad image costs only itself."""
         if size > IMAGE_LIMIT or self.embedded + size > TOTAL_LIMIT:
-            return None, "linked", ("over 2 MB" if size > IMAGE_LIMIT else "past the 20 MB embedded in total") + f", {size} bytes"
+            return None, "linked", ("over 2 MB" if size > IMAGE_LIMIT else "past the 20 MB of text and images embedded") + f", {size} bytes"
         try:
             with open(real, "rb") as fh:
                 data = fh.read(IMAGE_LIMIT + 1)
@@ -700,6 +708,27 @@ class Page:
                 return None, "not shown", "its own animation can't be stopped"
         self.embedded += len(data)
         return f"data:{IMAGES.get(ext, SVG_TYPE)};base64,{base64.b64encode(data).decode()}", None, None
+
+    def video_uri(self, real, size, mime):
+        """(the video as a data: URI, charged to the video total, None, None), or (None, a state word, why): one bad video costs only itself."""
+        def past_a_limit(size):
+            if size > VIDEO_LIMIT:
+                return f"over 4 MB, {size} bytes"
+            if self.video_embedded + size > VIDEO_TOTAL_LIMIT:
+                return f"past the 20 MB of video, {size} bytes"
+            return None
+
+        if why := past_a_limit(size):
+            return None, "linked", why
+        try:
+            with open(real, "rb") as fh:
+                data = fh.read(VIDEO_LIMIT + 1)
+        except OSError as error:
+            return None, "unreadable", esc(error.strerror or str(error))
+        if why := past_a_limit(len(data)):  # a recording replaced since it was measured
+            return None, "linked", why
+        self.video_embedded += len(data)
+        return f"data:{mime};base64,{base64.b64encode(data).decode()}", None, None
 
     def scene_figure(self, label, target):
         """A scene file the notes name: compiled into a player, or, when refused, its captions and why. One bad scene costs only itself."""
@@ -718,7 +747,7 @@ class Page:
                 raise SceneRefused(f"past the {SCENE_PAGE_LIMIT} scenes a page shows")
             player, keyframes = self.scene_player(scene)
             if not self.charge(player, keyframes):
-                raise SceneRefused("past the 20 MB embedded in total")
+                raise SceneRefused("past the 20 MB of text and images embedded")
         except OSError as error:
             return self.scene_refused(label, target, f'{state("unreadable", "need")} {esc(error.strerror or str(error))}')
         except SceneRefused as refusal:
@@ -813,7 +842,7 @@ class Page:
             return f'<div class="file" id="{block_id}">{link} {state("linked", "dim")} binary, {size} bytes</div>'
         if self.embedded + len(head) + len(tail) > TOTAL_LIMIT:
             self.past.add(real)
-            return f'<div class="file" id="{block_id}">{link} {state("linked", "dim")} past the 20 MB embedded in total</div>'
+            return f'<div class="file" id="{block_id}">{link} {state("linked", "dim")} past the 20 MB of text and images embedded</div>'
         self.embedded += len(head) + len(tail)
         self.shown[real] = block_id
         body = head.decode(errors="replace").replace("\r\n", "\n")
@@ -2140,7 +2169,7 @@ def check_blocks(c):
         observed = page.inline(row["observed"])
         actual = page.inline(row["detail"]) if row["detail"] else result_look("check actual", row["result"])[1] or ("" if observed else not_recorded_word())
         steps_html = ("<ol>" + "".join(f"<li>{esc(step)}</li>" for step in steps) + "</ol>" if steps else
-                      state("linked", "dim") + " past the 20 MB embedded in total: the steps and results are in the evidence below"
+                      state("linked", "dim") + " past the 20 MB of text and images embedded: the steps and results are in the evidence below"
                       if over else not_recorded_word())
         row["block"] = (
             f'<details class="check"{"" if row["result"] == "PASS" else " open"}><summary>'
@@ -3068,7 +3097,7 @@ def report_annexes(c):
             body = (f'<p class="absent">{state("not recorded", "dim")} {esc(MAKERS[kind])}</p>' if not why or why.startswith("no report")
                     else unavailable(why.replace(path, "the file")))
         elif not page.charge(text):
-            body = f'<p>{state("linked", "dim")} past the 20 MB embedded in total: <a href="{esc(file_href(path))}">{esc(os.path.basename(path))}</a></p>'
+            body = f'<p>{state("linked", "dim")} past the 20 MB of text and images embedded: <a href="{esc(file_href(path))}">{esc(os.path.basename(path))}</a></p>'
         else:
             body = page.markdown(text, f"annex-{kind}", top=3)
         out += (f'<details class="annex"><summary>{label} <code>{esc(path)}</code></summary>'
@@ -3359,7 +3388,7 @@ def build_investigation(page_path, page, off, phases_error, paths, texts, whys):
     crits = ["; ".join(esc(labels[n]) for n in row["acs"]) or esc(shortened(plain(row["ac"]))) for row in rows]
     map_html = finding_map(rows, labels)
     if not page.charge(map_html, *crits):  # one finding can name criteria by the thousand: the report holds them all
-        map_html = f'<p>{state("linked", "dim")} the criteria the findings answer are past the 20 MB embedded in total: see the validation report</p>'
+        map_html = f'<p>{state("linked", "dim")} the criteria the findings answer are past the 20 MB of text and images embedded: see the validation report</p>'
         crits = ["; ".join(f"criterion {n}" for n in row["acs"]) or esc(shortened(plain(row["ac"]))) for row in rows]
     blocks = []
     for row, crit in zip(rows, crits):
@@ -3429,7 +3458,7 @@ def build_investigation(page_path, page, off, phases_error, paths, texts, whys):
             body = (f'<p class="absent">{state("not recorded", "dim")}</p>' if not why or why.startswith("no report")
                     else unavailable(why.replace(path, "the file")))
         elif not page.charge(text):
-            body = f'<p>{state("linked", "dim")} past the 20 MB embedded in total: <a href="{esc(file_href(path))}">{esc(os.path.basename(path))}</a></p>'
+            body = f'<p>{state("linked", "dim")} past the 20 MB of text and images embedded: <a href="{esc(file_href(path))}">{esc(os.path.basename(path))}</a></p>'
         else:
             body = page.markdown(text, f"annex-{kind}", top=3)
         reports += (f'<details class="annex"><summary>{label} <code>{esc(path)}</code></summary><div class="annex-body" id="annex-{kind}">'

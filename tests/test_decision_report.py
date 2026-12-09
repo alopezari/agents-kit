@@ -39,7 +39,7 @@ def make_own_home():
 
 
 REPORTS = os.path.join(KIT, "bin", "reports")
-CSP = ("default-src 'none'; img-src file: data:; media-src file:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'")
+CSP = ("default-src 'none'; img-src file: data:; media-src file: data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'")
 CHANGE_PARTS = ["problem", "fix", "testing", "review", "limits", "decide"]
 PNG = (b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89"
        b"\x00\x00\x00\rIDATx\x9cc\xf8\x0f\x00\x00\x01\x01\x00\x05\x18\xd8N\x00\x00\x00\x00IEND\xaeB`\x82")
@@ -1338,9 +1338,17 @@ def a_long_log_shows_its_tail(base):
     assert "row 003500" not in big and len(big) < 250_000
 
 
+def video_source(block):
+    """(the type, the bytes) of the first <source> of a block's video, read from its data: URI."""
+    found = re.search(r'<source src="data:(video/[a-z0-9]+);base64,([A-Za-z0-9+/=]*)" type="\1">', block)
+    assert found, block[:600]
+    return found.group(1), base64.b64decode(found.group(2))
+
+
 def a_video_plays_inline(base):
     repo, evidence = full_branch(base)
-    put(os.path.join(evidence, 'v"<b>.mp4'), b"\0\0\0 ftypisom not really")
+    hostile_bytes = b"\0\0\0 ftypisom not really"
+    put(os.path.join(evidence, 'v"<b>.mp4'), hostile_bytes)
     put(os.path.join(base, "outside.webm"), b"\x1aE\xdf\xa3")
     add_rows(repo, f'| V1 | AC1 | a hostile name | + | a video | PASS | [v]({evidence}/v"<b>.mp4) |\n'
                    f"| V2 | AC1 | a video outside | + | not read | PASS | [v]({base}/outside.webm) |\n")
@@ -1349,16 +1357,89 @@ def a_video_plays_inline(base):
     block = check_block(markup, "A1")
     video = re.search(r"<video controls[^>]*>(.*?)</video>", block, re.S)
     assert video, "AC3: the .webm isn't a video"
-    assert f'<source src="file://{real}/run.webm" type="video/webm">' in video.group(1), video.group(1)
+    assert video_source(video.group(1)) == ("video/webm", b"\x1aE\xdf\xa3 not really a video"), "AC1: the source isn't the file's bytes"
+    assert "file://" + real + "/run.webm\" type" not in video.group(1), "AC1: the file:// source stayed beside the embedded one"
     assert f'href="file://{real}/run.webm"' in video.group(1), "AC3: no link inside the video as its fallback"
+    assert f'<p class="name"><a href="file://{real}/run.webm"' in block, "AC1: the name line lost its link"
     assert '<video controls preload="metadata" aria-label="run.webm">' in block, "the video has no accessible name"
     hostile = check_block(markup, "V1")
-    assert f'src="file://{real}/v%22%3Cb%3E.mp4" type="video/mp4"' in hostile, hostile[:800]
+    assert video_source(hostile) == ("video/mp4", hostile_bytes), hostile[:800]
+    assert f'href="file://{real}/v%22%3Cb%3E.mp4"' in hostile, hostile[:800]
     assert "<b>" not in hostile, hostile[:800]
     assert 'aria-label="v&quot;&lt;b&gt;.mp4"' in hostile, hostile[:800]
     outside = check_block(markup, "V2")
     assert "<video" not in outside and "not read" in text(outside), outside[:800]
 
+
+
+def a_video_the_notes_name_is_embedded(base):
+    notes = VERBOSE_NOTES.replace("![after](after.png)", "![after](after.png) The clip is [here](clip.webm).")
+    repo, evidence = investigation_branch(base, notes=notes, rows=VERBOSE_ROWS)
+    put(os.path.join(evidence, "after.png"), PNG)
+    put(os.path.join(evidence, "clip.webm"), b"\x1aE\xdf\xa3 the notes' clip")
+    _, markup = generate(repo, base)
+    more = element(markup, "answer-more")
+    assert video_source(more) == ("video/webm", b"\x1aE\xdf\xa3 the notes' clip"), "AC1: the video the notes name isn't embedded"
+    assert f'href="file://{urllib.parse.quote(os.path.realpath(evidence))}/clip.webm"' in more, "AC1: the notes' video lost its link"
+
+
+def videos_have_a_budget_apart_from_text_and_images(base):
+    repo, evidence = full_branch(base)
+    four_mb = 4 * 1024 * 1024
+    names = [f"big{n}.webm" for n in range(5)]
+    sizes = [four_mb] * 4 + [four_mb - os.path.getsize(os.path.join(evidence, "run.webm"))]  # A1's run.webm comes first: with it, exactly 20 MB
+    for n, (name, size) in enumerate(zip(names, sizes)):
+        put(os.path.join(evidence, name), bytes([n + 1]) * size)
+    put(os.path.join(evidence, "one-more.webm"), b"\x1aE\xdf\xa3 one byte past")
+    put(os.path.join(evidence, "huge.webm"), b"\x01" * (four_mb + 1))
+    output(evidence, "after.txt", "make after", "LOG AFTER THE VIDEOS\n", repo, working_tree(repo))
+    put(os.path.join(evidence, "after.png"), PNG)
+    rows = "".join(f"| W{n} | AC1 | video {n} | + | a video | PASS | [v]({evidence}/{name}) |\n" for n, name in enumerate(names))
+    rows += (f"| W5 | AC1 | past the video total | + | linked | PASS | [v]({evidence}/one-more.webm) |\n"
+             f"| W6 | AC1 | over the video limit | + | linked | PASS | [v]({evidence}/huge.webm) |\n"
+             f"| W7 | AC1 | after the videos | + | both shown | PASS | [log]({evidence}/after.txt) [img]({evidence}/after.png) |\n")
+    add_rows(repo, rows)
+    _, markup = generate(repo, base)
+    assert video_source(check_block(markup, "A1"))[0] == "video/webm", "AC2: A1's run.webm, which makes the boundary exact, isn't embedded"
+    for n in range(5):
+        assert video_source(check_block(markup, f"W{n}")) == ("video/webm", bytes([n + 1]) * sizes[n]), f"AC2: video {n} isn't embedded whole"
+    past = check_block(markup, "W5")
+    assert "data:video" not in past and "past the 20 MB of video" in text(past), text(past)[:400]
+    assert 'src="file://' in past and "/one-more.webm" in past, "AC2: the linked video lost its file:// player"
+    over = check_block(markup, "W6")
+    assert "data:video" not in over and "over 4 MB" in text(over), text(over)[:400]
+    assert 'src="file://' in over, "AC2: the linked video lost its file:// player"
+    after = check_block(markup, "W7")
+    assert "LOG AFTER THE VIDEOS" in after and "data:image/png;base64," in after, "AC2: the videos pushed a log or an image out of the page"
+
+
+def a_video_that_grows_after_it_was_measured_stays_within_the_video_total(base):
+    loader = importlib.machinery.SourceFileLoader("decision_report_growth", os.path.join(KIT, "bin", "decision-report"))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    page = module.Page(base)
+    page.video_embedded = module.VIDEO_TOTAL_LIMIT - 10
+    grown = os.path.join(base, "grown.webm")
+    put(grown, b"\x1aE\xdf\xa3" * 250)
+    uri, tone, why = page.video_uri(grown, 1, "video/webm")  # measured at 1 byte, 1000 bytes by the time it is read
+    assert uri is None and tone == "linked" and "past the 20 MB of video" in why, (tone, why)
+    assert page.video_embedded == module.VIDEO_TOTAL_LIMIT - 10, "AC2: a video read past the total was charged to it"
+
+
+def an_unreadable_video_keeps_its_player_and_says_why(base):
+    repo, evidence = full_branch(base)
+    put(os.path.join(evidence, "locked.webm"), b"\x1aE\xdf\xa3 locked")
+    add_rows(repo, f"| L1 | AC1 | locked | + | a player | PASS | [v]({evidence}/locked.webm) |\n")
+    os.chmod(os.path.join(evidence, "locked.webm"), 0)
+    try:
+        _, markup = generate(repo, base)
+    finally:
+        os.chmod(os.path.join(evidence, "locked.webm"), 0o644)
+    locked = check_block(markup, "L1")
+    real = urllib.parse.quote(os.path.realpath(evidence))
+    assert "data:video" not in locked and f'<source src="file://{real}/locked.webm" type="video/webm">' in locked, locked[:600]
+    assert "unreadable" in text(locked) and "Permission denied" in text(locked), text(locked)[:400]
+    assert "data:video/webm;base64," in check_block(markup, "A1"), "AC3: the other videos weren't embedded"
 
 
 def tab_group(block):
@@ -1410,6 +1491,7 @@ def a_log_and_its_video_show_as_tabs_log_first_unless_passed(base):
         assert len(radio_names) == 1 and not radio_names & names, (name, radio_names, names)
         names |= radio_names
         assert "<video controls" in fieldset and f"{name}.webm" in fieldset, fieldset[:600]
+        assert video_source(fieldset) == ("video/webm", b"\x1aE\xdf\xa3 not really a video"), f"AC1: {name}'s video tab isn't embedded"
         assert '<pre class="out tail">' in fieldset and "PASS the line" in fieldset, "the Log tab doesn't hold the log"
         steps = re.search(r"<dt>Steps</dt><dd>(.*?)</dd>", block, re.S).group(1)
         assert f"step: run {name}" in text(steps), steps
@@ -6144,7 +6226,8 @@ TESTS = kit_home.selected((writes_the_page_with_its_csp_and_prints_its_path, bou
                      the_summary_comes_first_in_order, the_summary_falls_back_to_the_spec_and_pr_body, the_three_lists_hold_their_items,
                      a_failure_is_never_folded_away, the_review_line_names_a_skipped_reviewer, the_tests_line_counts_each_level,
                      levels_come_from_the_level_column, levels_fall_back_to_test_types, a_check_opens_to_steps_expected_actual_evidence,
-                     a_long_log_shows_its_tail, a_check_proving_many_criteria_counts_them, a_video_plays_inline, a_suite_output_lists_its_tests, the_review_shows_each_lens,
+                     a_long_log_shows_its_tail, a_check_proving_many_criteria_counts_them, a_video_plays_inline, a_video_the_notes_name_is_embedded, videos_have_a_budget_apart_from_text_and_images,
+                     an_unreadable_video_keeps_its_player_and_says_why, a_video_that_grows_after_it_was_measured_stays_within_the_video_total, a_suite_output_lists_its_tests, the_review_shows_each_lens,
                      a_review_without_lenses_says_not_recorded, merge_and_ship_reads_ship_md, a_partial_or_missing_ship_md,
                      reports_are_annexes_without_built_from, the_skills_ask_for_the_new_formats,
                      runner_lines_take_linear_time, hostile_text_in_the_new_parts_renders_inert,
