@@ -349,7 +349,23 @@ def names_the_phases_the_user_switched_off(base):
         write(repo, "checks-guide", "# Checks guide\n\n## After the merge\n\n### P1. Backfill\n")
         assert "P1" not in section().stdout, "nor the checks guide validate wrote before it was switched off"
         switch("phase off claude-review global")
-        assert "Claude-review" not in section().stdout, "Codex reviewed this Claude Code change: nothing was skipped"
+        assert "Claude-review" not in section().stdout, "support is antigravity: the claude-review switch skips nothing"
+        done = subprocess.run(["python3", os.path.join(KIT, "hooks", "prompt_approvals.py")], cwd=repo,
+                              input=json.dumps({"prompt": "role support claude-code", "session_id": "pr-validation", "cwd": repo}),
+                              capture_output=True, text=True)
+        assert "support role" in done.stdout, done.stdout + done.stderr
+        assert "- Claude-review: skipped by the user (global)." in section().stdout, "support is claude-code: the switch skips it"
+        done = subprocess.run(["python3", os.path.join(KIT, "hooks", "prompt_approvals.py")], cwd=repo,
+                              input=json.dumps({"prompt": "role support default", "session_id": "pr-validation", "cwd": repo}),
+                              capture_output=True, text=True)
+        assert "Claude-review" not in section().stdout, "support is antigravity again: the switch skips nothing"
+        roles = os.path.join(os.path.expanduser("~/.agents"), "approvals", "phases", "roles", "global.json")
+        os.makedirs(os.path.dirname(roles), exist_ok=True)
+        with open(roles, "w") as fh:
+            fh.write("{not json")
+        out = section()
+        assert out.returncode == 0 and "- Claude-review: skipped by the user (global)." in out.stdout, "roles unreadable: listed, not hidden"
+        os.remove(roles)
         write(repo, "review", "Fixed:     x — a.py:1\nNot run:   cross-model, codex-review switched off by the user — /tmp/x\n")
         switch("phase on self-review")
         out = section().stdout

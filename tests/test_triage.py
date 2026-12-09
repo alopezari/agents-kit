@@ -285,7 +285,8 @@ for case, text, expected in [
         fail |= not ok
         print(f"{'ok  ' if ok else 'FAIL'} --lens-briefs fails on {case}: exit {out.returncode}, {out.stderr.strip()}")
 
-# The user's second-model switch takes the cross-model pass out of triage's answer; the rest of the review stays.
+# The user's second-model switch takes the cross-model pass out of triage's answer; the rest of the review stays. So do
+# codex-review and claude-review, only while support is the harness they name; the answer names the support role.
 with tempfile.TemporaryDirectory(prefix="agents-test-triage-") as home, \
         tempfile.TemporaryDirectory(prefix="agents-test-triage-") as repo:
     subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
@@ -293,79 +294,82 @@ with tempfile.TemporaryDirectory(prefix="agents-test-triage-") as home, \
     subprocess.run("git add -A && git -c user.name=t -c user.email=t@t commit -qm base", shell=True, cwd=repo, check=True)
     open(os.path.join(repo, "app.py"), "w").write("x = 2\n" * 120)
     env = {**os.environ, "HOME": home}
+    store = os.path.join(home, ".agents", "approvals", "phases")
 
     def switch(*args):
         subprocess.run(["python3", os.path.expanduser("~/.agents/hooks/phase_switches.py"), "set", *args], cwd=repo,
                        check=True, capture_output=True, env=env)
 
-    def cross_model(harness=None):
-        run_env = env
-        if harness is not None:  # "" leaves triage nothing to tell the harness by; a dict sets the variables it names
-            run_env = {k: v for k, v in env.items() if k not in ("AGENTS_HARNESS", "CODEX_THREAD_ID", "CLAUDECODE")}
-            run_env.update(harness if isinstance(harness, dict) else {"AGENTS_HARNESS": harness} if harness else {})
+    def triage_json(harness=None):
+        run_env = {k: v for k, v in env.items() if k not in ("AGENTS_HARNESS", "CODEX_THREAD_ID", "CLAUDECODE")}
+        run_env.update({"AGENTS_HARNESS": harness} if harness else {})
         out = subprocess.run([TRIAGE, "--json"], cwd=repo, capture_output=True, text=True, env=run_env)
-        return json.loads(out.stdout)["cross_model"] if out.returncode == 0 else out.stderr.strip()[-200:]
+        return json.loads(out.stdout) if out.returncode == 0 else {"cross_model": out.stderr.strip()[-200:], "support": "?"}
+
+    def cross_model(harness=None):
+        return triage_json(harness)["cross_model"]
+
+    def check(got, expected, case):
+        global fail
+        ok = got == expected
+        fail |= not ok
+        print(f"{'ok  ' if ok else 'FAIL'} cross-model, {case}: {got}" + ("" if ok else f" (expected {expected})"))
     usual = cross_model()
+    share = usual.split(" via ")[0]
+    ok = share in ("correctness", "per lens") and usual == f"{share} via antigravity:gemini-4-neon-high"
+    ok &= triage_json()["support"] == {"harness": "antigravity", "model": "gemini-4-neon-high", "effort": None,
+                                        "scope": "default"}
+    fail |= not ok
+    print(f"{'ok  ' if ok else 'FAIL'} cross-model names the default support role, and --json gives it: {usual}")
     for args, expected, case in ((("off", "second-model", "repo"), "none (second-model switched off)", "off for the repo"),
                                  (("on", "second-model", "branch"), usual, "on for the branch, over the repo's off"),
                                  (("off", "review", "global"), usual, "another phase off")):
         switch(*args)
-        got = cross_model()
-        ok = got == expected and usual in ("none", "correctness", "per lens")
-        fail |= not ok
-        print(f"{'ok  ' if ok else 'FAIL'} cross-model, second-model {case}: {got} (usual: {usual})")
+        check(cross_model(), expected, f"second-model {case}")
     switch("off", "second-model", "branch")
     text = subprocess.run([TRIAGE], cwd=repo, capture_output=True, text=True, env=env).stdout
     ok = "; cross-model: none (second-model switched off))" in text.splitlines()[0]
     fail |= not ok
     print(f"{'ok  ' if ok else 'FAIL'} the text output names it too: {text.splitlines()[0]}")
-    # A reviewer's own switch: Claude reviews a Codex session, Codex a Claude Code one.
     switch("on", "second-model", "branch")
+    # An alias switches the reading off only while support is its harness, whatever harness runs the session.
     switch("off", "claude-review", "global")
-    for harness, expected in (("codex", "none (claude-review switched off)"), ("claude-code", usual),
-                              ("", f"{usual} (unless the reviewer is off: claude-review)")):
-        got = cross_model(harness)
-        ok = got == expected
-        fail |= not ok
-        print(f"{'ok  ' if ok else 'FAIL'} cross-model, claude-review off, harness {harness or 'unknown'}: {got}")
-    for variables, expected, case in (({"CODEX_THREAD_ID": "t", "CLAUDECODE": "1"}, "none (claude-review switched off)",
-                                       "a Codex run started from Claude Code"),
-                                      ({"CLAUDECODE": "1"}, usual, "Claude Code by CLAUDECODE"),
-                                      ({"CODEX_THREAD_ID": "t"}, "none (claude-review switched off)", "Codex by CODEX_THREAD_ID"),
-                                      ({"AGENTS_HARNESS": "claude-code", "CODEX_THREAD_ID": "t"}, usual,
-                                       "AGENTS_HARNESS over CODEX_THREAD_ID"),
-                                      ({"AGENTS_HARNESS": "cursor"}, f"{usual} (unless the reviewer is off: claude-review)",
-                                       "a harness triage doesn't know")):
-        got = cross_model(variables)
-        ok = got == expected
-        fail |= not ok
-        print(f"{'ok  ' if ok else 'FAIL'} cross-model, claude-review off, {case}: {got}")
-    switch("off", "codex-review", "global")
-    got = cross_model("")
-    ok = got == "none (claude-review, codex-review switched off)"
-    fail |= not ok
-    print(f"{'ok  ' if ok else 'FAIL'} both reviewers off, harness unknown: {got}")
-    switch("on", "codex-review", "global")
-    switch("off", "second-model", "branch")
-    got = cross_model("codex")
-    ok = got == "none (second-model switched off)"
-    fail |= not ok
-    print(f"{'ok  ' if ok else 'FAIL'} second-model off names itself over the reviewer's own off: {got}")
+    for harness in ("codex", "claude-code", None):
+        check(cross_model(harness), usual, f"claude-review off while support is antigravity, session {harness}")
+    switch("role", "support", "claude-code", "global")
+    for harness in ("codex", "claude-code", None):
+        check(cross_model(harness), "none (claude-review switched off)", f"claude-review off, support claude-code, session {harness}")
     switch("on", "claude-review", "global")
-    switch("on", "second-model", "branch")
+    check(cross_model(), f"{share} via claude-code:opus:medium", "support claude-code, nothing off")
     switch("off", "codex-review", "repo")
-    for harness, expected in (("claude-code", "none (codex-review switched off)"), ("codex", usual)):
-        got = cross_model(harness)
-        ok = got == expected
-        fail |= not ok
-        print(f"{'ok  ' if ok else 'FAIL'} cross-model, codex-review off, harness {harness}: {got}")
-    switch("on", "codex-review", "repo")
-    with open(os.path.join(home, ".agents", "approvals", "phases", "global.json"), "w") as f:
+    check(cross_model(), f"{share} via claude-code:opus:medium", "codex-review off while support is claude-code")
+    switch("role", "support", "codex", "repo")
+    check(cross_model(), "none (codex-review switched off)", "codex-review off, support codex for the repo")
+    switch("off", "second-model", "branch")
+    check(cross_model(), "none (second-model, codex-review switched off)", "both switches that apply named")
+    for args in (("on", "second-model", "branch"), ("on", "codex-review", "repo"), ("role", "support", "default", "repo"),
+                 ("role", "support", "default", "global")):
+        switch(*args)
+    check(cross_model(), usual, "back to the defaults")
+    with open(os.path.join(store, "global.json"), "w") as f:
         f.write("not json")
-    got = cross_model()
-    ok = got.startswith(f"{usual} (Couldn't read the phase switches") and got.endswith("tell the user)")
+    got = triage_json()
+    ok = got["cross_model"].startswith(f"{share} (Couldn't read the phase switches") and got["cross_model"].endswith("tell the user)")
+    fail |= not ok or got["support"] is not None
+    print(f"{'ok  ' if ok and got['support'] is None else 'FAIL'} an unreadable switch store keeps the usual share and says why: {got['cross_model']}")
+    os.remove(os.path.join(store, "global.json"))
+    os.makedirs(os.path.join(store, "roles"), exist_ok=True)
+    with open(os.path.join(store, "roles", "global.json"), "w") as f:
+        f.write("not json")
+    got = triage_json()
+    ok = got["cross_model"].startswith(f"{share} (Couldn't read the roles") and got["cross_model"].endswith("tell the user)")
+    fail |= not ok or got["support"] is not None
+    print(f"{'ok  ' if ok and got['support'] is None else 'FAIL'} an unreadable roles store keeps the usual share and says why: {got['cross_model']}")
+    switch("off", "codex-review", "branch")
+    got = triage_json()
+    ok = got["cross_model"].startswith("none (codex-review switched off; Couldn't read the roles") and got["cross_model"].endswith("tell the user)")
     fail |= not ok
-    print(f"{'ok  ' if ok else 'FAIL'} an unreadable switch store keeps the usual cross-model pass and says why: {got}")
+    print(f"{'ok  ' if ok else 'FAIL'} an alias off with the roles unreadable still says the roles are unreadable: {got['cross_model']}")
 
 # bundle.sh: the cross-model prompt carries the severities, the bug-class rule, the repo's review guide and the findings
 # an earlier round decided. Its HOME holds a kit whose repos/ is the test's own, so the guide is the test's.

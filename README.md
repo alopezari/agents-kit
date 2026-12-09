@@ -2,6 +2,8 @@
 
 One setup for every coding agent you use (Claude Code, Codex): the same instructions, skills, guardrails and checks, whichever harness runs the work. Agents are told to work like a staff engineer, and hooks check that they did: irreversible and outward-facing commands stop and wait for you, every turn that edits code is verified, and a pull request can't be opened until the exact change has been reviewed. You can switch any of those phases off, and back on, for a branch, a repo or everywhere: `phase off verify` as the first line of a message, or `/flow off verify` in Claude Code. `review-rounds 2` the same way sets how many re-checks the review runs after its first pass (1 by default).
 
+The work is split between two roles, each set the same way: `main`, the harness that does the work (Claude Code on opus at medium effort by default), and `support`, the other model family that reads the spec a second time and reviews the change (Antigravity's `agy` on gemini-4-neon-high by default). `role support codex:gpt-6.1-sol:high repo` as the first line of a message, or `/flow role support codex --repo` in Claude Code, names another; `role support default` goes back to the default, and `bin/phase roles` prints both. The skills reach the support role only through `bin/support-run`, which runs its CLI read-only with the prompt on stdin, so no skill names a provider.
+
 **[docs/framework.md](docs/framework.md)** is the full reference: every hook, guard rule, check, skill, tool and scheduled job, with diagrams. It is generated from the code on every commit, so it describes what the kit does now.
 
 macOS only for now (the scheduled jobs use launchd).
@@ -50,7 +52,7 @@ To remove it, `~/.agents/uninstall.sh` lists every link, hook, status line, sche
 
 What it doesn't do, on a new machine:
 
-1. Install or log in to the harnesses (`claude`, `codex`) and `gh`. Install them before running `install.sh`, which only wires the harnesses it finds.
+1. Install or log in to the harnesses (`claude`, `codex`), the support role's CLI (`agy` by default) and `gh`. Install them before running `install.sh`, which only wires the harnesses it finds.
 2. Trust the Codex hooks. Open Codex once and approve them; `install.sh --doctor` warns until you do.
 3. Install harness plugins, other than the kit's own, or MCP servers. Add the ones you use yourself, or keep their setup in a profile.
 
@@ -83,7 +85,7 @@ Claude Code also loads the kit as a plugin, `mods/kit/`, whose [mod](https://cod
 5. **Guarantees go by tier.** A capability that gives Claude Code a stronger guarantee than Codex has records where each fact came from, so the record shows which tier it holds. A record without that provenance counts as the weaker tier.
 6. **It calls the kit's Python instead of reimplementing it**, so one rule never has two implementations that drift apart.
 
-Its `/flow` pane shows where the branch is in the flow, with the phases switched off, and runs verify without a turn; `/flow off <phase> [--repo|--global]` and `/flow on …` switch a phase as the message line does. When a guard blocks an MCP write or a `DROP`/`TRUNCATE` command, the mod asks you in a dialog that shows the call; allowing it, for that call or until your next message, writes the approval your message would have (`bin/approve`), and the objects that write touches stay approved for the session as after a message. A dialog that can't ask says so in the transcript, and an MCP write block in a Claude Code session where the mod didn't start says no dialog will show. `docs/framework.md` lists every capability with its Codex equivalent.
+Its `/flow` pane shows where the branch is in the flow, with the phases switched off, and runs verify without a turn; `/flow off <phase> [--repo|--global]` and `/flow on …` switch a phase, and `/flow role main|support <harness>` sets a role, as the message lines do. When a guard blocks an MCP write or a `DROP`/`TRUNCATE` command, the mod asks you in a dialog that shows the call; allowing it, for that call or until your next message, writes the approval your message would have (`bin/approve`), and the objects that write touches stay approved for the session as after a message. A dialog that can't ask says so in the transcript, and an MCP write block in a Claude Code session where the mod didn't start says no dialog will show. `docs/framework.md` lists every capability with its Codex equivalent.
 
 `install.sh` registers `~/.agents` as the `agents-kit` plugin marketplace and installs `kit@agents-kit`. The plugin loads in place, so a pull reaches it at the next session start or `/reload-plugins`. To work on the mod, run `claude --plugin-dir ~/.agents/mods/kit`, which reloads it on save; `tests/run.sh mods` validates and tests it.
 

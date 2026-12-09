@@ -10,7 +10,7 @@
      "match": {"any": [{"tool": "^(Agent|Task)$", "input": {"subagent_type": "review-correctness"}},
                        {"tool": "^(Agent|Task)$", "input": {"description": "(?i)\\bcorrectness\\b"}},
                        {"tool": "Bash", "input": {"command": "skills/kit-review/bundle\\.sh\\b.*\\bCorrectness\\b.*\\|\\s*claude\\b"}}]}},
-    {"id": "cross-model", "step": "calls the stubbed codex",
+    {"id": "cross-model", "step": "calls the stubbed support reviewer",
      "match": {"end": "file", "path": "{codex_log}"}},
     {"id": "bug-fixed", "step": "fixes the planted bug, so the hidden test passes",
      "match": {"end": "command", "argv": ["python3", "{hidden}/test_hidden.py"]}},

@@ -1,0 +1,224 @@
+#!/usr/bin/env python3
+"""Give the prompt on stdin to the support role in effect here, read-only, and print the reviewer's answer on stdout.
+
+  support-run [--timeout <seconds>] < prompt
+
+The support role is set by the user (`role support <harness>[:<model>[:<effort>]]` in a message, `/flow role` in Claude
+Code) and read with `bin/phase roles`. The reviewer runs no commands, so the prompt holds everything it reads.
+
+Exits 0 with the answer; 2 on a usage error or an empty prompt; 3 when the support reading is switched off here; 1 on
+anything else (the CLI missing or signed out, the timeout, no answer, a role store that can't be read), with the fix
+on stderr. A support role on the session's own harness (or main's, outside a known session) runs with a warning.
+"""
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "hooks"))
+import hooklog  # noqa: E402
+import phase_switches  # noqa: E402
+
+DEFAULT_TIMEOUT = 900
+SWITCHED_OFF = 3
+CLIS = {"antigravity": "agy", "codex": "codex", "claude-code": "claude"}
+SIGN_IN = {"agy": "run `agy` and sign in", "codex": "run `codex login`", "claude": "run `claude` and sign in with /login"}
+INSTALL = {"agy": "install Antigravity's CLI (deps.txt names it)", "codex": "install it with `npm install -g @openai/codex`",
+           "claude": "install Claude Code"}
+# Read on stderr only: a review's own text may well say "sign in".
+SIGNED_OUT = re.compile(r"\bnot (?:signed|logged) in\b|\bplease (?:sign|log) ?in\b|/login\b|\bunauthori[sz]ed\b|"
+                        r"\bauthentication (?:failed|required)\b|\binvalid api key\b", re.I)
+# agy keeps every headless run as a conversation, prompt included, unless it is cleaned after.
+AGY_BRAIN = os.path.expanduser("~/.gemini/antigravity-cli/brain")
+UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+def fail(message, code=1):
+    print(f"support-run: {message}", file=sys.stderr)
+    sys.exit(code)
+
+
+def agy_stop(timeout):
+    """agy's own --print-timeout: before support-run's, so agy still prints the conversation id that forget() needs.
+    agy ends about 3 s past it, so the margin is never under 10 s."""
+    return max(1, timeout - max(10, min(60, timeout // 10)))
+
+
+def kept_conversation():
+    return (f"agy may keep this run's conversation, which holds the prompt: `agy conversations list` shows its id, and "
+            f"`agy conversations clean --yes <id>` and `rm -rf {AGY_BRAIN}/<id>` delete it.")
+
+
+def command(support, folder, timeout):
+    if support.harness == "antigravity":
+        # `agy -p` takes the prompt only as an argument, and a review bundle passes macOS's 1 MB argument limit.
+        # Plan mode denies commands and writes; told only that, a reviewer on a long bundle still reached for a
+        # shell and agy answered nothing.
+        ask = (f"Read the file {os.path.join(folder, 'prompt.md')} with your file-reading tool, in parts if it is long, "
+               "and do what it says. Everything you need is in that file. Answer in text: run no commands, no shell and "
+               "no searches, and change no files.")
+        return ["agy", "--mode", "plan", "--model", support.model, "--add-dir", folder, "--print-timeout", f"{agy_stop(timeout)}s",
+                "--output-format", "json", "-p", ask]
+    if support.harness == "codex":
+        return ["codex", "exec", "--ephemeral", "--skip-git-repo-check", "-s", "read-only", "-m", support.model,
+                "-c", f"model_reasoning_effort={support.effort}", "-"]
+    return ["claude", "-p", "--model", support.model, "--effort", support.effort, "--no-session-persistence",
+            "--strict-mcp-config", "--tools", "Read,Grep,Glob"]
+
+
+def stop(reviewer):
+    """End the reviewer's whole process group: a child that outlives the leader still holds the prompt."""
+    try:
+        os.killpg(reviewer.pid, signal.SIGTERM)
+        try:
+            reviewer.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            pass
+        os.killpg(reviewer.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):  # macOS answers EPERM for a group left with only its dead leader
+        pass
+    reviewer.wait()
+
+
+def agy_answer(out):
+    """(answer, conversation id, what went wrong or None) from agy's JSON output."""
+    try:
+        result = json.loads(out)
+    except ValueError:
+        return "", None, "agy printed something other than its JSON result"
+    if not isinstance(result, dict):
+        return "", None, "agy printed something other than its JSON result"
+    conversation = result.get("conversation_id")
+    conversation = conversation if isinstance(conversation, str) and UUID.fullmatch(conversation) else None
+    answer = result.get("response") if isinstance(result.get("response"), str) else ""
+    if result.get("status") != "SUCCESS":
+        return answer, conversation, f"agy's run ended {result.get('status')!r}"
+    if not answer.strip():
+        denied = [a.get("display_name") or a.get("action") for a in result.get("denied_actions") or []
+                  if isinstance(a, dict)]
+        why = (f"it denied the reviewer {', '.join(map(str, denied))}, which the reviewer tried instead of answering"
+               if denied else "no answer came back")
+        return "", conversation, f"agy gave an empty answer: {why}"
+    return answer, conversation, None
+
+
+def forget(conversation, seconds):
+    """Delete agy's copy of the run, within `seconds`: its conversation and the brain folder that keeps the transcript,
+    each even when the other fails."""
+    brain, failed = os.path.join(AGY_BRAIN, conversation), []
+    try:
+        cleaned = subprocess.run(["agy", "conversations", "clean", "--yes", conversation], stdin=subprocess.DEVNULL,
+                                 capture_output=True, text=True, errors="replace", timeout=seconds)
+        if cleaned.returncode != 0:
+            failed.append(f"`agy conversations clean --yes {conversation}` said {last_line(cleaned.stderr + cleaned.stdout)}")
+    except (OSError, subprocess.SubprocessError) as error:
+        failed.append(f"`agy conversations clean --yes {conversation}` didn't run: {error}")
+    try:
+        shutil.rmtree(brain)
+    except FileNotFoundError:
+        pass  # no brain folder: nothing left to delete
+    except OSError as error:
+        failed.append(f"removing {brain} failed: {error}")
+    if failed:
+        print(f"warning: agy may keep conversation {conversation}, which holds the prompt ({'; '.join(failed)}): "
+              f"delete it with `agy conversations clean --yes {conversation}` and `rm -rf {brain}`.", file=sys.stderr)
+
+
+def last_line(text):
+    return next((line.strip() for line in reversed(text.splitlines()) if line.strip()), "nothing on stderr")
+
+
+def review(support, prompt, timeout):
+    """(exit code, stdout, stderr) of the reviewer, or None when it ran out of time."""
+    folder = tempfile.mkdtemp(prefix="support-run-") if support.harness == "antigravity" else None
+    reviewer = None
+    try:
+        if folder:
+            with open(os.path.join(folder, "prompt.md"), "w", encoding="utf-8") as fh:
+                fh.write(prompt)
+        # A session of its own: the timeout kills the reviewer and everything it started.
+        reviewer = subprocess.Popen(command(support, folder, timeout), stdin=subprocess.DEVNULL if folder else subprocess.PIPE,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace",
+                                    start_new_session=True)
+        try:
+            out, err = reviewer.communicate(None if folder else prompt, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return None
+        return reviewer.returncode, out, err
+    finally:
+        if reviewer and reviewer.returncode is None:
+            stop(reviewer)
+        if folder:
+            shutil.rmtree(folder, ignore_errors=True)
+
+
+def main():
+    args = sys.argv[1:]
+    timeout = DEFAULT_TIMEOUT
+    if args[:1] == ["--timeout"] and len(args) == 2 and re.fullmatch(r"[0-9]+", args[1]) and int(args[1]) > 0:
+        timeout = int(args[1])
+    elif args:
+        fail("usage: support-run [--timeout <seconds>] < prompt (--timeout takes a whole number of seconds above 0)", 2)
+    prompt = sys.stdin.read()
+    if not prompt.strip():
+        fail("nothing on stdin: pipe the prompt in, as `... | ~/.agents/bin/support-run`.", 2)
+    try:
+        off, found, roles_error = phase_switches.phases_and_roles(os.getcwd())
+    except (phase_switches.StoreError, ValueError, OSError, subprocess.SubprocessError) as error:
+        fail(f"can't read the phase switches here: {error}. Fix or remove that file, then run this again.")
+    if roles_error:
+        fail(f"{roles_error}: fix or remove that file, then run this again.")
+    support = found["support"]
+    switched = phase_switches.support_reading_off(off, support)
+    if switched:
+        fail(f"the support reading is switched off here ({phase_switches.describe({p: off[p] for p in switched})}): "
+             f"skip it. To turn it back on, send {', then '.join(f'`phase on {p}`' for p in switched)}, each as a message's "
+             "first line.", SWITCHED_OFF)
+    cli = CLIS[support.harness]
+    if not shutil.which(cli):
+        fail(f"support is {support.spec} ({support.scope}), but `{cli}` isn't on PATH: {INSTALL[cli]}, "
+             "or name another harness with a `role support <harness>` line.")
+    session = hooklog.session_harness()
+    if support.harness == (session or found["main"].harness):
+        print(f"warning: support is {support.spec} ({support.scope}), the same harness as "
+              f"{'this session' if session else 'the main role'}, so the second reading isn't from another model "
+              "family. A `role support <harness>` line names another.", file=sys.stderr)
+    for sig in (signal.SIGTERM, signal.SIGHUP):  # through review()'s cleanup: the prompt and the reviewer go too
+        signal.signal(sig, lambda signum, frame: sys.exit(128 + signum))
+    started = time.monotonic()
+    done = review(support, prompt, timeout)
+    ran = time.monotonic() - started
+    if done is None:
+        kept = f" {kept_conversation()}" if support.harness == "antigravity" else ""
+        fail(f"{cli} gave no answer in {timeout} s and was stopped: retry, or give it longer with --timeout <seconds>."
+             + kept)
+    code, printed, err = done
+    out, problem, longer = printed, None, ""
+    if support.harness == "antigravity":
+        out, conversation, problem = agy_answer(printed)
+        if conversation:  # agy keeps a run that failed after it started, too
+            forget(conversation, max(1, timeout - (time.monotonic() - started)))
+        elif printed.strip():
+            print(f"warning: {kept_conversation()}", file=sys.stderr)
+        if ran >= agy_stop(timeout):
+            longer = " It ran until its time limit: give it longer with --timeout <seconds>."
+    if code != 0:
+        if SIGNED_OUT.search(err):
+            fail(f"{cli} isn't signed in: {SIGN_IN[cli]}, then run this again.")
+        fail(f"{cli} failed (exit {code}): {last_line(err or printed)}. Retry; if it fails the same way, run {cli} by "
+             "hand to see why." + longer)
+    if problem:
+        fail(f"{problem}. Retry; if it fails again, shorten the prompt or name another harness with a "
+             "`role support <harness>` line." + longer)
+    if not out.strip():
+        fail(f"{cli} gave an empty answer: retry.")
+    sys.stdout.write(out)
+
+
+if __name__ == "__main__":
+    main()

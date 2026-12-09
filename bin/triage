@@ -656,10 +656,11 @@ def triage(rng=None):
         elif tier == "standard":
             tests["mutation, light (changed lines)"] = ["standard risk with tests in the diff: at most 5 mutants, at most 5 minutes"]
 
+    cross_model_share, support = cross_model(tier)
     return {"tier": tier, "spec_tier": spec_tier, "diff_tier": diff_tier, "spec_reason": spec_reason, "spec_note": spec_note,
             "budget": BUDGET[tier], "changed_lines": changed_lines, "files": len(files),
             "reasons": reasons, "lenses": lenses, "tests": tests, "skipped": skipped,
-            "cross_model": cross_model(tier), "base": base, "base_why": base_why, "packs": packs, "packs_off": packs_off}
+            "cross_model": cross_model_share, "support": support, "base": base, "base_why": base_why, "packs": packs, "packs_off": packs_off}
 
 
 def spec_risk():
@@ -694,25 +695,24 @@ def branch_base():
 
 
 def cross_model(tier):
+    """(the support reading's share for `tier`, the support role as a dict or None when it can't be read)."""
     # Here, not at the top: the mod registers its lens agents from --lens-briefs, which must not need the hooks.
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "hooks"))
     import phase_switches
-    from hooklog import session_harness
-    off, unreadable = phase_switches.phases_off_or_error(os.getcwd())
-    reviewer = {"codex": "claude-review", "claude-code": "codex-review"}.get(session_harness())
-    reviewers_off = [phase for phase in ("claude-review", "codex-review") if phase in off]
-    if "second-model" in off:
-        return "none (second-model switched off)"
-    if len(reviewers_off) == 2:
-        return f"none ({', '.join(reviewers_off)} switched off)"
-    if reviewer in off:
-        return f"none ({reviewer} switched off)"
     wanted = "per lens" if tier == "high" else ("correctness" if tier == "standard" else "none")
-    if unreadable:
-        return f"{wanted} ({' '.join(unreadable.split())})"  # git's stderr may hold newlines
-    if not reviewer and reviewers_off and wanted != "none":
-        return f"{wanted} (unless the reviewer is off: {', '.join(reviewers_off)})"
-    return wanted
+    try:
+        off, found, roles_error = phase_switches.phases_and_roles(os.getcwd())
+    except (phase_switches.StoreError, OSError, subprocess.SubprocessError, ValueError) as error:
+        # git's stderr may hold newlines
+        return f"{wanted} ({' '.join(str(error).split())}, so every phase counts as on: tell the user)", None
+    support = found and found["support"]
+    switched = phase_switches.support_reading_off(off, support)
+    unknown = roles_error and f"{' '.join(roles_error.split())}, so the support role is unknown: tell the user"
+    if switched:
+        return f"none ({', '.join(switched)} switched off{'; ' + unknown if unknown else ''})", support and support._asdict()
+    if roles_error:
+        return f"{wanted} ({' '.join(roles_error.split())}, so the support role is unknown: tell the user)", None
+    return (wanted if wanted == "none" else f"{wanted} via {support.spec}"), support._asdict()
 
 
 def lens_briefs():

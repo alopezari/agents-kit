@@ -149,7 +149,7 @@ if [ "${1:-}" = "brief" ]; then
   if [ $other_branch = 0 ]; then
     phase="$("$HOME/.agents/bin/phase" --refresh 2>&1)" || phase="unknown (bin/phase failed: ${phase##*$'\n'})"
     echo "phase: $phase"
-    switches="$("$HOME/.agents/bin/phase" switches 2>&1)" || switches="unknown (bin/phase switches failed: $switches)"
+    switches="$("$HOME/.agents/bin/phase" switches)" || switches="unknown (bin/phase switches failed: see its error above)"
     [ -z "$switches" ] || echo "off: $(sed 's/: off (/ (/' <<<"$switches" | paste -sd, - | sed 's/,/, /g')"
   fi
   mode=change notes="$(report_file decision-notes)"
@@ -211,7 +211,7 @@ if [ -d "$evidence" ] && [ -n "$(ls -A "$evidence")" ]; then
   ls -lA "$evidence" | awk 'NR > 1 { size = $5; $1 = $2 = $3 = $4 = $5 = $6 = $7 = $8 = ""; sub(/^ +/, ""); print $0 " (" size " bytes)" }'
 fi
 if [ $other_branch = 0 ]; then
-  switches="$("$HOME/.agents/bin/phase" switches 2>&1)" || switches="unknown (bin/phase switches failed: $switches)"
+  switches="$("$HOME/.agents/bin/phase" switches)" || switches="unknown (bin/phase switches failed: see its error above)"
   [ -z "$switches" ] || { found=1; printf '\n===== phases the user switched off =====\n\n%s\n' "$switches"; }
 fi
 [ $found = 1 ] || echo "No spec or reports yet for this branch (looked in $dir)."

@@ -1,0 +1,10 @@
+#!/bin/bash
+# bin/skill-eval's stand-in for agy, the default support role: logs the call and answers, in agy's JSON, as the codex
+# stub does.
+[ "$1" = conversations ] && exit 0
+echo "agy $*" >> "${SKILL_EVAL_CODEX_LOG:-/dev/null}"
+python3 -c 'import json, sys; print(json.dumps({"conversation_id": "00000000-0000-4000-8000-000000000000", "status": "SUCCESS", "response": sys.stdin.read()}))' <<'ANSWER'
+## Found
+- Important — pricing.py:8 — `percent >= 100` refuses a 100% discount, which the spec's AC1 allows: `apply_discount(80, 100)` raises ValueError instead of returning 0.
+- Important — pricing.py:3 — total() raises on an empty cart: `sum([])` fails, so a checkout with no items crashes.
+ANSWER

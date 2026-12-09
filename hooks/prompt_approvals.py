@@ -10,7 +10,8 @@ to a protected branch: an opening `allow gh pr merge` or `allow git push main` l
 "push to main"), allows it until the next message (guard_bash.action_approval_names).
 A message whose first line is `phase off|on <phase> [branch|repo|global]` switches a flow phase (phase_switches.py),
 and the hook tells the agent what is off now; one whose first line is `review-rounds <0-9> [branch|repo|global]`
-sets how many re-checks the review runs.
+sets how many re-checks the review runs, and `role main|support <harness>[:<model>[:<effort>]] [scope]` a role. A session
+whose harness isn't the main role for its branch is told so once, so a role switched mid-task shows.
 A yes to the agent's offer approves too: when the agent's last message ends asking whether to write to a guarded
 service, naming it ("¿Quieres que la cree en Linear?"), and the user's message accepts it ("Sí, crea la tarea en
 WCCOM…", "dale", "go ahead"), that service is approved until the next message. Only the transcript's tail is read, and
@@ -31,6 +32,7 @@ import os
 import re
 import shlex
 import shutil
+import subprocess
 import sys
 import time
 import unicodedata
@@ -38,9 +40,10 @@ import unicodedata
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import design_files  # noqa: E402
 import guard_mcp  # noqa: E402
-from hooklog import log  # noqa: E402
+from hooklog import harness, log  # noqa: E402
 
 STALE_SECONDS = 24 * 3600
+MARKER_DIR = os.path.join(os.environ.get("TMPDIR", "/tmp"), "agent-hooks")  # per-session marks, as the other hooks keep
 TRANSCRIPT_TAIL_BYTES = 256 * 1024  # this hook runs on every message: a transcript grows to hundreds of MB
 RETURN_GAP_HOURS = 8  # longer than a lunch or a meeting; the "is it done?" questions came after nights and weekends
 RETURN_TAIL_BYTES = 64 * 1024  # smaller than the approvals' tail: this one is read on every message
@@ -253,6 +256,77 @@ def hours_away(transcript, prompt):
     raise ValueError("no timestamped conversation entry before the message in the tail")
 
 
+def checkout_head(cwd):
+    """The HEAD file of the checkout holding cwd, read without git, or "" outside one."""
+    here = os.path.abspath(cwd)
+    while True:
+        dot_git = os.path.join(here, ".git")
+        try:
+            if os.path.isfile(dot_git):  # a worktree's .git names its own git dir
+                with open(dot_git) as fh:
+                    dot_git = os.path.join(here, fh.read().split("gitdir:", 1)[-1].strip())
+            with open(os.path.join(dot_git, "HEAD")) as fh:
+                return fh.read()
+        except OSError:
+            pass
+        if os.path.dirname(here) == here:
+            return ""
+        here = os.path.dirname(here)
+
+
+def roles_signature(cwd, phase_switches):
+    """What the main role for cwd depends on, read without git: the directory, its branch and every roles file."""
+    parts = [cwd, checkout_head(cwd)]
+    for root, dirs, files in os.walk(phase_switches.ROLES_STORE):
+        dirs.sort()
+        for name in sorted(files):
+            try:
+                stat = os.stat(os.path.join(root, name))
+            except OSError:
+                continue
+            parts.append(f"{os.path.join(root, name)} {stat.st_ino} {stat.st_mtime_ns} {stat.st_size}")
+    return "\n".join(parts)
+
+
+def mark(path, text, payload):
+    try:
+        os.makedirs(MARKER_DIR, exist_ok=True)
+        with open(path, "w") as fh:
+            fh.write(text)
+    except OSError as error:  # checked again next message, rather than never
+        log("prompt_approvals", "marker-failed", payload, str(error))
+
+
+def main_role_notice(payload, session, phase_switches):
+    """What to tell a session whose harness isn't the main role for its branch, the first time only, or None. The
+    roles are read again only when what they depend on changed: the hook runs on every message."""
+    if os.path.exists(os.path.join(MARKER_DIR, f"{session}.main-role-told")):
+        return None
+    cwd = payload.get("cwd") or os.getcwd()
+    checked, signature = os.path.join(MARKER_DIR, f"{session}.main-role-checked"), roles_signature(cwd, phase_switches)
+    try:
+        with open(checked) as fh:
+            if fh.read() == signature:
+                return None
+    except OSError:
+        pass
+    try:
+        main_role = phase_switches.roles(cwd)["main"]
+    except (phase_switches.StoreError, OSError, subprocess.SubprocessError, ValueError) as error:
+        log("prompt_approvals", "roles-unreadable", payload, str(error))
+        mark(checked, signature, payload)
+        return None
+    session_harness = harness(payload)
+    if session_harness == main_role.harness:
+        mark(checked, signature, payload)
+        return None
+    mark(os.path.join(MARKER_DIR, f"{session}.main-role-told"), "", payload)
+    log("prompt_approvals", "main-role-mismatch", payload, f"{session_harness} under main {main_role.spec}")
+    return (f"This session runs in {session_harness}, but the main role here is {main_role.spec} ({main_role.scope}). "
+            f"Tell the user in one line, and that `role main {session_harness} [branch|repo|global]` in a message, or "
+            f"`/flow role main {session_harness} [--repo|--global]` in Claude Code, makes this harness the main one.")
+
+
 def main():
     try:
         payload = json.load(sys.stdin)
@@ -338,6 +412,9 @@ def main():
     if switched:
         log("prompt_approvals", "phase-switch", payload, switched)
         told.append(switched)
+    off_main = main_role_notice(payload, session, phase_switches)
+    if off_main:
+        told.append(off_main)
     try:
         hours = hours_away(str(transcript), prompt) if transcript else None
     except (OSError, ValueError) as error:

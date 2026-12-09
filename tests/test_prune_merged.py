@@ -184,6 +184,23 @@ def forgets_the_phase_switches_of_the_branches_it_deletes(base):
     assert not os.path.exists(label), "a new branch named done must not show the old branch's label"
 
 
+def forgets_the_role_of_a_branch_with_no_switches(base):
+    main = setup(base)
+    home = os.path.join(base, "home")
+    os.makedirs(home)
+    env = {**os.environ, "HOME": home}
+    done = worktree(base, main, "done")
+    subprocess.run(["python3", os.path.join(KIT, "hooks", "phase_switches.py"), "set", "role", "support", "codex"],
+                   cwd=done, capture_output=True, text=True, env=env, check=True)
+    roles = os.path.join(home, ".agents", "approvals", "phases", "roles", "branch")
+    (store,) = [os.path.join(roles, repo) for repo in os.listdir(roles)]
+    assert os.listdir(store) == ["done.json"], os.listdir(store)
+    dry = subprocess.run([PRUNE, "--dry-run"], cwd=main, capture_output=True, text=True, env=env)
+    assert "would delete branch done and its phase switches" in dry.stdout, dry.stdout
+    out = subprocess.run([PRUNE], cwd=main, capture_output=True, text=True, env=env)
+    assert out.returncode == 0 and "deleted branch done and its phase switches" in out.stdout, out
+    assert os.listdir(store) == [], "a new branch named done must not inherit the old one's support role"
+
 def forgets_only_the_switches_of_its_own_repo(base):
     home = os.path.join(base, "home")
     os.makedirs(home)
@@ -703,7 +720,8 @@ def names_the_files_it_cannot_delete(base):
 
 for test in kit_home.selected((removes_merged_and_keeps_the_rest_with_reasons, keeps_the_worktree_it_runs_in,
                                a_failed_fetch_removes_nothing, keeps_a_worktree_it_cannot_inspect,
-                               forgets_the_phase_switches_of_the_branches_it_deletes, forgets_only_the_switches_of_its_own_repo,
+                               forgets_the_phase_switches_of_the_branches_it_deletes, forgets_the_role_of_a_branch_with_no_switches,
+                               forgets_only_the_switches_of_its_own_repo,
                                forgets_the_switches_of_a_renamed_branch_never_read, keeps_a_branch_whose_rename_history_it_cannot_read,
                                deletes_the_branch_even_when_its_switches_stay, keeps_a_branch_when_it_cannot_search_for_its_guide,
                                keeps_a_branch_whose_guide_link_is_dangling,

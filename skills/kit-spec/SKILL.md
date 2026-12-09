@@ -96,9 +96,9 @@ You may raise the tier with a reason; never lower it below what these rules give
 
 ## 4. Get a second reading
 
-Skipped when `~/.agents/bin/phase switches` lists `second-model`, or the phase of the reviewer you'd call: `codex-review` when you run on a Claude model, `claude-review` on an OpenAI model. When you show the spec, say `Second reading: skipped, <that phase> switched off by the user`.
+Skipped when `~/.agents/bin/phase switches` lists `second-model`, or `codex-review` or `claude-review` without `(inactive: …)` after it. When you show the spec, say `Second reading: skipped, <that phase> switched off by the user`.
 
-The model that wrote the spec shares its blind spots, and a misread requirement is built well and then passes a review judged against the same spec. Have the other model family read it against the request. Pipe in the request as you gathered it: the issue, its comments and the linked PRs and discussion threads that shaped it, not the issue alone.
+The model that wrote the spec shares its blind spots, and a misread requirement is built well and then passes a review judged against the same spec. Have the support role, the reviewer the user set (`~/.agents/bin/phase roles` prints it), read it against the request. Pipe in the request as you gathered it: the issue, its comments and the linked PRs and discussion threads that shaped it, not the issue alone.
 
 ```bash
 prompt="$({ gh issue view <n> --comments && cat <notes on linked PRs and threads>; } | ~/.agents/skills/kit-spec/review-prompt.sh)"
@@ -106,16 +106,17 @@ prompt="$({ gh issue view <n> --comments && cat <notes on linked PRs and threads
 
 For a Linear issue, or a request that only exists in the conversation, write all of it to a file in your scratch directory and redirect that in instead. If the script fails, fix what it says (usually no spec yet) rather than sending the reviewer an empty prompt. Then:
 
-- **Running on a Claude model →** Codex: `codex exec --ephemeral --skip-git-repo-check -s read-only -m gpt-6.1-sol -c model_reasoning_effort=high - <<<"$prompt"`
-- **Running on an OpenAI model →** Claude: `claude -p --model opus --effort high --allowedTools "Read,Grep,Glob" --disallowedTools "Edit,Write" <<<"$prompt"`
+```bash
+~/.agents/bin/support-run <<<"$prompt"
+```
+
+It runs the support role read-only and prints its answer, in up to 15 minutes: where a command's run time is capped below that (Claude Code's is 10), run it in the background or pass `--timeout` under the cap. On a non-zero exit it names the fix: exit 3 means the reading is switched off, so skip it as above; otherwise show the spec with `Second reading: failed, <what it said>` and go on without it. A `warning: support is …` line means support is your own harness, so the reading isn't from another model family: say so when you show the spec.
 
 Verify each finding as the review does: **confirmed** (the request says so, quoted) → fix the spec; **rejected** → one line on why; **uncertain** → an open question for the user. Then run the lint again, and log the reading so the monthly job can weigh it:
 
 ```bash
-~/.agents/bin/quality-log lens spec --findings <N> --confirmed <M> --secs <S> --model <codex|claude> --criteria <number of acceptance criteria> --map-items <items under Change map, 0 without one>
+~/.agents/bin/quality-log lens spec --findings <N> --confirmed <M> --secs <S> --model <the support harness> --criteria <number of acceptance criteria> --map-items <items under Change map, 0 without one>
 ```
-
-If the other CLI isn't installed or fails, say so when you show the spec and go on without it.
 
 ## 5. Resolve before building
 

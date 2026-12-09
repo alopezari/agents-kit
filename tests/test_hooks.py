@@ -5540,10 +5540,10 @@ def stored_switches():
 
 
 def phases_off(cwd):
-    """{phase: why it is off} as `bin/phase switches` prints them."""
+    """{phase: why it is off} as `bin/phase switches` prints them, leaving out a reviewer switch's inactive note."""
     done = subprocess.run([os.path.expanduser("~/.agents/bin/phase"), "switches"], cwd=cwd, capture_output=True, text=True)
     assert done.returncode == 0, done.stdout + done.stderr
-    return dict(re.findall(r"^(\S+): off \((.+)\)$", done.stdout, re.M))
+    return dict(re.findall(r"^(\S+): off \(([^()]+)\)(?: \(inactive: support is [\w-]+\))?$", done.stdout, re.M))
 
 
 def a_phase_line_switches_phases_by_scope(base):
@@ -5637,6 +5637,10 @@ def a_phase_line_switches_phases_by_scope(base):
                              ("Edit", {"file_path": store, "old_string": "off", "new_string": "on"})):
         wrote = run_hook("guard_files.py", {"tool_name": tool, "cwd": a, "tool_input": tool_input})
         assert wrote and wrote["hookSpecificOutput"]["permissionDecision"] == "deny", f"nor with {tool}"
+    roles = os.path.join(PHASE_STORE, "roles", "branch", "x", "feature.json")
+    assert guard(f"echo '{{\"support\": \"codex\"}}' > {roles}", a) == "deny", "the agent can't set a role from the shell"
+    wrote = run_hook("guard_files.py", {"tool_name": "Write", "cwd": a, "tool_input": {"file_path": roles, "content": "{}"}})
+    assert wrote and wrote["hookSpecificOutput"]["permissionDecision"] == "deny", "nor with Write"
     with open(store, "w") as fh:
         fh.write("{not json")
     said = phase_line("phase off verify", a)
@@ -5998,6 +6002,66 @@ def coming_back_after_hours_asks_for_the_status_first(base):
     assert "validate" in told and "reports brief" in told, f"both contexts: {told}"
 
 
+def a_session_off_its_main_role_is_told_once(base):
+    repo = new_repo(base, "zz-main-role")
+    git(repo, "switch", "-q", "-c", "feature")
+
+    def message(text, session, codex):
+        payload = {"prompt": text, "session_id": RUN + session, "cwd": repo, **({"turn_id": "t1"} if codex else {})}
+        done = subprocess.run(["python3", H + "prompt_approvals.py"], capture_output=True, text=True, input=json.dumps(payload),
+                              env={k: v for k, v in os.environ.items() if k != "AGENTS_HARNESS"})
+        assert done.returncode == 0 and not done.stderr, done.stderr
+        return json.loads(done.stdout)["hookSpecificOutput"]["additionalContext"] if done.stdout.strip() else ""
+
+    said = message("look at the parser", "codex-1", codex=True)
+    assert "main role" in said and "claude-code:opus:medium (default)" in said and "codex" in said, said
+    assert "`role main codex" in said and "/flow role main" in said, f"names how to change it: {said}"
+    assert message("and the tests", "codex-1", codex=True) == "", "said once per session, not on every message"
+    assert message("look at the parser", "claude-1", codex=False) == "", "a Claude Code session matches main"
+    said = message("role main antigravity", "claude-1", codex=False)
+    assert "no kit adapter yet" in said and "nothing was set" in said, said
+    assert message("role main codex", "claude-1", codex=False).startswith("The user's `role` line: Set the main role")
+    said = message("hi", "claude-2", codex=False)
+    assert "main role" in said and "codex:gpt-6.1-sol:high (branch)" in said, f"a switch mid-task shows: {said}"
+    assert message("hi", "codex-2", codex=True) == "", "a Codex session matches main now"
+
+
+def a_matched_session_reads_its_roles_again_only_when_they_change(base):
+    repo = new_repo(base, "zz-main-role-once")
+    git(repo, "switch", "-q", "-c", "feature")
+    calls, bin_dir = os.path.join(base, "main-role-git-calls"), os.path.join(base, "main-role-bin")
+    os.makedirs(bin_dir)
+    with open(os.path.join(bin_dir, "git"), "w") as fh:
+        fh.write(f'#!/bin/sh\necho "$*" >> {shlex.quote(calls)}\nexec {shutil.which("git")} "$@"\n')
+    os.chmod(os.path.join(bin_dir, "git"), 0o755)
+    env = {k: v for k, v in os.environ.items() if k != "AGENTS_HARNESS"}
+    env["PATH"] = bin_dir + os.pathsep + env["PATH"]
+
+    def message(text, session="claude-once"):
+        if os.path.exists(calls):
+            os.remove(calls)
+        payload = {"prompt": text, "session_id": RUN + session, "cwd": repo}
+        done = subprocess.run(["python3", H + "prompt_approvals.py"], capture_output=True, text=True,
+                              input=json.dumps(payload), env=env)
+        assert done.returncode == 0 and not done.stderr, done.stderr
+        said = json.loads(done.stdout)["hookSpecificOutput"]["additionalContext"] if done.stdout.strip() else ""
+        return said, os.path.exists(calls)
+
+    assert message("look at the parser") == ("", True), "the first message reads the roles"
+    assert message("and the tests") == ("", False), "a later message with nothing changed runs no git"
+    phase_line("role main codex repo", repo)
+    said, ran_git = message("carry on")
+    assert ran_git and "main role" in said and "codex:gpt-6.1-sol:high (repo)" in said, f"a role set since is read: {said}"
+    phase_line("role main default repo", repo)
+    git(repo, "switch", "-q", "-c", "other")
+    phase_line("role main codex branch", repo)
+    git(repo, "switch", "-q", "feature")
+    assert message("hi", "claude-twice") == ("", True)
+    git(repo, "switch", "-q", "other")
+    said, ran_git = message("hi", "claude-twice")
+    assert ran_git and "codex:gpt-6.1-sol:high (branch)" in said, f"a branch switch reads the roles again: {said}"
+
+
 def a_review_rounds_line_sets_the_re_checks_by_scope(base):
     a, b = new_repo(base, "zz-rounds-a"), new_repo(base, "zz-rounds-b")
     for repo in (a, b):
@@ -6053,11 +6117,13 @@ def only_the_user_runs_the_switch_cli(base):
                 "eval 'python3 hooks/phase_switches.py set off x'", "bash -lc 'python3 hooks/phase_switches.py set off x'",
                 'echo "$(python3 hooks/phase_switches.py set off x)"', "bash -e -c 'python3 hooks/phase_switches.py set off x'",
                 "bash <<'EOF'\npython3 hooks/phase_switches.py set off x\nEOF", "cat <<EOF | sh\npython3 hooks/phase_switches.py set off x\nEOF",
-                "python3 ~/.agents/hooks/phase_switches.py set review-rounds 2 --global"]:
+                "python3 ~/.agents/hooks/phase_switches.py set review-rounds 2 --global",
+                "python3 ~/.agents/hooks/phase_switches.py set role support codex --global"]:
         assert guard(cmd, repo) == "deny", f"should deny: {cmd}"
     said = run_hook("guard_bash.py", {"tool_input": {"command": "python3 hooks/phase_switches.py set review-rounds 0"},
                                       "cwd": repo, "session_id": "test"})["hookSpecificOutput"]["permissionDecisionReason"]
-    for form in ("`phase off|on", "`review-rounds <0-9>", "`/flow off|on", "`/flow review-rounds <0-9>"):
+    for form in ("`phase off|on", "`review-rounds <0-9>", "`/flow off|on", "`/flow review-rounds <0-9>", "`role main|support",
+                 "`/flow role main|support"):
         assert form in said, (form, said)
     for cmd in ["python3 -m py_compile hooks/phase_switches.py", "grep -n 'set' hooks/phase_switches.py",
                 "~/.agents/bin/phase switches", "git log --grep 'phase_switches set'", "echo phase_switches.py; set -e",
@@ -6105,12 +6171,23 @@ def only_the_user_runs_the_switch_cli(base):
     assert "`/flow review-rounds <0-9> [--repo|--global]`" in cli("review-rounds").stdout
     for args, why in ((["off"], "Not `/flow off <phase> [--repo|--global]`"), (["off", "create-pr"], "Unknown phase"),
                       (["off", "spec", "everywhere"], "Unknown scope"), (["off", "spec", "repo", "now"], "Not `/flow off"),
-                      (["sideways", "spec"], "must be off, on or review-rounds")):
+                      (["sideways", "spec"], "must be off, on, review-rounds or role")):
         done = cli(*args)
         # 3, not 1: a crash exits 1, and the mod must not read it as a refusal.
         assert done.returncode == 3 and why in done.stdout and phases_off(repo) == {}, (args, done.stdout, done.stderr)
         assert "Tell the user" not in done.stdout and "The user" not in done.stdout, "the CLI speaks to the user"
     assert cli().returncode == 2, "set with no action is a usage error"
+    done = cli("role", "support", "codex:gpt-6.1-sol:max", "--repo")
+    assert done.returncode == 0 and done.stdout.startswith(
+        "Set the support role to codex:gpt-6.1-sol:max for every branch of zz-phase-cli."), done.stdout
+    assert phase_line("role support codex:gpt-6.1-sol:max repo", repo) == (
+        f"The user's `role` line: {done.stdout.strip()} Confirm it to the user in one line."), "same role, same facts"
+    for args, why in ((["role", "boss", "codex"], "roles are main, support"),
+                      (["role", "main", "antigravity"], "no kit adapter yet"),
+                      (["role", "support"], "Not `/flow role main|support")):
+        done = cli(*args)
+        assert done.returncode == 3 and why in done.stdout, (args, done.stdout, done.stderr)
+    assert cli("role", "support", "default", "--repo").returncode == 0
 
 
 def pr_gate_skips_the_phases_switched_off(base):
@@ -6807,7 +6884,7 @@ def the_real_ps_listing_parses(base):
     assert orphan_log(base, "orphan-check-failed") == [], "every row of a real listing has the shape expected"
 
 
-TESTS = [a_stacked_branch_is_measured_against_its_parent, a_phase_line_switches_phases_by_scope, the_old_self_review_name_still_switches_the_review, switches_follow_a_branch_rename, a_rename_is_followed_in_the_checkout_read, same_named_repos_keep_their_own_switches, a_review_rounds_line_says_what_an_unreadable_file_means, coming_back_after_hours_asks_for_the_status_first, a_review_rounds_line_sets_the_re_checks_by_scope, only_the_user_runs_the_switch_cli, pr_gate_skips_the_phases_switched_off, stop_skips_the_phases_switched_off,
+TESTS = [a_stacked_branch_is_measured_against_its_parent, a_phase_line_switches_phases_by_scope, the_old_self_review_name_still_switches_the_review, switches_follow_a_branch_rename, a_rename_is_followed_in_the_checkout_read, same_named_repos_keep_their_own_switches, a_review_rounds_line_says_what_an_unreadable_file_means, coming_back_after_hours_asks_for_the_status_first, a_review_rounds_line_sets_the_re_checks_by_scope, a_session_off_its_main_role_is_told_once, a_matched_session_reads_its_roles_again_only_when_they_change, only_the_user_runs_the_switch_cli, pr_gate_skips_the_phases_switched_off, stop_skips_the_phases_switched_off,
          guard_blocks_irreversible, only_the_user_grants_an_approval_in_a_dialog,
          the_agent_stays_out_of_the_approvals,
          guard_allows_routine, guard_resolves_rm_variables, guard_allows_worktree_and_cache_deletes,

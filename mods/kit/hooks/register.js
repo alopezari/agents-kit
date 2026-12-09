@@ -469,25 +469,34 @@ async function approveHelper($, kit, args, stdin = '') {
   }
 }
 
-// `/flow off|on <phase> [--repo|--global]` and `/flow review-rounds <0-9> [--repo|--global]`: phase_switches.py decides
-// and records, in the session's own directory, as for the message lines `phase off …` and `review-rounds …`, which the
-// prompt hook reads from the same directory.
+// `/flow off|on <phase>`, `/flow review-rounds <0-9>` and `/flow role main|support <harness>`, each with [--repo|--global]:
+// phase_switches.py decides and records, in the session's own directory, as for the message lines `phase off …`,
+// `review-rounds …` and `role …`, which the prompt hook reads from the same directory.
 async function switchPhase($, e) {
   const args = e.args.trim().split(/\s+/)
   const action = args[0].toLowerCase()
   const rounds = action === 'review-rounds'
+  const role = action === 'role'
   if (e.origin?.kind !== 'composer') {
-    const line = [...(rounds ? [] : ['phase']), action, ...args.slice(1).map((word) => word.replace(/^--/, ''))].join(' ')
-    return { text: `/flow ${action} ${rounds ? 'sets the re-check rounds' : 'switches a phase'} only when typed at this terminal's prompt: nothing was switched. A message opening with \`${line}\` does it from anywhere.` }
+    const line = [...(rounds || role ? [] : ['phase']), action, ...args.slice(1).map((word) => word.replace(/^--/, ''))].join(' ')
+    const does = role ? 'sets a role' : rounds ? 'sets the re-check rounds' : 'switches a phase'
+    return { text: `/flow ${action} ${does} only when typed at this terminal's prompt: nothing was ${role ? 'set' : 'switched'}. A message opening with \`${line}\` does it from anywhere.` }
   }
   const kit = await kitDir($)
   const done = await run($, ['python3', kit + '/hooks/phase_switches.py', 'set', action, ...args.slice(1)], await $.session.cwd())
   // After a failure too: a run that died or timed out may have written the switch first.
   refreshIfOpen($, 'a switch')
   const said = done.stdout?.trim()
+  if (done.exitCode === 0 && role) return { text: said, context: [`The user set a role with /flow: ${said}`] }
   if (done.exitCode === 0 && rounds) return { text: said, context: [`The user set the review re-check rounds with /flow: ${said}`] }
   if (done.exitCode === 0) return { text: said, context: [`The user switched a phase with /flow: ${said} Skip the steps of the phases off.`] }
   if (done.exitCode === SWITCH_REFUSED) return { text: said }
+  if (role) {
+    return {
+      text: `Couldn't tell whether the ${args[1] ?? 'main or support'} role was set: ${failureOf(done)}. Run \`~/.agents/bin/phase roles\` to see the roles.`,
+      context: ['A /flow role setting may or may not have been recorded: read `~/.agents/bin/phase roles` before a second reading.'],
+    }
+  }
   if (rounds) {
     return {
       text: `Couldn't tell whether review-rounds was set to ${args[1] ?? 'a number'}: ${failureOf(done)}. Run \`~/.agents/bin/phase review-rounds\` to see the value.`,
@@ -575,7 +584,7 @@ export function register(on) {
     // First: guard_mcp tells the user no dialog can ask when a Claude Code hook runs without it (KIT_MOD_MARKER).
     await $.env.set('AGENTS_KIT_MOD', '1').catch((error) => $.ui.log('kit: AGENTS_KIT_MOD not set: ' + messageOf(error), { to: 'debug' }))
     const flow = FEATURES.find((feature) => feature.command === 'flow')
-    await $.command.register({ name: 'flow', description: flow.description, argumentHint: '[off|on <phase> | review-rounds <0-9> [--repo|--global]]', immediate: true })
+    await $.command.register({ name: 'flow', description: flow.description, argumentHint: '[off|on <phase> | review-rounds <0-9> | role main|support <harness>[:<model>[:<effort>]]|default [--repo|--global]]', immediate: true })
     const waited = new AbortController()
     const registering = registerWorkers($)
       .then(() => registerReviewers($))
@@ -589,7 +598,7 @@ export function register(on) {
   })
 
   on('command.run', { command: 'flow' }, async ($, e) => {
-    if (/^(off|on|review-rounds)(\s|$)/i.test(e.args.trim())) return switchPhase($, e)
+    if (/^(off|on|review-rounds|role)(\s|$)/i.test(e.args.trim())) return switchPhase($, e)
     if ((await $.session.surfaces()).length === 0) return { text: asText(await collectOrSayWhy($)) }
     // Without closeOnEscape: Escape hands the keys back to the prompt and the pane stays, refreshing after each turn.
     await $.ui.open({ id: PANE, title: 'flow', focus: true })

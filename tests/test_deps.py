@@ -70,7 +70,17 @@ def called():
         for pattern in patterns:
             for program in re.findall(pattern, source):
                 programs.setdefault(program, rel)
+    for program in support_clis():
+        programs.setdefault(program, "bin/support-run")
     return programs
+
+
+def support_clis():
+    """The CLIs bin/support-run runs: named in its CLIS table, out of the call patterns' reach."""
+    for node in ast.walk(ast.parse(open(os.path.join(KIT, "bin", "support-run")).read())):
+        if isinstance(node, ast.Assign) and [getattr(target, "id", None) for target in node.targets] == ["CLIS"]:
+            return ast.literal_eval(node.value).values()
+    raise AssertionError("bin/support-run has no CLIS table")
 
 
 def main():
