@@ -1,0 +1,1 @@
+- The decision page embeds its evidence videos (.webm and .mp4, up to 4 MB each and 20 MB in all, a budget apart from the 20 MB of text and images), so they play when the browser sees only the HTML, as in a viewer on another machine. A video past a limit, or one that can't be read, keeps its `file://` player with a line saying why; `.mov` stays a link.

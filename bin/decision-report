@@ -31,7 +31,8 @@ to it, and it never calls gh.
   decision-report <page> <evidence dir>    run by `reports html`, which passes both paths; prints the page's path
 
 The page runs no script and loads nothing from the network. Of the files the reports name, it reads only those inside
-the evidence directory, and embeds text up to 200 KB (head and tail kept), images up to 2 MB, 20 MB in all; the rest is linked by file:// path.
+the evidence directory, and embeds text up to 200 KB (head and tail kept), images up to 2 MB, 20 MB of text and images in all, and .webm and .mp4 videos up to 4 MB,
+20 MB of video in all, apart from that total; the rest is linked by file:// path, with the reason, and a video past a limit keeps its file:// player.
 Besides the reports, the change page reads the repository's ship.md under ~/.agents/repos and the review's lenses.md, bounded as a report is,
 and the last 2 MB of the kit's logs/quality.jsonl for the signals `quality-log pr` recorded for the PR.
 It is written to a temporary file and renamed into place; when generation fails, the page is removed and the error
@@ -100,7 +101,7 @@ triage = load("triage", os.path.join(HERE, "triage"))
 quality_log_cli = load("quality_log_cli", os.path.join(HERE, "quality-log"))
 ci_wait.GH_TIMEOUT = GH_TIMEOUT = 20
 
-CSP = "default-src 'none'; img-src file: data:; media-src file:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+CSP = "default-src 'none'; img-src file: data:; media-src file: data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
 TEXT_LIMIT = 200 * 1024
 CRITERION_WORDS = 12
 LABEL_CHARS = 120  # a chip's name or a criterion's label, repeated wherever a matrix names it: its full text is in its own block
@@ -108,6 +109,8 @@ NAMED_CHECKS = 2
 NAMED_CRITERIA = 2
 IMAGE_LIMIT = 2 * 1024 * 1024
 TOTAL_LIMIT = 20 * 1024 * 1024
+VIDEO_LIMIT = 4 * 1024 * 1024
+VIDEO_TOTAL_LIMIT = 20 * 1024 * 1024  # apart from TOTAL_LIMIT: a video must never push a log or an image out of the page
 REPORT_LIMIT = review_stamp.REPORT_LIMIT
 IMAGES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp"}
 IMAGE_AND_VIDEO = tuple(IMAGES) + (".svg", ".webm", ".mp4", ".mov")
@@ -597,6 +600,7 @@ class Page:
         self.evidence = evidence
         self.root = os.path.realpath(evidence)
         self.embedded = 0
+        self.video_embedded = 0
         self.scenes = 0
         self.id_counts = {}
         self.scene_css = []
@@ -668,9 +672,12 @@ class Page:
             self.shown[real] = block_id
             replay = (f'<p class="meta">A replay of {esc(os.path.splitext(os.path.basename(real))[0])}.txt, recorded after the '
                       'check ran in full: not a live recording.</p>' if is_replay(real) else "")
+            uri, tone, why = self.video_uri(real, size, PLAYABLE[ext])
+            source = uri or esc(file_href(real))
+            reason = f' {state(tone, "dim" if tone == "linked" else "need")} {why}' if uri is None else ""
             return (f'<div class="file video" id="{block_id}">{replay}<video controls preload="metadata" aria-label="{esc(os.path.basename(real))}">'
-                    f'<source src="{esc(file_href(real))}" type="{PLAYABLE[ext]}">{link}</video>'
-                    f'<p class="name">{link} <span class="size">{size} bytes</span></p></div>')
+                    f'<source src="{source}" type="{PLAYABLE[ext]}">{link}</video>'
+                    f'<p class="name">{link} <span class="size">{size} bytes</span>{reason}</p></div>')
         if ext in VIDEOS:
             return f'<div class="file" id="{block_id}">{link} {state("linked", "dim")} video, {size} bytes</div>'
         if ext in IMAGES or is_svg:
@@ -700,6 +707,20 @@ class Page:
                 return None, "not shown", "its own animation can't be stopped"
         self.embedded += len(data)
         return f"data:{IMAGES.get(ext, SVG_TYPE)};base64,{base64.b64encode(data).decode()}", None, None
+
+    def video_uri(self, real, size, mime):
+        """(the video as a data: URI, charged to the video total, None, None), or (None, a state word, why): one bad video costs only itself."""
+        if size > VIDEO_LIMIT or self.video_embedded + size > VIDEO_TOTAL_LIMIT:
+            return None, "linked", ("over 4 MB" if size > VIDEO_LIMIT else "past the 20 MB of video") + f", {size} bytes"
+        try:
+            with open(real, "rb") as fh:
+                data = fh.read(VIDEO_LIMIT + 1)
+        except OSError as error:
+            return None, "unreadable", esc(error.strerror or str(error))
+        if len(data) > VIDEO_LIMIT:
+            return None, "linked", "over 4 MB"
+        self.video_embedded += len(data)
+        return f"data:{mime};base64,{base64.b64encode(data).decode()}", None, None
 
     def scene_figure(self, label, target):
         """A scene file the notes name: compiled into a player, or, when refused, its captions and why. One bad scene costs only itself."""
