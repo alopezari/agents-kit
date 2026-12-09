@@ -29,7 +29,7 @@ PROMPT = "Review this change: \u201cna\u00efve\u201d 'quoted' \"text\" $HOME `x`
 ANSWER = "No findings.\n"
 DEFAULT_AGY_MODEL, DEFAULT_CODEX, DEFAULT_CLAUDE = "gemini-4-neon-high", ("gpt-6.1-sol", "high"), ("opus", "medium")
 
-# Each stub records how it was called, then acts as $STUB says: answer, fail, fail-after-start, fail-mentions-sign-in, signed-out, no-output, garbled or hang.
+# Each stub records how it was called, then acts as $STUB says: answer, fail, fail-after-start, fail-mentions-sign-in, signed-out, no-output, garbled, stops-itself or hang.
 # agy answers in its JSON shape, and its `conversations clean` is logged apart, failing when $STUB_CLEAN says so.
 STUB = r'''#!{python}
 import json, os, subprocess, sys, time
@@ -67,6 +67,9 @@ elif mode == "fail-after-start":
     sys.stdout.write(json.dumps(dict(conversation_id={conversation!r}, status="ERROR", response="")) if agy else ""); sys.stderr.write("Error: model overloaded\n"); sys.exit(3)
 elif mode == "garbled":
     sys.stdout.write("jetski: something else entirely\n")
+elif mode == "stops-itself":  # agy's own --print-timeout ends the run
+    time.sleep(float(argv[argv.index("--print-timeout") + 1].rstrip("s")))
+    sys.stdout.write(json.dumps(dict(conversation_id={conversation!r}, status="TIMEOUT", response=""))); sys.exit(1)
 elif mode == "hang":
     time.sleep(60)
 '''
@@ -222,6 +225,13 @@ def reports_each_reviewer_failure_with_the_fix(base):
             assert called.get("cleaned", [None])[-1] == CONVERSATION, "a run agy ended with an error is forgotten too"
             done, called = support_run(repo, path, stub="garbled")
             assert done.returncode == 1 and done.stdout == "" and "JSON" in done.stderr, done
+            assert "agy conversations list" in done.stderr and "antigravity-cli/brain" in done.stderr, \
+                "with no id to forget, it says where the prompt may still be"
+            done, called = support_run(repo, path, "x", "--timeout", "3", stub="stops-itself")
+            assert called["argv"][7] == "2s", "agy stops before support-run, even on a short timeout"
+            assert done.returncode == 1 and "--timeout" in done.stderr, f"a run agy stopped at its limit says so: {done}"
+            done, called = support_run(repo, path, stub="fail-after-start")
+            assert "--timeout" not in done.stderr, f"a run that failed early isn't told to take longer: {done.stderr}"
         else:
             assert done.returncode == 1 and done.stdout == "" and "empty answer" in done.stderr, done
 
@@ -232,7 +242,8 @@ def a_timeout_kills_the_reviewers_process_group(base):
     done, called = support_run(repo, path, PROMPT, "--timeout", "1", stub="hang")
     assert done.returncode == 1 and time.monotonic() - started < 20, done
     assert "1 s" in done.stderr and "--timeout" in done.stderr, done.stderr
-    assert "agy conversations list" in done.stderr, "a killed agy run may keep the prompt: say where to find it"
+    assert "agy conversations list" in done.stderr and "antigravity-cli/brain" in done.stderr, \
+        "a killed agy run may keep the prompt: say where to find and delete it"
     assert called["argv"][7] == "1s"
     for _ in range(40):  # the orphan is reaped a moment after its group is killed
         try:

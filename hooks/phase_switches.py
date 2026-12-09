@@ -510,13 +510,14 @@ def switch(action, words, cwd, form):
             still += f" The support role can't be read ({error}), so {phase} may switch nothing."
     note = inactive(phase, support) if phase in off else None
     if note:  # an alias the support role makes inactive: the agent must not skip a reading that still runs
-        still += f" It switches nothing here ({note}), so the support reading still runs."
+        runs = ", so the support reading still runs" if not support_reading_off(off, support) else ""
+        still += f" It switches nothing here ({note}){runs}."
     return True, f"Switched {phase} {action} for {where}.{still} Phases off here now: {describe(off, support)}.", None
 
 
 def set_role(role, words, cwd, form):
     """Record `<harness spec>|default [scope]` as `role` for the checkout in cwd, asked in `form`: (whether it was
-    recorded, what happened, and when it wasn't, what the user can do)."""
+    recorded, what happened, and what the user can do next, or None)."""
     if not role:
         return False, f"Not {form}: nothing was set.", f"the form is {form}, branch when left out."
     if role not in ROLES:

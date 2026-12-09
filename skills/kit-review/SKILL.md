@@ -37,8 +37,9 @@ Start it in the background (`run_in_background`) once committed; it can take ten
 ```bash
 out=$(mktemp "${TMPDIR:-/tmp}/support-review.XXXXXX")   # background command:
 ~/.agents/skills/kit-review/bundle.sh <base> Correctness "<goal>" | ~/.agents/bin/support-run > "$out" 2> "$out.err"
+# once it has ended:
 awk '/^## Found$/ { section = "" } { section = section $0 "\n" } END { if (section ~ /^## Found/) printf "%s", section }' "$out"
-grep '^warning:' "$out.err"
+grep '^warning:' "$out.err" || true
 ```
 
 ## 3. Verify every finding

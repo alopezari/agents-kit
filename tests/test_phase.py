@@ -711,6 +711,8 @@ def an_inactive_alias_says_so_when_switched(base):
     assert "switches nothing here" in said and "support reading still runs" in said, said
     said = told(repo, "phase off second-model")
     assert "switches nothing" not in said, f"second-model always switches the reading off: {said}"
+    said = told(repo, "phase off codex-review repo")
+    assert "switches nothing here" in said and "still runs" not in said, f"second-model is off: nothing runs: {said}"
     roles_store = os.path.join(os.path.expanduser("~/.agents"), "approvals", "phases", "roles")
     os.makedirs(roles_store, exist_ok=True)
     with open(os.path.join(roles_store, "global.json"), "w") as f:
