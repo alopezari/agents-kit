@@ -40,6 +40,7 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "hooks"))
+import process_group  # noqa: E402
 import review_stamp  # noqa: E402
 
 NOT_REGULAR = "not a regular file (a link or a submodule)"
@@ -112,10 +113,7 @@ def terminated(signum, frame):
     """A caller's SIGTERM, as quality-log sends at its timeout: the tools run in groups of their own, so it reaches
     none of them; kill them, then exit through the temporary tree's cleanup."""
     for group in TOOL_GROUPS:
-        try:
-            os.killpg(group, signal.SIGKILL)
-        except OSError:
-            pass
+        process_group.signal_group(group, signal.SIGKILL)
     sys.exit(128 + signum)
 
 
@@ -138,10 +136,7 @@ def bounded(command, cwd, timeout):
     try:
         out, err = process.communicate(timeout=max(timeout, 0.1))
     except subprocess.TimeoutExpired:
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except OSError:  # gone already, or macOS's EPERM for a group holding only its unreaped leader
-            pass
+        process_group.signal_group(process.pid, signal.SIGKILL)
         process.communicate()
         raise ToolFailed(f"{command[0]} timed out after {timeout:g} s") from None
     finally:

@@ -83,6 +83,7 @@ from types import SimpleNamespace
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "hooks"))
 import phase_switches  # noqa: E402
+import process_group  # noqa: E402
 import review_stamp  # noqa: E402
 from design_files import personal_owners  # noqa: E402
 
@@ -3858,8 +3859,7 @@ def channel_failure(command, label, stdin, stderr):
             return f"{label} timed out after {NOTICE_TIMEOUT} s"
         finally:
             if proc.returncode is None:  # cut, or the page write was interrupted
-                with contextlib.suppress(ProcessLookupError, PermissionError):  # macOS answers EPERM for a group left with only its unreaped leader
-                    os.killpg(proc.pid, signal.SIGKILL)
+                process_group.signal_group(proc.pid, signal.SIGKILL)
     if not proc.returncode:
         return None
     said = (said or b"").decode(errors="replace").strip().splitlines()

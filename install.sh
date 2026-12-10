@@ -37,9 +37,11 @@ link() {
 }
 
 # hooks <settings.json> <event> <matcher> <script> <timeout>: one entry per script, other hooks untouched.
+KIT_HOOKS=""  # file, event and command of each hook() call, for retire_hooks
 hook() {
   local file=$1 event=$2 matcher=$3 script=$4 timeout=$5
   local cmd="python3 \$HOME/.agents/hooks/$script"
+  KIT_HOOKS+="$file"$'\t'"$event"$'\t'"$cmd"$'\n'
   if jq -e --arg ev "$event" --arg c "$cmd" '.hooks[$ev] // [] | map(.hooks[]?.command) | index($c)' "$file" >/dev/null 2>&1; then
     ok "$(basename "$file") $event → $script"; return
   fi
@@ -50,6 +52,32 @@ hook() {
     '.hooks[$ev] = ((.hooks[$ev] // []) + [{matcher: $m, hooks: [{type: "command", command: $c, timeout: $to}]}])' \
     "$file" > "$tmp" && mv "$tmp" "$file"
   fix "$(basename "$file") $event → $script"
+}
+
+# retire_hooks <settings.json>: remove the kit hooks, in the exact form hook() writes, that no hook() call made for this
+# file registers under their event any more; a group or an event goes only when that empties it, other hooks untouched.
+retire_hooks() {
+  local file=$1 kept retired
+  [ -e "$file" ] || return 0  # the doctor, before the file exists
+  kept=$(printf '%s' "$KIT_HOOKS" | jq -Rs --arg f "$file" 'split("\n") | map(split("\t") | select(.[0] == $f) | .[1:])')
+  local gone='def gone($ev): (.command // "") as $c | ($c | test("\\Apython3 \\$HOME/\\.agents/hooks/[^/\\s]+\\z")) and ([$ev, $c] | IN($kept[]) | not);'
+  retired=$(jq -r --argjson kept "$kept" "$gone"' .hooks // {} | to_entries[] | .key as $ev | .value[]?.hooks[]? | select(gone($ev))
+    | "\($ev) → \(.command | sub(".*/"; ""))"' "$file") \
+    || { warn "couldn't read the hooks in $file, so kit hooks it no longer registers weren't looked for"; return 0; }
+  [ -n "$retired" ] || return 0
+  if [ $DOCTOR = 1 ]; then
+    while IFS= read -r entry; do warn "$(basename "$file") $entry: the kit no longer registers it; install.sh removes it"; done <<<"$retired"
+    return
+  fi
+  backup "$file"
+  local tmp; tmp=$(mktemp)
+  if ! jq --argjson kept "$kept" "$gone"' .hooks |= with_entries(.key as $ev | if any(.value[]?.hooks[]?; gone($ev)) then
+      .value |= map(if any(.hooks[]?; gone($ev)) then (.hooks |= map(select(gone($ev) | not))) | select(.hooks | length > 0) else . end)
+      | select(.value | length > 0) else . end)' "$file" > "$tmp"; then
+    rm -f "$tmp"; warn "couldn't remove the kit hooks it no longer registers from $file; it is left as it was"; return 0
+  fi
+  mv "$tmp" "$file"
+  while IFS= read -r entry; do fix "$(basename "$file") $entry removed: the kit no longer registers it"; done <<<"$retired"
 }
 
 # settings_file <path> <initial json>: create a harness settings file on a machine that has none yet.
@@ -405,6 +433,7 @@ if command -v claude >/dev/null || [ -d "$HOME/.claude" ]; then
     hook "$S" PostToolUse "mcp__.*" guard_mcp.py 10
     hook "$S" Stop        "" stop_checks.py 660
     hook "$S" SessionStart "" prune_daily.py 10
+    retire_hooks "$S"
     line="$KIT/adapters/claude/statusline.sh"
     if [[ $(status_line_runner "$S") = kit* ]]; then ok "status line"
     elif [ $DOCTOR = 1 ]; then warn "status line neither is nor wraps $line"
@@ -442,6 +471,7 @@ if command -v codex >/dev/null || [ -d "$HOME/.codex" ]; then
     hook "$H" PostToolUse "mcp__.*" guard_mcp.py 10
     hook "$H" Stop        "" stop_checks.py 660
     hook "$H" SessionStart "" prune_daily.py 10
+    retire_hooks "$H"
     # Codex silently skips hooks the user hasn't trusted; trust lives in config.toml [hooks.state].
     jq -r '.hooks // {} | to_entries[] | .key as $e | .value | to_entries[] | .key as $i | .value.hooks // [] | to_entries[]
       | "\($e)\t\($i)\t\(.key)\t\(.value.command)"' "$H" 2>/dev/null | while IFS=$'\t' read -r ev i j cmd; do

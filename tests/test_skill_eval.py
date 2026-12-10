@@ -168,7 +168,7 @@ def setup(base):
     """A kit checkout holding bin/skill-eval, evals/ and both skills, committed on main; a HOME whose .agents is the
     kit under test except its machine-local directories; the stand-in claude first on PATH."""
     kit = os.path.join(base, "kit")
-    for rel in ("bin/skill-eval", "evals"):
+    for rel in ("bin/skill-eval", "hooks/process_group.py", "evals"):
         source, target = os.path.join(KIT, rel), os.path.join(kit, rel)
         os.makedirs(os.path.dirname(target), exist_ok=True)
         (shutil.copytree if os.path.isdir(source) else shutil.copy)(source, target)

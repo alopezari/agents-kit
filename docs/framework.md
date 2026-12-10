@@ -36,7 +36,7 @@ flowchart LR
   F -.->|"you review"| A
 ```
 
-`install.sh` links the instructions and skills into each harness's own location and registers the hooks in its settings, so editing a file in `~/.agents` changes every harness at once.
+`install.sh` links the instructions and skills into each harness's own location and registers the hooks in its settings, so editing a file in `~/.agents` changes every harness at once. A kit hook it no longer registers under an event is removed from there, your own hooks beside it untouched; `--doctor` names it instead.
 
 It also adds the kit's baseline settings where a key is missing, never overwriting one you set:
 
@@ -362,8 +362,8 @@ reports path <verify|review|validation|checks-guide|follow-pr>   where the stop 
 reports path <pr-body|decision-notes>            where kit-ship and kit-follow-pr save the PR description, and kit-ship its decision notes for the decision page; left out of the listings
 reports path evidence                            the directory (created) for validation evidence: outputs, screenshots; needs a branch, as pr-body does
 reports path watch                               the repository's watch list, one per repository from any checkout: the steps after the merge prune-merged moved there while they wait, which kit-ship reviews at every ship after a merge; absent while it holds none
-reports save <kind> [<file>]                     saves the file (stdin without one) where `reports path <kind>` points, for review, validation, checks-guide, follow-pr, pr-body and decision-notes, or the spec where kit-spec/path.sh points, and prints that path
-reports save <check|evidence> <name> [<file>]    saves a validation check's script, executable, in the evidence directory's checks/, or another evidence file (an audit report) in the evidence directory, never over a log bin/evidence recorded (exit 2); both use EVIDENCE_DIR when set, as bin/evidence does
+reports save <kind> [<file>]                     saves the file (stdin without one) where `reports path <kind>` points, for review, validation, checks-guide, follow-pr, pr-body and decision-notes, or the spec where kit-spec/path.sh points, and prints that path; refused (exit 2, before any write) on origin's default branch
+reports save <check|evidence> <name> [<file>]    saves a validation check's script, executable, in the evidence directory's checks/, or another evidence file (an audit report) in the evidence directory, never over a log bin/evidence recorded (exit 2); both use EVIDENCE_DIR when set, as bin/evidence does, and only then save on the default branch
 reports html                                     writes the branch's decision page (bin/decision-report) next to its reports and prints its path; the investigation page when the decision notes hold a `Mode: investigation` line
 reports                                          every report that exists, with its path, the evidence, the phases off; any other word, or a word after html or brief, exits 2 with the usage
 reports brief                                    the phase and one line per report, to pick a branch up in a new session; an investigation adds `mode: investigation` and counts its findings: `findings: <n> Supports, <n> Refutes, <n> Inconclusive, <n> NOT RUN`, then `<n> as expected, <n> not as expected` for PASS and FAIL rows

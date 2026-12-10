@@ -17,7 +17,9 @@ and stops there: every branch and the kit's files for it stay. Otherwise each lo
 merged into origin/<default> and checked out nowhere is deleted, if it hasn't moved since, with the phases the user
 switched for it (`phase off … branch`) and the kit's files for it: its stamps, spec, reports, evidence and decision page,
 in .git/agents and $TMPDIR/agents-specs, also under the earlier names it was renamed from. A new branch of that name
-starts with every phase on and no reports. A squash-merged branch isn't in origin/<default>'s history, so it stays.
+starts with every phase on and no reports. So is a branch checked out nowhere whose tip GitHub reports squash-merged,
+by the same pull request rule as a worktree: a run asks about the SQUASH_BRANCHES committed to last, other than the
+default branch, and prints one line for those it didn't ask, or didn't once `gh` stopped answering; they stay.
 A branch whose checks guide has a step after the merge that failed or has no result, or can't be read,
 is kept with its files, as is one whose rename history can't be read. A step marked WAITING (it waits on a later event,
 named in its Evidence) or WAIVED (optional, or the owner's) doesn't hold it: before the branch goes, each WAITING step is
@@ -46,13 +48,17 @@ _loader.exec_module(free_branch)
 REGENERATED, git, GitFailed = free_branch.REGENERATED, free_branch.git, free_branch.GitFailed
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "hooks"))
 import phase_switches  # noqa: E402
+import process_group  # noqa: E402
 import review_stamp  # noqa: E402
 
 GH_TIMEOUT = 15  # seconds each `gh` call may take: one that hangs keeps its worktree and the run goes on
 GH_PULL_REQUESTS = 50  # merged pull requests read per branch
+SQUASH_BRANCHES = 50  # unmerged branches checked out nowhere that a full run asks GitHub about, the newest first
+BRANCHES = "--format=%(objectname) %(symref) %(refname)"  # what for-each-ref prints of each local branch
 RECENT = 3600  # seconds since git last used a worktree within which --worktrees-only keeps it
 github_down = None  # why `gh` can't answer, once it failed or hung: later worktrees aren't kept waiting on it too
 asking = None  # the `gh` running now, stopped with this run
+squash_merged_tips = set()  # (branch, tip) GitHub reported squash-merged: a branch whose worktree went isn't asked again
 
 
 def worktrees(root):
@@ -114,9 +120,10 @@ def keep_reason(path, branch, locked, default, here, cwds, github, idle_only):
     ancestor = subprocess.run(["git", "-C", path, "merge-base", "--is-ancestor", "HEAD", default], capture_output=True, text=True)
     if ancestor.returncode not in (0, 1):
         raise GitFailed(f"git merge-base: {ancestor.stderr.strip()}")
+    tip = git(path, "rev-parse", "HEAD").strip() if ancestor.returncode == 1 else None
     if ancestor.returncode == 1 and (branch is None or github is None or github_down):
         # Kept whatever the scans below find, so they're skipped: each walks the whole worktree.
-        return f"has commits not in {default}, and {squash_unmerged(path, branch, default, github)}"
+        return f"has commits not in {default}, and {squash_unmerged(tip, branch, default, github)}"
     changes = git(path, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none").rstrip()
     if changes:
         return "has changes: " + ", ".join(line[3:] for line in changes.splitlines()[:5])
@@ -129,7 +136,7 @@ def keep_reason(path, branch, locked, default, here, cwds, github, idle_only):
         return "has ignored files only it holds: " + ", ".join(ignored[:5])
     if ancestor.returncode == 1:
         # Asked last: only for a worktree that loses nothing locally, as a squash merge leaves its commits out of trunk.
-        unmerged = squash_unmerged(path, branch, default, github)
+        unmerged = squash_unmerged(tip, branch, default, github)
         return f"has commits not in {default}, and {unmerged}" if unmerged else None
     return None
 
@@ -141,17 +148,19 @@ def github_repo(root):
     return "github.com/" + found.group(1) if found else None
 
 
-def squash_unmerged(path, branch, default, github):
-    """None when GitHub reports a pull request from branch into the default branch, merged, whose head commit is path's
-    HEAD: the exact commits the worktree holds are in trunk, squashed. Otherwise why it can't say so."""
+def squash_unmerged(tip, branch, default, github):
+    """None when GitHub reports a pull request from branch into the default branch, merged, whose head commit is tip:
+    the exact commits a worktree or branch holds are in trunk, squashed. Otherwise why it can't say so."""
     global asking, github_down
     if branch is None:
         return "its HEAD is detached, so no pull request can be matched to it"
     if github is None:
         return "origin isn't on GitHub, so a squash merge can't be checked"
+    if (branch, tip) in squash_merged_tips:
+        return None
     if github_down:
         return github_down
-    tip, base = git(path, "rev-parse", "HEAD").strip(), default.removeprefix("origin/")
+    base = default.removeprefix("origin/")
     command = ["gh", "pr", "list", "--repo", github, "--state", "merged", "--head", branch, "--base", base,
                "--json", "headRefOid,baseRefName,state", "--limit", str(GH_PULL_REQUESTS)]
     try:
@@ -179,15 +188,42 @@ def squash_unmerged(path, branch, default, github):
         return "couldn't read GitHub's answer on whether it was merged"
     if isinstance(pulls, list) and any(isinstance(pull, dict) and pull.get("state") == "MERGED" and
                                        pull.get("baseRefName") == base and pull.get("headRefOid") == tip for pull in pulls):
+        squash_merged_tips.add((branch, tip))
         return None
     return f"GitHub reports no merged pull request from {branch} into {base} at its HEAD {tip[:12]}"
 
 
+def squash_merged(root, default, github, checked_out):
+    """[oid, symref, ref] of each local branch, not in default and checked out nowhere, whose tip GitHub reports
+    squash-merged, asking about the SQUASH_BRANCHES committed to last; prints one line for the others."""
+    if github is None:
+        return []
+    local_default = default.removeprefix("origin/")
+    unmerged = []
+    for line in git(root, "for-each-ref", "--no-merged", default, "--sort=-committerdate", BRANCHES, "refs/heads").splitlines():
+        oid, symref, ref = line.split(" ")
+        branch = ref.removeprefix("refs/heads/")
+        if not (symref or branch == local_default or branch in checked_out):
+            unmerged.append((oid, ref, branch))
+    found = []
+    for asked, (oid, ref, branch) in enumerate(unmerged[:SQUASH_BRANCHES]):
+        merged = not github_down and squash_unmerged(oid, branch, default, github) is None
+        if github_down:
+            left = len(unmerged) - asked
+            print(f"kept {left} unmerged branch{'es' if left != 1 else ''} without knowing whether "
+                  f"{'they were' if left != 1 else 'it was'} squash-merged: {github_down}")
+            return found
+        if merged:
+            found.append([oid, "", ref])
+    unasked = len(unmerged) - SQUASH_BRANCHES
+    if unasked > 0:
+        print(f"kept {unasked} more unmerged branch{'es' if unasked != 1 else ''} without asking GitHub whether "
+              f"{'they were' if unasked != 1 else 'it was'} squash-merged: a run asks about the {SQUASH_BRANCHES} committed to last")
+    return found
+
+
 def stop_asking():
-    try:
-        os.killpg(asking.pid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError):  # gone, or on macOS only an unreaped zombie
-        pass
+    process_group.signal_group(asking.pid, signal.SIGKILL)
 
 
 def stopped(signum, frame):
@@ -399,9 +435,9 @@ def main():
         except (OSError, subprocess.SubprocessError, ValueError) as error:
             common, unnamed = None, f"couldn't name the repo to find its phase switches: {error}"
         local_default = default.removeprefix("origin/")
-        merged = git(root, "for-each-ref", "--merged", default, "--format=%(objectname) %(symref) %(refname)", "refs/heads")
-        for line in merged.splitlines():
-            oid, symref, ref = line.split(" ")
+        merged = [line.split(" ") for line in git(root, "for-each-ref", "--merged", default, BRANCHES, "refs/heads").splitlines()]
+        checked_out = {b for p, b, _ in worktrees(root) if b and p not in gone}
+        for oid, symref, ref in merged + squash_merged(root, default, github, checked_out):
             branch = ref.removeprefix("refs/heads/")
             # Read again for each branch: another session may have checked one out since.
             checked_out = {b for p, b, _ in worktrees(root) if b and p not in gone}

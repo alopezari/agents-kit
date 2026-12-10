@@ -21,7 +21,6 @@ Exit: 0 the working tree's arm hit every step at least as often as the base arm,
 couldn't start one (arguments, ref, installed kit, fixture), 3 not comparable: the base arm never hit some step.
 """
 import argparse
-import contextlib
 import fcntl
 import glob
 import json
@@ -35,6 +34,8 @@ import tempfile
 import time
 
 CHECKOUT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+sys.path.insert(0, os.path.join(CHECKOUT, "hooks"))
+import process_group  # noqa: E402
 
 EVALS = os.path.join(CHECKOUT, "evals")
 FIXTURE = os.path.join(EVALS, "fixture")
@@ -216,13 +217,12 @@ def run_claude(argv, prompt, cwd, env, out_dir):
         try:
             proc.communicate(prompt, timeout=RUN_SECS)
         except subprocess.TimeoutExpired:
-            os.killpg(proc.pid, signal.SIGKILL)
+            process_group.signal_group(proc.pid, signal.SIGKILL)
             proc.communicate()
             return None, time.monotonic() - started
         except BaseException:
             # Its own session keeps a Ctrl-C from reaching it: a paid run would go on in a deleted fixture.
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(proc.pid, signal.SIGKILL)
+            process_group.signal_group(proc.pid, signal.SIGKILL)
             proc.wait()
             raise
     return proc.returncode, time.monotonic() - started

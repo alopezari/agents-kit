@@ -97,7 +97,7 @@ sections=("hooks|hooks" "generic-verify|generic verify" "gh-wrapper|gh proxy wra
 names=("${sections[@]%%|*}")
 pooled_sections="hooks decision-report phase"  # their tests run in a pool of up to 8 workers
 
-section_hooks() { local f=0; python3 test_hooks.py || f=1; python3 test_private_terms.py || f=1; return $f; }
+section_hooks() { local f=0; python3 test_hooks.py || f=1; python3 test_private_terms.py || f=1; python3 test_process_group.py || f=1; return $f; }
 section_generic_verify() { python3 test_verify_auto.py; }
 section_gh_wrapper() { bash test_gh_wrapper.sh; }
 section_baselines() { python3 test_baseline.py; }

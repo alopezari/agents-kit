@@ -328,6 +328,43 @@ report_is "a settings file that can't be read is named, not taken for hooks left
   "  info  Xirp: app not installed; no hooks; ~/.claude/settings.json can't be read" \
   "  info  Orca: app installed; no hooks; ~/.claude/settings.json can't be read" \
   "  info  status line: ~/.claude/settings.json can't be read"
+# A kit hook the kit no longer registers, in its exact form, goes; a user's hook beside it and other forms stay.
+kit_cmd() { printf 'python3 $HOME/.agents/hooks/%s' "$1"; }
+shared_group() {  # shared_group <file> <event> <command>...: one group holding every command given
+  jq --arg e "$2" '.hooks[$e] += [{matcher: "", hooks: ($ARGS.positional | map({type: "command", command: .}))}]' \
+    "$1" --args "${@:3}" > "$1.tmp" && mv "$1.tmp" "$1"
+}
+leftovers() {  # leftovers <file> <with retired: 1|0>: the same additions, with or without the entries to retire
+  local f=$1 retired=$2
+  if [ "$retired" = 1 ]; then shared_group "$f" Stop "$home/my-stop.sh" "$(kit_cmd old_stop.py)"; else shared_group "$f" Stop "$home/my-stop.sh"; fi
+  [ "$retired" = 1 ] && { add_hook "$f" Notification "$(kit_cmd old_notify.py)"; add_hook "$f" SessionStart "$(kit_cmd retired.py)"
+    add_hook "$f" PostToolUse "$(kit_cmd guard_bash.py)"; }
+  add_hook "$f" Stop "$(kit_cmd old_stop.py) --verbose"
+  add_hook "$f" Stop "python3 $home/.agents/hooks/old_stop.py"
+  add_hook "$f" Stop 'python3 ~/.agents/hooks/old_stop.py'
+  add_hook "$f" Stop "$(kit_cmd old_stop.py)"$'\n'"true"
+}
+fresh
+for f in "$S" "$H"; do leftovers "$f" 0; jq -S . "$f" > "$f.expected"; cp "$f.saved" "$f"; leftovers "$f" 1; done
+before=$(cksum < "$S")$(cksum < "$H")
+full=$(HOME="$home" AGENTS_SKIP_LAUNCHD=1 "$home/.agents/install.sh" --doctor 2>&1)
+check "the doctor warns about each kit hook the kit no longer registers, in both files, and changes nothing" \
+  'grep -q old_notify.py "$S" && grep -q my-stop.sh "$H.expected" && [ "$(cksum < "$S")$(cksum < "$H")" = "$before" ] && [ "$(grep -c "no longer registers" <<<"$full")" = 8 ] \
+   && grep -q "warn  settings.json Notification → old_notify.py" <<<"$full" && grep -q "warn  hooks.json PostToolUse → guard_bash.py" <<<"$full"'
+backups() { find "$home/.agents/backups" -type f -exec cksum {} + 2>/dev/null | sort; }
+backed_up=$(backups)
+out=$(HOME="$home" AGENTS_SKIP_LAUNCHD=1 "$home/.agents/install.sh" --yes 2>&1)
+check "install.sh removes the kit hooks it no longer registers, and only them: a group or event goes only when that empties it" \
+  '[ "$(jq -S . "$S")" = "$(cat "$S.expected")" ] && [ "$(jq -S . "$H")" = "$(cat "$H.expected")" ] \
+   && [ "$(grep -c "no longer registers" <<<"$out")" = 8 ]'
+check "install.sh backs up each file before removing a retired kit hook from it" \
+  '[ "$(backups)" != "$backed_up" ] && [ -n "$(grep -l old_notify.py $(find "$home/.agents/backups" -name settings.json))" ] \
+   && [ -n "$(grep -l old_notify.py $(find "$home/.agents/backups" -name hooks.json))" ]'
+backed_up=$(backups)
+out=$(HOME="$home" AGENTS_SKIP_LAUNCHD=1 "$home/.agents/install.sh" --yes 2>&1)
+check "a re-run with nothing to retire removes nothing and backs nothing up" \
+  'grep -q my-stop.sh "$S" && [ "$(jq -S . "$S")" = "$(cat "$S.expected")" ] && [ "$(backups)" = "$backed_up" ] && ! grep -q "no longer registers" <<<"$out"'
+rm -f "$S.expected" "$H.expected"
 for f in "$S" "$H"; do mv "$f.saved" "$f"; done
 rm -rf "$apps" "$wrapper"
 [ $made_codex_dir = 1 ] && rm -r "$home/.codex"

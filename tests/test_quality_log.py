@@ -10,7 +10,8 @@ import time
 
 KIT = os.path.realpath(os.path.expanduser("~/.agents"))
 RESULTS = []
-KIT_FILES = ("bin/quality-log", "bin/repo-name", "bin/triage", "review-mining/taxonomy.md", "hooks/review_stamp.py", "hooks/hooklog.py")
+KIT_FILES = ("bin/quality-log", "bin/repo-name", "bin/triage", "review-mining/taxonomy.md", "hooks/review_stamp.py", "hooks/hooklog.py",
+             "hooks/process_group.py")
 
 
 def setup(base):

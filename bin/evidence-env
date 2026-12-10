@@ -17,6 +17,9 @@ import subprocess
 import sys
 import time
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "hooks"))
+import process_group  # noqa: E402
+
 PROBE_SECONDS = 10
 RECORD_SECONDS = 60
 PROBE_BYTES = 4096
@@ -47,10 +50,7 @@ def run_probe(command, seconds, cwd):
             status = f"exit {proc.wait(timeout=max(deadline - time.monotonic(), 0.1))}"
         except subprocess.TimeoutExpired:
             status = "timed out"
-    try:
-        os.killpg(proc.pid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError):  # macOS answers EPERM for a group left with only its unreaped leader
-        pass
+    process_group.signal_group(proc.pid, signal.SIGKILL)
     proc.wait()
     proc.stdout.close()
     return output.decode(errors="replace"), status

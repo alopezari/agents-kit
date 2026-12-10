@@ -23,6 +23,7 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "hooks"))
 import hooklog  # noqa: E402
 import phase_switches  # noqa: E402
+import process_group  # noqa: E402
 
 DEFAULT_TIMEOUT = 900
 SWITCHED_OFF = 3
@@ -73,16 +74,7 @@ def command(support, folder, timeout):
 
 def stop(reviewer):
     """End the reviewer's whole process group: a child that outlives the leader still holds the prompt."""
-    try:
-        os.killpg(reviewer.pid, signal.SIGTERM)
-        try:
-            reviewer.wait(timeout=2)
-        except subprocess.TimeoutExpired:
-            pass
-        os.killpg(reviewer.pid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError):  # macOS answers EPERM for a group left with only its dead leader
-        pass
-    reviewer.wait()
+    process_group.stop_group(reviewer, 2)
 
 
 def agy_answer(out):

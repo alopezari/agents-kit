@@ -278,7 +278,8 @@ def render():
         w(f"  A --> X{i}[{harness}]\n  S --> X{i}\n  H --> X{i}")
     w("  R --> H\n  M[scheduled jobs] --> F[research/ reports and proposals]\n  F -.->|\"you review\"| A\n```\n")
     w("`install.sh` links the instructions and skills into each harness's own location and registers the hooks in "
-      "its settings, so editing a file in `~/.agents` changes every harness at once.\n")
+      "its settings, so editing a file in `~/.agents` changes every harness at once. A kit hook it no longer registers "
+      "under an event is removed from there, your own hooks beside it untouched; `--doctor` names it instead.\n")
     w("It also adds the kit's baseline settings where a key is missing, never overwriting one you set:\n")
     w("| Harness | File | Baseline |\n|---|---|---|")
     for harness, target, source in (("Claude Code", "~/.claude/settings.json", "adapters/claude/settings.baseline.json"),
