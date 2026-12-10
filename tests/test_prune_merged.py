@@ -106,6 +106,7 @@ def removes_merged_and_keeps_the_rest_with_reasons(base):
     open(os.path.join(done, ".ruff_cache", "0.16.9", "x"), "w").write("cache\n")
     dirty = worktree(base, main, "dirty")
     open(os.path.join(dirty, "notes.txt"), "w").write("draft\n")
+    open(os.path.join(dirty, ".gitignore"), "a").write("*.log\n")  # a tracked edit: its status line starts with a space
     secret = worktree(base, main, "secret")
     open(os.path.join(secret, ".env"), "w").write("TOKEN=1\n")
     wip = worktree(base, main, "wip", merged=False)
@@ -134,8 +135,8 @@ def removes_merged_and_keeps_the_rest_with_reasons(base):
     assert out.returncode == 0, out
     assert not os.path.exists(done) and "done" not in branches(main), out.stdout
     assert "old" not in branches(main), "a merged branch checked out nowhere goes"
-    for path, reason in ((dirty, "changes"), (secret, ".env"), (wip, "not in origin/trunk"), (locked, "locked"),
-                         (busy, "in use"), (hidden, "assume-unchanged")):
+    for path, reason in ((dirty, "has changes: .gitignore, notes.txt"), (secret, ".env"), (wip, "not in origin/trunk"),
+                         (locked, "locked"), (busy, "in use"), (hidden, "assume-unchanged")):
         assert os.path.isdir(path), f"{path} must stay: {out.stdout}"
         line = next((line for line in out.stdout.splitlines() if path in line), "")
         assert line.startswith("kept") and reason in line, (reason, out.stdout)
