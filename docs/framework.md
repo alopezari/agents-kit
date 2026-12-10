@@ -6,7 +6,7 @@ The kit gives every coding agent you use the same way of working: one set of ins
 
 ## At a glance
 
-- **2 harnesses** share one `instructions.md`, 9 skills and 6 hook scripts.
+- **2 harnesses** share one `instructions.md`, 9 skills and 7 hook scripts.
 - **22 guard rules** block irreversible or outward-facing shell commands before they run.
 - **Stop checks** run after every turn that edited files: leftovers, weakened tests, secrets (when gitleaks is installed), files outside the spec's Change map, then the repo's verify. After a turn that pushed, they also ask about the pushed commit's CI when it failed, is still running or can't be read (`bin/ci-wait`). Every stop also tells the user, once and without blocking, about orphaned processes that keep burning CPU.
 - **6 stacks** are verified automatically when a repo has no hand-written verify.
@@ -90,15 +90,17 @@ Nothing waits for the checks guide: the PR description lists each of its steps w
 | Claude Code | PreToolUse | Bash | guard_bash.py | 10 |
 | Claude Code | PreToolUse | Edit\|Write\|MultiEdit\|NotebookEdit | guard_files.py | 10 |
 | Claude Code | PreToolUse | mcp__.* | guard_mcp.py | 10 |
-| Claude Code | Stop | (every stop) | stop_checks.py | 660 |
-| Claude Code | UserPromptSubmit | (every stop) | prompt_approvals.py | 10 |
+| Claude Code | SessionStart | (always) | prune_daily.py | 10 |
+| Claude Code | Stop | (always) | stop_checks.py | 660 |
+| Claude Code | UserPromptSubmit | (always) | prompt_approvals.py | 10 |
 | Codex | PostToolUse | apply_patch\|Edit\|Write | post_edit.py | 30 |
 | Codex | PostToolUse | mcp__.* | guard_mcp.py | 10 |
 | Codex | PreToolUse | Bash\|shell\|exec_command\|local_shell | guard_bash.py | 10 |
 | Codex | PreToolUse | apply_patch\|Edit\|Write | guard_files.py | 10 |
 | Codex | PreToolUse | mcp__.* | guard_mcp.py | 10 |
-| Codex | Stop | (every stop) | stop_checks.py | 660 |
-| Codex | UserPromptSubmit | (every stop) | prompt_approvals.py | 10 |
+| Codex | SessionStart | (always) | prune_daily.py | 10 |
+| Codex | Stop | (always) | stop_checks.py | 660 |
+| Codex | UserPromptSubmit | (always) | prompt_approvals.py | 10 |
 
 **`guard_bash.py`**: PreToolUse guard for shell commands, shared by Claude Code and Codex. Blocks irreversible or outward-facing commands. It is a seatbelt against agent mistakes, not a security boundary: a determined command can evade regexes. It reads code, not text: a quoted string or heredoc that only a reader, printer or interpreter takes as text doesn't count, unless a SQL client is in the command; `rm` resolves variables the same command assigns. Records the checkout of each allowed `git push`, so the stop hook can follow that commit's CI.
 
@@ -109,6 +111,8 @@ Nothing waits for the checks guide: the PR description lists each of its steps w
 **`post_edit.py`**: PostToolUse hook for file edits, shared by Claude Code and Codex. Runs a fast syntax check on each edited file and records that the session edited files, so the Stop hook only runs its checks after real changes.
 
 **`prompt_approvals.py`**: UserPromptSubmit hook for Claude Code and Codex. Asking for a write is approving it: when the user's message names a service guard_mcp.py guards (Linear, or one a profile declares), or one of Impeccable's project files design_files.py guards, writes to it are allowed until the user's next message. A DROP or TRUNCATE statement guard_bash.py refuses needs more than a mention: the message opens with the line `allow <statement>`, or does nothing but ask for it in plain words ("Sí, borra las bases de prueba", "drop the test databases"). The same holds for `gh pr merge` and a push to a protected branch: an opening `allow gh pr merge` or `allow git push main` line, or a plain request ("mergéalo", "push to main"), allows it until the next message (guard_bash.action_approval_names). A message whose first line is `phase off|on <phase> [branch|repo|global]` switches a flow phase (phase_switches.py), and the hook tells the agent what is off now; one whose first line is `review-rounds <0-9> [branch|repo|global]` sets how many re-checks the review runs, and `role main|support <harness>[:<model>[:<effort>]] [scope]` a role. A session whose harness isn't the main role for its branch is told so once, so a role switched mid-task shows. A yes to the agent's offer approves too: when the agent's last message ends asking whether to write to a guarded service, naming it ("¿Quieres que la cree en Linear?"), and the user's message accepts it ("Sí, crea la tarea en WCCOM…", "dale", "go ahead"), that service is approved until the next message. Only the transcript's tail is read, and anything it can't show for sure (a missing or corrupt file, a turn that ended on a tool call) approves nothing. Only the user's own messages reach this hook, so an agent can't grant itself one: it can word the question, but the user has to accept it. Mentioning the service only to read from it approves writes for that turn too. Each message first clears the last one's approvals: a folder that can't be removed is moved aside, and one that can't be moved either blocks the message. The objects guard_mcp.py records a session's approved writes to outlast the user's messages: this hook only deletes the ones older than guard_mcp.OBJECT_APPROVAL_HOURS. When the message arrives RETURN_GAP_HOURS or more after the newest conversation entry in the transcript's tail, the hook tells the agent to run `~/.agents/bin/reports brief` and say where the task stands, what was proven and what's left. It runs no report itself, and a tail it can't read only leaves that out (logged as return-gap-unreadable).
+
+**`prune_daily.py`**: SessionStart hook for Claude Code and Codex. Once a day per repository, starts `bin/prune-merged --worktrees-only` in the background from the session's directory, so a worktree whose pull request merged goes away without anyone running it (that run keeps one git used in the last hour, where a session may be working). It starts nothing outside a git repository, in a bare one, in one without origin/HEAD or without a linked worktree, or when the repository's last start is less than a day old; a start stamp dated in the future counts as old. The stamp, a lock and the last run's output (`prune-daily.log`, written over the one before) live in the repository's `agents/` directory in its common git directory, which the main checkout and every worktree share.
 
 **`stop_checks.py`**: Stop hook shared by Claude Code and Codex. After a turn that edited files since the last stop, looks at the lines the branch adds since the merge-base with its base (`review_stamp.branch_base`: the default branch, or the branch it is stacked on; committed or not) and asks the agent to continue, once, for a skipped or focused test, a deleted test file, a debug leftover, a conflict marker, a possible secret, a new option read near a cache, a temporary compose override left behind, or a changed code file the spec's Change map doesn't name (an `__init__.py` with no statement but a docstring doesn't count, unless the change renamed it or emptied statements out of it). It also asks the agent to justify, once per session each, every assertion the branch removes from a test file without adding it back, swaps from a strict matcher to a loose one, or whose expected literal it changes while also changing code. Then runs the repo's verify: the overlay in ~/.agents/repos/<repo-name>/verify when it exists, else repos/_shared/verify_auto.py. After a turn that pushed (the shell guard records it), even one that edited nothing, asks about the pushed commit's CI when it failed, is still running or can't be read. Once a branch's PR is open and the session's context is over CONTEXT_NUDGE_TOKENS, or the session moves on to another change with its context over NEW_CHANGE_NUDGE_TOKENS, tells the user, once, that a new session picks it up for less (Claude Code only: it reads the transcript). Every stop also starts each profile's `after-turn` in the background with the stop payload on stdin, and doesn't wait for it. Every stop, in any session and even the one after an automatic continuation, also tells the user, once per group on the machine and without blocking, about a process group whose orphans keep burning CPU, with what to run to stop them; it stops nothing itself. The Change map question, verify and the CI question each stay quiet for a checkout whose user switched off the spec, verify or ci phase (phase_switches.py); the other checks always run.
 
@@ -333,10 +337,10 @@ pr-comments    inline comments on the diff, conversation comments and review sum
 pr-validation    verify's verdict, what it ran and each test run it left without a verdict (the `not run:` lines,
 ```
 
-**`bin/prune-merged`**: Remove the worktrees and local branches of this repository whose work is already in origin's default branch.
+**`bin/prune-merged`**: Remove the worktrees and local branches of this repository whose work is merged into origin's default branch.
 
 ```
-prune-merged [--dry-run]
+prune-merged [--dry-run] [--worktrees-only]
 ```
 
 **`bin/quality-log`**: Record what a review lens or test type produced, what got past them, and each pull request's quality signals, so the monthly job can keep only perspectives that pay off and learn which signals predict trouble.

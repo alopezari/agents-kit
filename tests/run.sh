@@ -49,6 +49,41 @@ for line in lines:
 print(count)
 PY
 }
+# Nor may a test write the kit's approvals/: run from ~/.agents, it is the user's live store of approvals.
+approvals="$HOME/.agents/approvals"
+# `state` prints every entry under it, `compare` what changed since the state on stdin; either exits 1 when it can't read it.
+approvals_py='
+import os, sys
+def state(root):
+    if not os.path.lexists(root):
+        return {}
+    if not os.path.isdir(root):
+        sys.exit(f"{root} is not a directory")
+    def fail(error):
+        raise error
+    lines = {}
+    for top, dirs, files in os.walk(root, onerror=fail):
+        dirs.sort()
+        lines[os.path.normpath(os.path.join("approvals", os.path.relpath(top, root))) + "/"] = None
+        for name in files + [name for name in dirs if os.path.islink(os.path.join(top, name))]:
+            info = os.lstat(os.path.join(top, name))
+            path = os.path.join("approvals", os.path.relpath(os.path.join(top, name), root))
+            lines[path] = f"{info.st_size}\t{info.st_mtime_ns}"
+    return lines
+mode, root = sys.argv[1:3]
+if mode == "state":
+    for path, value in sorted(state(root).items()):
+        print(path if value is None else f"{path}\t{value}")
+else:
+    before = dict((line.split("\t", 1) + [None])[:2] for line in sys.stdin.read().splitlines() if line)
+    after = state(root)
+    for path in sorted(set(before) | set(after)):
+        if before.get(path, 0) != after.get(path, 0):
+            print("  " + ("created" if path not in before else "removed" if path not in after else "changed"), path)
+'
+approvals_state() { python3 -c "$approvals_py" state "$approvals"; }
+approvals_changes() { printf '%s\n' "$approvals_before" | python3 -c "$approvals_py" compare "$approvals"; }
+approvals_before=$(approvals_state) && approvals_read=1 || approvals_read=0
 
 # Each section is a function section_<name> (dashes as underscores) that returns non-zero on any failure.
 sections=("hooks|hooks" "generic-verify|generic verify" "gh-wrapper|gh proxy wrapper" "baselines|harness baselines"
@@ -305,6 +340,17 @@ if ! logged=$(from_tests); then
 elif [ "$logged" -gt 0 ]; then
   echo "FAIL $logged lines from tests landed in $hook_log: give the test its own HOME or AGENTS_LOG_DIR"; fail=1
 else echo "ok   no test logged into $hook_log"; fi
+
+printf '\n== %s\n' "the kit's approvals untouched"
+if [ "$approvals_read" = 0 ]; then
+  echo "FAIL couldn't read $approvals before the run"; fail=1
+elif printf '%s\n' "$approvals_before" | grep -q "$(printf '\t')" && [ -z "${AGENTS_SUITE_OWN_HOME:-}" ]; then
+  echo "skipped: $approvals held approvals before the run and live sessions write there; a run from a worktree checks it"
+elif ! changes=$(approvals_changes); then
+  echo "FAIL couldn't compare $approvals with its state before the run"; fail=1
+elif [ -n "$changes" ]; then
+  echo "FAIL tests wrote the kit's approvals in $approvals: give the test its own HOME"; echo "$changes"; fail=1
+else echo "ok   no test wrote $approvals"; fi
 
 echo
 [ $fail = 0 ] && echo "ALL PASSED" || echo "FAILURES ABOVE"

@@ -141,7 +141,7 @@ def harness_hooks():
     rows = []
     for var, event, matcher, script, timeout in re.findall(
             r'^\s*hook "\$(\w)"\s+(\w+)\s+"([^"]*)"\s+(\S+)\s+(\d+)', read("install.sh"), re.M):
-        rows.append((HARNESS_OF_SETTINGS[var], event, matcher or "(every stop)", require(f"hooks/{script}")[6:], timeout))
+        rows.append((HARNESS_OF_SETTINGS[var], event, matcher or "(always)", require(f"hooks/{script}")[6:], timeout))
     return rows
 
 
