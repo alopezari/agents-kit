@@ -760,6 +760,9 @@ HOME="$home" "$kit/install.sh" --yes --profile "$odd" >/dev/null 2>&1
 records='.hooks.PostToolUse | any(.matcher == "mcp__.*" and (.hooks[0].command | endswith("/hooks/guard_mcp.py")))'
 check "the MCP guard records approved objects after MCP calls, in Claude Code and Codex" \
   'jq -e "$records" "$home/.claude/settings.json" >/dev/null && jq -e "$records" "$home/.codex/hooks.json" >/dev/null'
+daily_prune='[.hooks.SessionStart[]?.hooks[]? | select(.command == "python3 $HOME/.agents/hooks/prune_daily.py")] | length == 1'
+check "the daily worktree prune starts at session start, once in Claude Code and once in Codex after many installs" \
+  'jq -e "$daily_prune" "$home/.claude/settings.json" >/dev/null && jq -e "$daily_prune" "$home/.codex/hooks.json" >/dev/null'
 out=$(HOME="$home" "$kit/install.sh" --yes --profile "$clash" 2>&1); status=$?
 job="$home/Library/LaunchAgents/com.$(id -un).sample-weekly.plist"
 printf '<plist><string>__PROFILE__/x.sh</string></plist>\n' > "$clash/launchd/weekly brief.plist"
@@ -922,6 +925,7 @@ check "the instructions links to instructions.md among them" \
 check "and the kit plugin with its marketplace" '[ -z "$(market_path)" ] && [ "$(kit_plugin_state)" = absent ]'
 check "and the kit's hooks and status line from Claude Code and Codex" \
   '! grep -qF "/.agents/" "$S" "$home/.codex/hooks.json"'
+check "the daily worktree prune among them" '! grep -qF "prune_daily.py" "$S" "$home/.codex/hooks.json"'
 check "keeping the user's own hook, skill and settings" \
   'jq -e ".hooks.Stop[0].hooks[0].command == \"my-own-hook\" and .hooks.Notification[0].matcher == \"x\" and .effortLevel == \"medium\"" "$S" >/dev/null && [ -d "$home/.claude/skills/mine" ] && [ -L "$home/.claude/skills/linked-elsewhere" ] \
   && [ -L "$home/.claude/skills/through-the-kit" ]'

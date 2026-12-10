@@ -404,6 +404,7 @@ if command -v claude >/dev/null || [ -d "$HOME/.claude" ]; then
     hook "$S" PostToolUse "Edit|Write|MultiEdit|NotebookEdit" post_edit.py 30
     hook "$S" PostToolUse "mcp__.*" guard_mcp.py 10
     hook "$S" Stop        "" stop_checks.py 660
+    hook "$S" SessionStart "" prune_daily.py 10
     line="$KIT/adapters/claude/statusline.sh"
     if [[ $(status_line_runner "$S") = kit* ]]; then ok "status line"
     elif [ $DOCTOR = 1 ]; then warn "status line neither is nor wraps $line"
@@ -440,6 +441,7 @@ if command -v codex >/dev/null || [ -d "$HOME/.codex" ]; then
     hook "$H" PostToolUse "apply_patch|Edit|Write" post_edit.py 30
     hook "$H" PostToolUse "mcp__.*" guard_mcp.py 10
     hook "$H" Stop        "" stop_checks.py 660
+    hook "$H" SessionStart "" prune_daily.py 10
     # Codex silently skips hooks the user hasn't trusted; trust lives in config.toml [hooks.state].
     jq -r '.hooks // {} | to_entries[] | .key as $e | .value | to_entries[] | .key as $i | .value.hooks // [] | to_entries[]
       | "\($e)\t\($i)\t\(.key)\t\(.value.command)"' "$H" 2>/dev/null | while IFS=$'\t' read -r ev i j cmd; do

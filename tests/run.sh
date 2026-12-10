@@ -49,6 +49,30 @@ for line in lines:
 print(count)
 PY
 }
+# Nor may a test write the kit's approvals/: run from ~/.agents, it is the user's live store of approvals.
+approvals="$HOME/.agents/approvals"
+approvals_state() { python3 - "$approvals" <<'PY'
+import os, sys
+root = sys.argv[1]
+for top, dirs, files in os.walk(root):
+    dirs.sort()
+    print(os.path.normpath(os.path.join("approvals", os.path.relpath(top, root))) + "/")
+    for name in sorted(files):
+        info = os.lstat(os.path.join(top, name))
+        print(os.path.join("approvals", os.path.relpath(os.path.join(top, name), root)), info.st_size, info.st_mtime_ns,
+              sep="\t")
+PY
+}
+approvals_changes() { python3 - "$approvals_before" "$(approvals_state)" <<'PY'
+import sys
+before, after = ({line.split("\t")[0]: line for line in text.splitlines()} for text in sys.argv[1:])
+for path in sorted(set(before) | set(after)):
+    change = "created" if path not in before else "removed" if path not in after else "changed"
+    if before.get(path) != after.get(path):
+        print(f"  {change} {path}")
+PY
+}
+approvals_before=$(approvals_state)
 
 # Each section is a function section_<name> (dashes as underscores) that returns non-zero on any failure.
 sections=("hooks|hooks" "generic-verify|generic verify" "gh-wrapper|gh proxy wrapper" "baselines|harness baselines"
@@ -305,6 +329,15 @@ if ! logged=$(from_tests); then
 elif [ "$logged" -gt 0 ]; then
   echo "FAIL $logged lines from tests landed in $hook_log: give the test its own HOME or AGENTS_LOG_DIR"; fail=1
 else echo "ok   no test logged into $hook_log"; fi
+
+printf '\n== %s\n' "the kit's approvals untouched"
+if [ -n "$approvals_before" ] && [ -z "${AGENTS_SUITE_OWN_HOME:-}" ]; then
+  echo "skipped: $approvals held approvals before the run and live sessions write there; a run from a worktree checks it"
+elif ! changes=$(approvals_changes); then
+  echo "FAIL couldn't compare $approvals with its state before the run"; fail=1
+elif [ -n "$changes" ]; then
+  echo "FAIL tests wrote the kit's approvals in $approvals: give the test its own HOME"; echo "$changes"; fail=1
+else echo "ok   no test wrote $approvals"; fi
 
 echo
 [ $fail = 0 ] && echo "ALL PASSED" || echo "FAILURES ABOVE"

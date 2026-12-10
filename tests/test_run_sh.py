@@ -423,6 +423,69 @@ def an_interrupt_ends_the_running_sections_and_starts_no_other():
                     pass
 
 
+def run_with_approvals(stub_body, before=None):
+    """run.sh's phase section from a kit checkout outside ~/.agents, so it re-runs under a HOME of its own as from a
+    worktree, with `before` ({path under approvals/: text}) written first and a phase test that runs `stub_body`.
+    The exit code, the output and the approvals left, as {path: text}."""
+    with tempfile.TemporaryDirectory() as root:
+        kit = os.path.join(root, "kit")
+        tests, approvals = os.path.join(kit, "tests"), os.path.join(kit, "approvals")
+        os.makedirs(tests)
+        os.makedirs(os.path.join(root, "home"))
+        shutil.copy(RUN_SH, tests)
+        with open(os.path.join(tests, STUB_FILES["phase"]), "w") as file:
+            file.write(stub_source("phase", body=stub_body))
+        for path, text in (before or {}).items():
+            os.makedirs(os.path.dirname(os.path.join(approvals, path)), exist_ok=True)
+            with open(os.path.join(approvals, path), "w") as file:
+                file.write(text)
+        done = subprocess.run(["bash", os.path.join(tests, "run.sh"), "phase"], capture_output=True, text=True,
+                              errors="replace", env=suite_env(HOME=os.path.join(root, "home"), STUB_DIR=root),
+                              timeout=300)
+        left = {os.path.relpath(os.path.join(top, name), approvals): open(os.path.join(top, name)).read()
+                for top, _, names in os.walk(approvals) for name in names}
+    return done.returncode, done.stdout + done.stderr, left
+
+
+def approvals_report(out):
+    """The approvals check's lines: the last block, without the run's verdict that follows it."""
+    return [line for line in blocks(out)["the kit's approvals untouched"] if line not in ("", "ALL PASSED", "FAILURES ABOVE")]
+
+
+KEPT_APPROVALS = {"phases/.lock": "", "phases/repo/mine-1234abcd.json": '{"spec": "off"}'}
+
+
+def a_test_that_writes_the_kits_approvals_fails_the_run():
+    code, out, _ = run_with_approvals('path = os.path.expanduser("~/.agents/approvals/phases/repo/repo-0badc0de.json")\n'
+                                      'os.makedirs(os.path.dirname(path))\n'
+                                      'open(path, "w").write("{}")')
+    assert code == 1, out
+    assert named_lines(out, "phase") == [], f"the phase test itself passed: {out}"
+    report = approvals_report(out)
+    assert report[0].startswith("FAIL "), out
+    assert report[1:] == ["  created approvals/", "  created approvals/phases/", "  created approvals/phases/repo/",
+                          "  created approvals/phases/repo/repo-0badc0de.json"], out
+
+
+def a_test_that_changes_or_removes_a_kept_approval_fails_the_run():
+    code, out, _ = run_with_approvals('open(os.path.expanduser("~/.agents/approvals/phases/.lock"), "w").write("held")\n'
+                                      'os.remove(os.path.expanduser("~/.agents/approvals/phases/repo/mine-1234abcd.json"))',
+                                      KEPT_APPROVALS)
+    assert code == 1, out
+    report = approvals_report(out)
+    assert report[0].startswith("FAIL "), out
+    assert report[1:] == ["  changed approvals/phases/.lock", "  removed approvals/phases/repo/mine-1234abcd.json"], out
+
+
+def approvals_no_test_touches_pass_whether_or_not_some_were_kept():
+    for before in ({}, KEPT_APPROVALS):
+        code, out, left = run_with_approvals("", before)
+        assert code == 0, (before, out)
+        assert left == before, (before, left)
+        report = approvals_report(out)
+        assert len(report) == 1 and re.fullmatch(r"ok   no test wrote \S+/\.agents/approvals", report[0]), (before, out)
+
+
 def every_test_file_with_a_worker_pool_is_in_a_pooled_section():
     source = open(RUN_SH).read()
     listed = re.search(r'^pooled_sections="([^"]*)"', source, re.M)
@@ -463,6 +526,9 @@ for test in kit_home.selected((the_helper_keeps_only_the_named_tests, usage_erro
                                a_status_the_shell_no_longer_holds_does_not_change_the_result,
                                doctor_and_mods_run_first_each_alone,
                                an_interrupt_ends_the_running_sections_and_starts_no_other,
+                               a_test_that_writes_the_kits_approvals_fails_the_run,
+                               a_test_that_changes_or_removes_a_kept_approval_fails_the_run,
+                               approvals_no_test_touches_pass_whether_or_not_some_were_kept,
                                every_test_file_with_a_worker_pool_is_in_a_pooled_section,
                                ci_runs_every_section_in_one_job)):
     try:

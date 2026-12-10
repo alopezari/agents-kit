@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""bin/prune-merged: removes the worktrees and local branches whose work is already in origin's default branch, when
-nothing would be lost, and says why it keeps each of the others."""
+"""bin/prune-merged: removes the worktrees and local branches whose work is merged into origin's default branch (a
+worktree also when GitHub reports it squash-merged), when nothing would be lost, and says why it keeps each of the
+others."""
 import kit_home  # noqa: F401  (first: refuses to test another checkout)
+import json
 import os
 import re
 import shutil
 import subprocess
 import tempfile
+import time
 
 KIT = os.path.realpath(os.path.expanduser("~/.agents"))
 PRUNE = os.path.join(KIT, "bin", "prune-merged")
@@ -718,6 +721,141 @@ def names_the_files_it_cannot_delete(base):
         f"the other branches still go: {out.stdout}"
 
 
+FAKE_GH = """#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+with open(os.environ["GH_CALLS"], "a") as fh:
+    fh.write(json.dumps(args) + "\\n")
+answers = json.load(open(os.environ["GH_ANSWERS"]))
+print(json.dumps(answers.get(args[args.index("--head") + 1], [])))
+"""
+
+
+def on_github(base, main, answers, gh=FAKE_GH):
+    """Point origin at github.com/acme/shop, served from the local bare repo by an ssh stand-in, and put a gh first in
+    PATH (by default one answering `gh pr list --head <branch>` from answers, a {branch: [pull request]} map, and recording
+    each call): the env to run prune-merged with, and the file of calls."""
+    tools = os.path.join(base, "tools")
+    os.makedirs(tools, exist_ok=True)
+    ssh = os.path.join(tools, "ssh")
+    open(ssh, "w").write(f"#!/bin/sh\nexec git upload-pack {os.path.join(base, 'origin.git')}\n")
+    os.chmod(ssh, 0o755)
+    sh(main, "git", "config", "core.sshCommand", ssh)
+    sh(main, "git", "remote", "set-url", "origin", "git@github.com:acme/shop.git")
+    if gh is not None:
+        open(os.path.join(tools, "gh"), "w").write(gh)
+        os.chmod(os.path.join(tools, "gh"), 0o755)
+    calls, answered = os.path.join(base, "gh-calls"), os.path.join(base, "gh-answers.json")
+    open(answered, "w").write(json.dumps(answers))
+    return {**os.environ, "PATH": f"{tools}:{os.environ['PATH']}", "GH_CALLS": calls, "GH_ANSWERS": answered}, calls
+
+
+def gh_calls(calls):
+    """Each recorded `gh` call's arguments."""
+    return [json.loads(line) for line in open(calls)] if os.path.exists(calls) else []
+
+
+def squash_merge(main, name):
+    """Merge branch `name` into origin/trunk as GitHub's squash does: one new commit, so the branch's own aren't in trunk."""
+    sh(main, "git", "merge", "--squash", "-q", name)
+    commit(main, f"{name} (#1)")
+    sh(main, "git", "push", "-q", "origin", "trunk")
+
+
+def head(path):
+    return sh(path, "git", "rev-parse", "HEAD").stdout.strip()
+
+
+def pull_request(tip, state="MERGED", base="trunk"):
+    return {"headRefOid": tip, "state": state, "baseRefName": base}
+
+
+def removes_a_worktree_github_reports_squash_merged(base):
+    main = setup(base)
+    trees = {name: worktree(base, main, name, merged=False)
+             for name in ("squashed", "moved", "open", "closed", "elsewhere", "dirty", "secret", "locked", "detached", "twice")}
+    for name in trees:
+        squash_merge(main, name)
+    ancestor = worktree(base, main, "ancestor")
+    open(os.path.join(trees["dirty"], "notes.txt"), "w").write("draft\n")
+    open(os.path.join(trees["secret"], ".env"), "w").write("TOKEN=1\n")
+    sh(main, "git", "worktree", "lock", trees["locked"])
+    sh(trees["detached"], "git", "switch", "-q", "--detach")
+    tips = {name: head(path) for name, path in trees.items()}
+    answers = {name: [pull_request(tips[name])] for name in trees}
+    answers["moved"] = [pull_request(head(main))]  # merged at another commit than the worktree's HEAD
+    answers["open"] = [pull_request(tips["open"], state="OPEN")]
+    answers["closed"] = [pull_request(tips["closed"], state="CLOSED")]
+    answers["elsewhere"] = [pull_request(tips["elsewhere"], base="release")]
+    answers["twice"] = [pull_request(tips["twice"], state="CLOSED"), pull_request(tips["twice"])]
+    env, calls = on_github(base, main, answers)
+    dry = subprocess.run([PRUNE, "--dry-run"], cwd=main, capture_output=True, text=True, env=env)
+    assert f"would remove {trees['squashed']}" in dry.stdout and os.path.isdir(trees["squashed"]), dry
+    os.remove(calls)
+    out = subprocess.run([PRUNE], cwd=main, capture_output=True, text=True, env=env)
+    for name in ("squashed", "twice"):
+        assert f"removed {trees[name]}" in out.stdout and not os.path.exists(trees[name]), (name, out.stdout)
+    assert f"removed {ancestor}" in out.stdout and not os.path.exists(ancestor), out.stdout
+    for name, reason in (("moved", "no merged pull request"), ("open", "no merged pull request"),
+                         ("closed", "no merged pull request"), ("elsewhere", "no merged pull request"),
+                         ("dirty", "changes"), ("secret", ".env"), ("locked", "locked"), ("detached", "detached")):
+        line = next((line for line in out.stdout.splitlines() if trees[name] in line), "")
+        assert line.startswith(f"kept {trees[name]}:") and reason in line and os.path.isdir(trees[name]), (name, out.stdout)
+    asked = gh_calls(calls)
+    assert sorted(call[call.index("--head") + 1] for call in asked) == ["closed", "elsewhere", "moved", "open", "squashed", "twice"], \
+        f"gh is asked only about worktrees every local rule lets go and whose HEAD isn't in trunk: {asked}"
+    assert all(call[:2] == ["pr", "list"] and call[call.index("--repo") + 1] == "acme/shop" and
+               call[call.index("--state") + 1] == "merged" and call[call.index("--base") + 1] == "trunk" for call in asked), asked
+    assert {"squashed", "twice"} <= branches(main) and "ancestor" not in branches(main), \
+        f"a full run deletes only the branches in trunk's history: {branches(main)}"
+
+
+def keeps_a_squash_merged_worktree_when_github_cannot_answer(base):
+    main = setup(base)
+    squashed = worktree(base, main, "squashed", merged=False)
+    squash_merge(main, "squashed")
+    answers = {"squashed": [pull_request(head(squashed))]}
+    failing = "#!/bin/sh\necho 'To get started with GitHub CLI, please run:  gh auth login' >&2\nexit 4\n"
+    hanging = "#!/bin/sh\nsleep 60\necho '[]'\n"  # its sleep holds the output pipe: the whole group must go
+    for case, gh, reason in (("absent", None, "gh"), ("failing", failing, "gh auth login"), ("hanging", hanging, "15 s")):
+        sh(main, "git", "remote", "set-url", "origin", os.path.join(base, "origin.git"))  # the stand-in ssh can't push
+        ancestor = worktree(base, main, f"ancestor-{case}")
+        env, _ = on_github(base, main, answers, gh)
+        if gh is None:  # first, so no stand-in is in tools yet
+            env["PATH"] = ":".join(d for d in env["PATH"].split(":") if not os.path.exists(os.path.join(d, "gh")))
+        started = time.monotonic()
+        out = subprocess.run([PRUNE, "--worktrees-only"], cwd=main, capture_output=True, text=True, env=env, timeout=60)
+        took = time.monotonic() - started
+        line = next((line for line in out.stdout.splitlines() if squashed in line), "")
+        assert line.startswith(f"kept {squashed}: has commits not in origin/trunk") and reason in line, (case, out)
+        assert os.path.isdir(squashed) and f"removed {ancestor}" in out.stdout and not os.path.exists(ancestor), (case, out)
+        assert case != "hanging" or took < 30, f"a gh that hangs is given up after 15 s: {took:.1f} s"
+
+
+def worktrees_only_removes_the_worktrees_and_nothing_else(base):
+    main = setup(base)
+    home = os.path.join(base, "home")
+    os.makedirs(home)
+    squashed = worktree(base, main, "squashed", merged=False)
+    squash_merge(main, "squashed")
+    done = worktree(base, main, "done")
+    for path in (squashed, done):
+        subprocess.run(["python3", os.path.join(KIT, "hooks", "phase_switches.py"), "set", "off", "audit"], cwd=path,
+                       capture_output=True, text=True, env={**os.environ, "HOME": home}, check=True)
+    sh(main, "git", "worktree", "remove", done)  # a merged branch checked out nowhere: a full run would delete it
+    files = kit_files(main, "squashed", WAITING_GUIDE) + kit_files(main, "done", WAITING_GUIDE)
+    env, _ = on_github(base, main, {"squashed": [pull_request(head(squashed))]})
+    env["HOME"] = home
+    store = sorted(os.listdir(branch_store(home)))
+    out = subprocess.run([PRUNE, "--worktrees-only"], cwd=main, capture_output=True, text=True, env=env)
+    assert out.returncode == 0 and f"removed {squashed}" in out.stdout and not os.path.exists(squashed), out
+    assert "branch" not in out.stdout, f"no line about a branch: {out.stdout}"
+    assert {"squashed", "done"} <= branches(main), branches(main)
+    assert sorted(os.listdir(branch_store(home))) == store == ["done.json", "squashed.json"], store
+    assert all(os.path.exists(path) for path in files), [path for path in files if not os.path.exists(path)]
+    assert watch_list(main) == [], "no waiting step moves to the watch list"
+
+
 for test in kit_home.selected((removes_merged_and_keeps_the_rest_with_reasons, keeps_the_worktree_it_runs_in,
                                a_failed_fetch_removes_nothing, keeps_a_worktree_it_cannot_inspect,
                                forgets_the_phase_switches_of_the_branches_it_deletes, forgets_the_role_of_a_branch_with_no_switches,
@@ -733,7 +871,9 @@ for test in kit_home.selected((removes_merged_and_keeps_the_rest_with_reasons, k
                                a_branch_with_no_waiting_step_needs_no_watch_list, a_watch_entry_copies_the_checks_a_sandbox_kept_in_tmpdir,
                                a_copy_cut_short_is_made_again_on_the_next_run,
                                a_watch_entry_holds_each_sub_step_and_its_latest_row,
-                               a_renamed_branch_moves_the_waiting_step_of_each_of_its_guides)):
+                               a_renamed_branch_moves_the_waiting_step_of_each_of_its_guides,
+                               removes_a_worktree_github_reports_squash_merged, keeps_a_squash_merged_worktree_when_github_cannot_answer,
+                               worktrees_only_removes_the_worktrees_and_nothing_else)):
     base = os.path.realpath(tempfile.mkdtemp(prefix="agents-test-prune-"))
     # the copies of reports a sandbox keeps in $TMPDIR/agents-specs: never the user's own, nor another test's.
     os.environ["TMPDIR"] = os.path.join(base, "tmp")
