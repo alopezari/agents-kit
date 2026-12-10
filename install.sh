@@ -56,11 +56,15 @@ hook() {
 
 # retire_hooks <settings.json>: remove the kit hooks, in the exact form hook() writes, that no hook() call made for this
 # file registers under their event any more; a group or an event goes only when that empties it, other hooks untouched.
+# Call it after the file's last hook(): a hook registered later would be removed and added back on every run.
+# RETIRED holds what it removed.
+RETIRED=""
 retire_hooks() {
   local file=$1 kept retired
+  RETIRED=""
   [ -e "$file" ] || return 0  # the doctor, before the file exists
   kept=$(printf '%s' "$KIT_HOOKS" | jq -Rs --arg f "$file" 'split("\n") | map(split("\t") | select(.[0] == $f) | .[1:])')
-  local gone='def gone($ev): (.command // "") as $c | ($c | test("\\Apython3 \\$HOME/\\.agents/hooks/[^/\\s]+\\z")) and ([$ev, $c] | IN($kept[]) | not);'
+  local gone='def gone($ev): ((.command | strings) // "") as $c | ($c | test("\\Apython3 \\$HOME/\\.agents/hooks/[^/\\s]+\\z")) and ([$ev, $c] | IN($kept[]) | not);'
   retired=$(jq -r --argjson kept "$kept" "$gone"' .hooks // {} | to_entries[] | .key as $ev | .value[]?.hooks[]? | select(gone($ev))
     | "\($ev) → \(.command | sub(".*/"; ""))"' "$file") \
     || { warn "couldn't read the hooks in $file, so kit hooks it no longer registers weren't looked for"; return 0; }
@@ -77,6 +81,7 @@ retire_hooks() {
     rm -f "$tmp"; warn "couldn't remove the kit hooks it no longer registers from $file; it is left as it was"; return 0
   fi
   mv "$tmp" "$file"
+  RETIRED=$retired
   while IFS= read -r entry; do fix "$(basename "$file") $entry removed: the kit no longer registers it"; done <<<"$retired"
 }
 
@@ -472,6 +477,8 @@ if command -v codex >/dev/null || [ -d "$HOME/.codex" ]; then
     hook "$H" Stop        "" stop_checks.py 660
     hook "$H" SessionStart "" prune_daily.py 10
     retire_hooks "$H"
+    # Trust is keyed by each hook's position, which a removal shifts, and the check below only sees that a key exists.
+    [ -z "$RETIRED" ] || warn "codex trusts hooks by position, so the ones after those removed are skipped until you open Codex and approve them again"
     # Codex silently skips hooks the user hasn't trusted; trust lives in config.toml [hooks.state].
     jq -r '.hooks // {} | to_entries[] | .key as $e | .value | to_entries[] | .key as $i | .value.hooks // [] | to_entries[]
       | "\($e)\t\($i)\t\(.key)\t\(.value.command)"' "$H" 2>/dev/null | while IFS=$'\t' read -r ev i j cmd; do

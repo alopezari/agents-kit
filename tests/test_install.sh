@@ -343,13 +343,14 @@ leftovers() {  # leftovers <file> <with retired: 1|0>: the same additions, with 
   add_hook "$f" Stop "python3 $home/.agents/hooks/old_stop.py"
   add_hook "$f" Stop 'python3 ~/.agents/hooks/old_stop.py'
   add_hook "$f" Stop "$(kit_cmd old_stop.py)"$'\n'"true"
+  jq '.hooks.Stop += [{matcher: "", hooks: [{type: "command", command: 42}]}]' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
 }
 fresh
 for f in "$S" "$H"; do leftovers "$f" 0; jq -S . "$f" > "$f.expected"; cp "$f.saved" "$f"; leftovers "$f" 1; done
 before=$(cksum < "$S")$(cksum < "$H")
 full=$(HOME="$home" AGENTS_SKIP_LAUNCHD=1 "$home/.agents/install.sh" --doctor 2>&1)
 check "the doctor warns about each kit hook the kit no longer registers, in both files, and changes nothing" \
-  'grep -q old_notify.py "$S" && grep -q my-stop.sh "$H.expected" && [ "$(cksum < "$S")$(cksum < "$H")" = "$before" ] && [ "$(grep -c "no longer registers" <<<"$full")" = 8 ] \
+  'grep -q old_notify.py "$S" && grep -q old_notify.py "$H" && [ "$(cksum < "$S")$(cksum < "$H")" = "$before" ] && [ "$(grep -c "no longer registers" <<<"$full")" = 8 ] \
    && grep -q "warn  settings.json Notification → old_notify.py" <<<"$full" && grep -q "warn  hooks.json PostToolUse → guard_bash.py" <<<"$full"'
 backups() { find "$home/.agents/backups" -type f -exec cksum {} + 2>/dev/null | sort; }
 backed_up=$(backups)
@@ -357,13 +358,15 @@ out=$(HOME="$home" AGENTS_SKIP_LAUNCHD=1 "$home/.agents/install.sh" --yes 2>&1)
 check "install.sh removes the kit hooks it no longer registers, and only them: a group or event goes only when that empties it" \
   '[ "$(jq -S . "$S")" = "$(cat "$S.expected")" ] && [ "$(jq -S . "$H")" = "$(cat "$H.expected")" ] \
    && [ "$(grep -c "no longer registers" <<<"$out")" = 8 ]'
+check "removing one from hooks.json says Codex will skip the hooks after it until they are approved again" \
+  'grep -q "warn  codex trusts hooks by position" <<<"$out"'
 check "install.sh backs up each file before removing a retired kit hook from it" \
-  '[ "$(backups)" != "$backed_up" ] && [ -n "$(grep -l old_notify.py $(find "$home/.agents/backups" -name settings.json))" ] \
-   && [ -n "$(grep -l old_notify.py $(find "$home/.agents/backups" -name hooks.json))" ]'
+  '[ "$(backups)" != "$backed_up" ] && [ -n "$(find "$home/.agents/backups" -name settings.json -exec grep -l old_notify.py {} +)" ] \
+   && [ -n "$(find "$home/.agents/backups" -name hooks.json -exec grep -l old_notify.py {} +)" ]'
 backed_up=$(backups)
 out=$(HOME="$home" AGENTS_SKIP_LAUNCHD=1 "$home/.agents/install.sh" --yes 2>&1)
 check "a re-run with nothing to retire removes nothing and backs nothing up" \
-  'grep -q my-stop.sh "$S" && [ "$(jq -S . "$S")" = "$(cat "$S.expected")" ] && [ "$(backups)" = "$backed_up" ] && ! grep -q "no longer registers" <<<"$out"'
+  'grep -q my-stop.sh "$S" && [ "$(jq -S . "$S")" = "$(cat "$S.expected")" ] && [ "$(backups)" = "$backed_up" ] && ! grep -q "no longer registers\|codex trusts hooks by position" <<<"$out"'
 rm -f "$S.expected" "$H.expected"
 for f in "$S" "$H"; do mv "$f.saved" "$f"; done
 rm -rf "$apps" "$wrapper"

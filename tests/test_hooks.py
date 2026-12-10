@@ -3893,6 +3893,11 @@ def reports_save_refuses_on_the_default_branch(base):
     kept = run("save", "evidence", "result.txt", stdin="PASS\n", EVIDENCE_DIR=evidence)
     assert kept.returncode == 0 and open(os.path.join(evidence, "result.txt")).read() == "PASS\n", \
         f"a step after the merge saves into the EVIDENCE_DIR it names, whatever is checked out: {kept}"
+    check = run("save", "check", "A1.sh", stdin="echo PASS\n", EVIDENCE_DIR=evidence)
+    assert check.returncode == 0 and open(os.path.join(evidence, "checks", "A1.sh")).read() == "echo PASS\n", check
+    for args in (("save", "review"), ("save", "checks-guide")):
+        refused = run(*args, EVIDENCE_DIR=evidence)
+        assert refused.returncode == 2 and "default branch" in refused.stderr, f"EVIDENCE_DIR frees only check and evidence: {args} {refused}"
     assert store() == before, "EVIDENCE_DIR alone is written"
     git(repo, "remote", "set-head", "origin", "-d")
     saved = run("save", "review", stdin="# Without origin/HEAD\n")

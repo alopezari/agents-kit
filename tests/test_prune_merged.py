@@ -1,19 +1,15 @@
 #!/usr/bin/env python3
-"""bin/prune-merged: removes the worktrees and local branches whose work is merged into origin's default branch (a
-worktree also when GitHub reports it squash-merged), when nothing would be lost, and says why it keeps each of the
-others."""
+"""bin/prune-merged: removes the worktrees and local branches whose work is merged into origin's default branch, or that
+GitHub reports squash-merged, when nothing would be lost, and says why it keeps each of the others."""
 import kit_home  # noqa: F401  (first: refuses to test another checkout)
-import contextlib
 import importlib.machinery
 import importlib.util
-import io
 import json
 import os
 import re
 import shutil
 import signal
 import subprocess
-import sys
 import tempfile
 import time
 
@@ -733,8 +729,10 @@ import json, os, sys
 args = sys.argv[1:]
 with open(os.environ["GH_CALLS"], "a") as fh:
     fh.write(json.dumps(args) + "\\n")
-answers = json.load(open(os.environ["GH_ANSWERS"]))
-print(json.dumps(answers.get(args[args.index("--head") + 1], [])))
+answer = json.load(open(os.environ["GH_ANSWERS"])).get(args[args.index("--head") + 1], [])
+if answer == "fail":
+    sys.exit("HTTP 502")
+print("<html>rate limited</html>" if answer == "garbled" else json.dumps(answer))
 """
 
 
@@ -1072,36 +1070,53 @@ def keeps_the_squash_merged_branches_when_github_cannot_answer(base):
     out = subprocess.run([PRUNE], cwd=main, capture_output=True, text=True, env=env, timeout=60)
     said = [line for line in out.stdout.splitlines() if "squash" in line]
     assert len(said) == 1 and "2 unmerged branches" in said[0] and "No such file" in said[0] and {"one", "two"} <= branches(main), out
-    assert tips
+
+
+def deletes_a_branch_confirmed_before_github_stopped_answering(base):
+    main = setup(base)
+    confirmed = worktree(base, main, "confirmed", merged=False)  # removed, its branch confirmed squash-merged
+    squash_merge(main, "confirmed")
+    worktree(base, main, "failing", merged=False)  # asked next: GitHub fails here
+    unasked = loose_squash_merged(base, main, "unasked")
+    env, calls = on_github(base, main, {"confirmed": [pull_request(head(confirmed))], "failing": "fail",
+                                        "unasked": [pull_request(unasked)]})
+    out = subprocess.run([PRUNE], cwd=main, capture_output=True, text=True, env=env, timeout=60)
+    assert "confirmed" not in branches(main) and "deleted branch confirmed\n" in out.stdout, out
+    assert {"failing", "unasked"} <= branches(main), out
+    said = [line for line in out.stdout.splitlines() if "without knowing" in line]
+    assert len(said) == 1 and said[0].startswith("kept 1 unmerged branch ") and "HTTP 502" in said[0], out.stdout
+    assert asked_branches(calls) == ["confirmed", "failing"], gh_calls(calls)
+
+
+def says_which_branches_github_answered_unreadably(base):
+    main = setup(base)
+    tips = {name: loose_squash_merged(base, main, name) for name in ("garbled", "squashed")}
+    env, calls = on_github(base, main, {"garbled": "garbled", "squashed": [pull_request(tips["squashed"])]})
+    out = subprocess.run([PRUNE], cwd=main, capture_output=True, text=True, env=env, timeout=60)
+    assert "squashed" not in branches(main) and "garbled" in branches(main), out
+    said = [line for line in out.stdout.splitlines() if "couldn't read GitHub's answer" in line]
+    assert len(said) == 1 and said[0].startswith("kept 1 unmerged branch ") and "squash" in said[0], out.stdout
 
 
 def asks_about_the_newest_branches_first_up_to_the_cap(base):
     main = setup(base)
-    tips = {"older": loose_squash_merged(base, main, "older", "2026-01-01T10:00:00Z"),
-            "newer": loose_squash_merged(base, main, "newer", "2026-06-01T10:00:00Z")}
+    # named against their dates, so refname order would ask about the wrong one
+    tips = {"z-newer": loose_squash_merged(base, main, "z-newer", "2026-06-01T10:00:00Z"),
+            "a-older": loose_squash_merged(base, main, "a-older", "2026-01-01T10:00:00Z"),
+            "held": loose_squash_merged(base, main, "held", "2026-09-01T10:00:00Z")}
+    held = os.path.join(base, "held")  # the newest, but checked out: it isn't counted against the cap
+    sh(main, "git", "worktree", "add", "-q", held, "held")
+    open(os.path.join(held, "notes.txt"), "w").write("draft\n")
     env, calls = on_github(base, main, {name: [pull_request(tip)] for name, tip in tips.items()})
-    prune = load_prune()
-    prune.SQUASH_BRANCHES = 1
-    saved, here, argv = dict(os.environ), os.getcwd(), sys.argv
-    out = io.StringIO()
-    try:
-        os.environ.update(env)
-        os.chdir(main)
-        sys.argv = [PRUNE]
-        with contextlib.redirect_stdout(out):
-            code = prune.main()
-    finally:
-        os.chdir(here)
-        os.environ.clear()
-        os.environ.update(saved)
-        sys.argv = argv
-        for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-            signal.signal(signum, signal.SIG_DFL)
-    printed = out.getvalue()
-    assert code == 0 and "newer" not in branches(main) and "older" in branches(main), printed
-    assert asked_branches(calls) == ["newer"], gh_calls(calls)
-    said = [line for line in printed.splitlines() if "1 more" in line]
-    assert len(said) == 1 and "squash" in said[0], printed
+    run = ("import importlib.machinery, sys; sys.argv = [sys.argv[1]]; "
+           "import importlib.util; loader = importlib.machinery.SourceFileLoader('prune', sys.argv[0]); "
+           "prune = importlib.util.module_from_spec(importlib.util.spec_from_loader('prune', loader)); "
+           "loader.exec_module(prune); prune.SQUASH_BRANCHES = 1; sys.exit(prune.main())")
+    out = subprocess.run(["python3", "-B", "-c", run, PRUNE], cwd=main, capture_output=True, text=True, env=env, timeout=60)
+    assert out.returncode == 0 and "z-newer" not in branches(main) and {"a-older", "held"} <= branches(main), out
+    assert asked_branches(calls) == ["z-newer"], gh_calls(calls)
+    said = [line for line in out.stdout.splitlines() if "1 more" in line]
+    assert len(said) == 1 and "squash" in said[0], out.stdout
 
 
 for test in kit_home.selected((removes_merged_and_keeps_the_rest_with_reasons, keeps_the_worktree_it_runs_in,
@@ -1125,7 +1140,9 @@ for test in kit_home.selected((removes_merged_and_keeps_the_rest_with_reasons, k
                                worktrees_only_keeps_a_worktree_git_used_in_the_last_hour, asks_github_once_when_it_cannot_answer,
                                stopping_it_stops_the_gh_it_runs, stopping_it_as_gh_exits_still_stops_cleanly, names_the_origin_it_can_ask_github_about,
                                deletes_a_branch_github_reports_squash_merged, worktrees_only_asks_github_about_no_branch,
-                               keeps_the_squash_merged_branches_when_github_cannot_answer, asks_about_the_newest_branches_first_up_to_the_cap)):
+                               keeps_the_squash_merged_branches_when_github_cannot_answer,
+                               deletes_a_branch_confirmed_before_github_stopped_answering,
+                               says_which_branches_github_answered_unreadably, asks_about_the_newest_branches_first_up_to_the_cap)):
     base = os.path.realpath(tempfile.mkdtemp(prefix="agents-test-prune-"))
     # the copies of reports a sandbox keeps in $TMPDIR/agents-specs: never the user's own, nor another test's.
     os.environ["TMPDIR"] = os.path.join(base, "tmp")
