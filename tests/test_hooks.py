@@ -7042,15 +7042,30 @@ def prune_daily_returns_while_its_run_goes_on(base):
     secs = time.time() - started
     try:
         assert out.returncode == 0 and secs < plain_secs + 1, f"the hook waited on its run: {secs:.2f}s vs {plain_secs:.2f}s"
-        assert wait_for(record, 10) and "run 1" in open(os.path.join(slow, ".git", "agents", "prune-daily.log")).read()
+        log, deadline = os.path.join(slow, ".git", "agents", "prune-daily.log"), time.time() + 10
+        while time.time() < deadline and not (os.path.exists(log) and "run 1" in open(log).read()):
+            time.sleep(0.2)  # the record is written before the stand-in prints to the log
+        assert "run 1" in open(log).read(), "the run goes on after the hook returned"
     finally:
         pid = int(re.search(r"pid=(\d+)", open(record).read()).group(1)) if os.path.exists(record) else None
         if pid:
             os.killpg(pid, signal.SIGKILL)  # the run's own group: the stand-in and its sleep
 
 
+def prune_daily_stops_a_run_whose_group_is_only_zombies(base):
+    # macOS: killpg on a group left only with unreaped members raises PermissionError, not ProcessLookupError.
+    code = ("import subprocess, sys, time; sys.path.insert(0, sys.argv[1]); import prune_daily; "
+            "run = subprocess.Popen(['true'], start_new_session=True); time.sleep(0.5); prune_daily.stop(run); "
+            "print('stopped', run.returncode)")
+    done = subprocess.run(["python3", "-c", code, os.path.join(KIT, "hooks")], capture_output=True, text=True, timeout=30)
+    assert (done.returncode, done.stdout) == (0, "stopped 0\n"), done
+
+
 def prune_daily_stops_a_run_past_its_limit(base):
-    hook, record = prune_daily_kit(base, then=f"sleep 60 &\necho $! > {os.path.join(base, 'sleeper')}\nwait")
+    # The stand-in records the SIGTERM that comes first; its child ignores it, so only the SIGKILL after it stops that.
+    termed = os.path.join(base, "termed")
+    hook, record = prune_daily_kit(base, then=f"trap 'echo term > {termed}; exit 0' TERM\n(trap '' TERM; exec sleep 60) &\n"
+                                              f"echo $! > {os.path.join(base, 'sleeper')}\nwait")
     main, _ = repo_with_a_worktree(base)
     output = os.path.join(base, "run.log")
     code = ("import sys; sys.path.insert(0, sys.argv[1]); import prune_daily; prune_daily.RUN_LIMIT = 1; "
@@ -7064,6 +7079,7 @@ def prune_daily_stops_a_run_past_its_limit(base):
         assert done.returncode == 0 and time.time() - started < 10, done
         time.sleep(0.5)
         assert subprocess.run(["ps", "-p", str(sleeper)], capture_output=True).returncode != 0, "the run's children stop with it"
+        assert os.path.exists(termed), "the run is asked to stop before it is killed, so it can stop the gh it runs"
     finally:
         try:
             os.kill(sleeper, signal.SIGKILL)
@@ -7126,7 +7142,7 @@ TESTS = [a_stacked_branch_is_measured_against_its_parent, a_phase_line_switches_
           post_edit_syntax_feedback, a_git_call_that_hangs_times_out_and_keeps_the_edits, stop_clears_only_the_edits_it_checked,
           a_delete_only_patch_is_checked, stamp_flags_take_an_equals_sign, a_verify_report_that_cant_be_written_is_said,
           a_base_with_no_common_commit_fails_the_stamps, the_problem_cap_never_hides_a_question, impeccable_files_in_a_shared_repo_need_the_user_first, impeccable_guard_edge_cases, impeccable_guard_reads_prose_as_text,
-         prune_daily_starts_a_run_once_a_day, prune_daily_runs_from_a_worktree_on_the_main_checkouts_stamp, prune_daily_starts_nothing_where_it_cannot_prune, prune_daily_starts_one_run_for_concurrent_sessions, prune_daily_returns_while_its_run_goes_on, prune_daily_stops_a_run_past_its_limit, prune_daily_ignores_a_malformed_payload, prune_daily_logs_a_start_it_cannot_make]
+         prune_daily_starts_a_run_once_a_day, prune_daily_runs_from_a_worktree_on_the_main_checkouts_stamp, prune_daily_starts_nothing_where_it_cannot_prune, prune_daily_starts_one_run_for_concurrent_sessions, prune_daily_returns_while_its_run_goes_on, prune_daily_stops_a_run_past_its_limit, prune_daily_stops_a_run_whose_group_is_only_zombies, prune_daily_ignores_a_malformed_payload, prune_daily_logs_a_start_it_cannot_make]
 
 if sys.argv[1:]:
     by_name = {t.__name__: t for t in TESTS}

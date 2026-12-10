@@ -99,7 +99,7 @@ def stop(run):
     for sig, grace in ((signal.SIGTERM, STOP_GRACE), (signal.SIGKILL, None)):
         try:
             os.killpg(run.pid, sig)
-        except ProcessLookupError:  # nothing of the group is left
+        except (ProcessLookupError, PermissionError):  # nothing, or on macOS only unreaped zombies, of the group is left
             pass
         try:
             run.wait(timeout=grace)

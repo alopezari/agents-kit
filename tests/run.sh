@@ -65,7 +65,7 @@ def state(root):
     for top, dirs, files in os.walk(root, onerror=fail):
         dirs.sort()
         lines[os.path.normpath(os.path.join("approvals", os.path.relpath(top, root))) + "/"] = None
-        for name in files:
+        for name in files + [name for name in dirs if os.path.islink(os.path.join(top, name))]:
             info = os.lstat(os.path.join(top, name))
             path = os.path.join("approvals", os.path.relpath(os.path.join(top, name), root))
             lines[path] = f"{info.st_size}\t{info.st_mtime_ns}"

@@ -79,8 +79,12 @@ def process_cwds():
 def used_recently(path):
     """Whether git moved HEAD, wrote the index or added to the reflog of this worktree in the last RECENT seconds."""
     gitdir = git(path, "rev-parse", "--absolute-git-dir").strip()
-    times = [os.path.getmtime(f) for f in (os.path.join(gitdir, n) for n in ("HEAD", "index", os.path.join("logs", "HEAD")))
-             if os.path.exists(f)]
+    times = []
+    for name in ("HEAD", "index", os.path.join("logs", "HEAD")):
+        try:
+            times.append(os.path.getmtime(os.path.join(gitdir, name)))
+        except FileNotFoundError:  # never written, or another run removed the worktree meanwhile
+            pass
     return bool(times) and time.time() - max(times) < RECENT
 
 
@@ -182,12 +186,13 @@ def squash_unmerged(path, branch, default, github):
 def stop_asking():
     try:
         os.killpg(asking.pid, signal.SIGKILL)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):  # gone, or on macOS only an unreaped zombie
         pass
 
 
 def stopped(signum, frame):
-    """SIGTERM (prune_daily's limit): `gh` is in a group of its own, so it would outlive this run unless stopped here."""
+    """SIGTERM (prune_daily's limit), SIGINT or SIGHUP: `gh` is in a group of its own, so it would outlive this run
+    unless stopped here."""
     if asking is not None:
         stop_asking()
     sys.exit(128 + signum)
@@ -347,7 +352,8 @@ def main():
         print(__doc__)
         return 2
     dry, worktrees_only = "--dry-run" in args, "--worktrees-only" in args
-    signal.signal(signal.SIGTERM, stopped)
+    for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(signum, stopped)
     os.environ["GIT_OPTIONAL_LOCKS"] = "0"  # git status would rewrite each worktree's index, and make it look used
     try:
         root = git(os.getcwd(), "rev-parse", "--path-format=absolute", "--git-common-dir").strip()

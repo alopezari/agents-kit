@@ -941,6 +941,29 @@ def stopping_it_stops_the_gh_it_runs(base):
             pass
 
 
+def stopping_it_as_gh_exits_still_stops_cleanly(base):
+    # macOS: killpg on a group left only with unreaped members raises PermissionError, not ProcessLookupError.
+    prune = load_prune()
+    prune.asking = subprocess.Popen(["true"], start_new_session=True)
+    time.sleep(0.5)
+    try:
+        prune.stopped(signal.SIGTERM, None)
+    except SystemExit as stop:
+        assert stop.code == 128 + signal.SIGTERM, stop.code
+    else:
+        raise AssertionError("stopped() returned instead of ending the run")
+    finally:
+        prune.asking.wait()
+
+
+def load_prune():
+    """bin/prune-merged as a module, so a test can call one of its functions."""
+    loader = importlib.machinery.SourceFileLoader("prune_merged", PRUNE)
+    prune = importlib.util.module_from_spec(importlib.util.spec_from_loader("prune_merged", loader))
+    loader.exec_module(prune)
+    return prune
+
+
 def names_the_origin_it_can_ask_github_about(base):
     main = setup(base)
     squashed = worktree(base, main, "squashed", merged=False)
@@ -949,9 +972,7 @@ def names_the_origin_it_can_ask_github_about(base):
     out = subprocess.run([PRUNE, "--worktrees-only"], cwd=main, capture_output=True, text=True)
     line = next((line for line in out.stdout.splitlines() if squashed in line), "")
     assert line.startswith(f"kept {squashed}:") and "origin isn't on GitHub" in line, out
-    loader = importlib.machinery.SourceFileLoader("prune_merged", PRUNE)
-    prune = importlib.util.module_from_spec(importlib.util.spec_from_loader("prune_merged", loader))
-    loader.exec_module(prune)
+    prune = load_prune()
     for url, repo in (("https://github.com/acme/shop.git", "github.com/acme/shop"),
                       ("https://token@github.com/acme/shop", "github.com/acme/shop"),
                       ("ssh://git@github.com/acme/shop.git", "github.com/acme/shop"),
@@ -982,7 +1003,7 @@ for test in kit_home.selected((removes_merged_and_keeps_the_rest_with_reasons, k
                                removes_a_worktree_github_reports_squash_merged, keeps_a_squash_merged_worktree_when_github_cannot_answer,
                                worktrees_only_removes_the_worktrees_and_nothing_else,
                                worktrees_only_keeps_a_worktree_git_used_in_the_last_hour, asks_github_once_when_it_cannot_answer,
-                               stopping_it_stops_the_gh_it_runs, names_the_origin_it_can_ask_github_about)):
+                               stopping_it_stops_the_gh_it_runs, stopping_it_as_gh_exits_still_stops_cleanly, names_the_origin_it_can_ask_github_about)):
     base = os.path.realpath(tempfile.mkdtemp(prefix="agents-test-prune-"))
     # the copies of reports a sandbox keeps in $TMPDIR/agents-specs: never the user's own, nor another test's.
     os.environ["TMPDIR"] = os.path.join(base, "tmp")
