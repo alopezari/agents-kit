@@ -423,9 +423,10 @@ def an_interrupt_ends_the_running_sections_and_starts_no_other():
                     pass
 
 
-def run_with_approvals(stub_body, before=None):
+def run_with_approvals(stub_body, before=None, installed=False, unreadable=False):
     """run.sh's phase section from a kit checkout outside ~/.agents, so it re-runs under a HOME of its own as from a
-    worktree, with `before` ({path under approvals/: text}) written first and a phase test that runs `stub_body`.
+    worktree (or, installed, from the checkout HOME's .agents links to, as from ~/.agents), with `before` ({path under
+    approvals/: text}) written first, or approvals/ a file when unreadable, and a phase test that runs `stub_body`.
     The exit code, the output and the approvals left, as {path: text}."""
     with tempfile.TemporaryDirectory() as root:
         kit = os.path.join(root, "kit")
@@ -439,11 +440,15 @@ def run_with_approvals(stub_body, before=None):
             os.makedirs(os.path.dirname(os.path.join(approvals, path)), exist_ok=True)
             with open(os.path.join(approvals, path), "w") as file:
                 file.write(text)
+        if unreadable:
+            open(approvals, "w").close()
+        if installed:
+            os.symlink(kit, os.path.join(root, "home", ".agents"))
         done = subprocess.run(["bash", os.path.join(tests, "run.sh"), "phase"], capture_output=True, text=True,
                               errors="replace", env=suite_env(HOME=os.path.join(root, "home"), STUB_DIR=root),
                               timeout=300)
         left = {os.path.relpath(os.path.join(top, name), approvals): open(os.path.join(top, name)).read()
-                for top, _, names in os.walk(approvals) for name in names}
+                for top, _, names in os.walk(approvals) for name in names} if os.path.isdir(approvals) else {}
     return done.returncode, done.stdout + done.stderr, left
 
 
@@ -484,6 +489,27 @@ def approvals_no_test_touches_pass_whether_or_not_some_were_kept():
         assert left == before, (before, left)
         report = approvals_report(out)
         assert len(report) == 1 and re.fullmatch(r"ok   no test wrote \S+/\.agents/approvals", report[0]), (before, out)
+
+
+def approvals_it_cannot_read_before_the_run_fail_it():
+    code, out, _ = run_with_approvals("", unreadable=True)
+    assert code == 1, out
+    report = approvals_report(out)
+    assert report[0].startswith("FAIL couldn't read ") and report[0].endswith("/.agents/approvals before the run"), out
+    assert "approvals is not a directory" in out, f"stderr names why: {out}"
+
+
+def from_the_live_kit_approvals_are_checked_only_while_none_are_kept():
+    writes = 'path = os.path.expanduser("~/.agents/approvals/phases/repo/repo-0badc0de.json")\n' \
+             'os.makedirs(os.path.dirname(path), exist_ok=True)\nopen(path, "w").write("{}")'
+    code, out, left = run_with_approvals(writes, KEPT_APPROVALS, installed=True)
+    report = approvals_report(out)
+    assert code == 0 and len(report) == 1 and report[0].startswith("skipped: ") and "a run from a worktree checks it" in report[0], out
+    assert "phases/repo/repo-0badc0de.json" in left, "the stub did write, so the skip is what passed the run"
+    code, out, _ = run_with_approvals(writes, installed=True)
+    report = approvals_report(out)
+    assert code == 1 and report[0].startswith("FAIL tests wrote the kit's approvals"), \
+        f"with no approvals kept before the run, the live kit's run checks them too: {out}"
 
 
 def every_test_file_with_a_worker_pool_is_in_a_pooled_section():
@@ -528,7 +554,8 @@ for test in kit_home.selected((the_helper_keeps_only_the_named_tests, usage_erro
                                an_interrupt_ends_the_running_sections_and_starts_no_other,
                                a_test_that_writes_the_kits_approvals_fails_the_run,
                                a_test_that_changes_or_removes_a_kept_approval_fails_the_run,
-                               approvals_no_test_touches_pass_whether_or_not_some_were_kept,
+                               approvals_no_test_touches_pass_whether_or_not_some_were_kept, approvals_it_cannot_read_before_the_run_fail_it,
+                               from_the_live_kit_approvals_are_checked_only_while_none_are_kept,
                                every_test_file_with_a_worker_pool_is_in_a_pooled_section,
                                ci_runs_every_section_in_one_job)):
     try:

@@ -2,7 +2,8 @@
 """SessionStart hook for Claude Code and Codex.
 
 Once a day per repository, starts `bin/prune-merged --worktrees-only` in the background from the session's directory,
-so a worktree whose pull request merged goes away without anyone running it. It starts nothing outside a git
+so a worktree whose pull request merged goes away without anyone running it (that run keeps one git used in the last
+hour, where a session may be working). It starts nothing outside a git
 repository, in a bare one, in one without origin/HEAD or without a linked worktree, or when the repository's last start
 is less than a day old; a start stamp dated in the future counts as old. The stamp, a lock and the last run's output
 (`prune-daily.log`, written over the one before) live in the repository's `agents/` directory in its common git
@@ -29,6 +30,7 @@ HOOK = os.path.realpath(__file__)
 PRUNE = os.path.join(os.path.dirname(os.path.dirname(HOOK)), "bin", "prune-merged")  # this kit's, not PATH's
 DAY = 24 * 3600
 RUN_LIMIT = 300  # seconds the whole run may take, its `gh` calls included
+STOP_GRACE = 5  # seconds a run past its limit has to stop on SIGTERM before SIGKILL
 GIT_TIMEOUT = 3  # seconds each of the hook's own git calls may take: the harness waits on it
 
 
@@ -91,6 +93,20 @@ def start(payload):
     log("prune_daily", "started", payload, f"prune-merged --worktrees-only, output in {output.name}")
 
 
+def stop(run):
+    """SIGTERM first, which prune-merged passes on to the `gh` it runs in a group of its own; then SIGKILL to whatever
+    of the group is left after STOP_GRACE."""
+    for sig, grace in ((signal.SIGTERM, STOP_GRACE), (signal.SIGKILL, None)):
+        try:
+            os.killpg(run.pid, sig)
+        except ProcessLookupError:  # nothing of the group is left
+            pass
+        try:
+            run.wait(timeout=grace)
+        except subprocess.TimeoutExpired:
+            pass
+
+
 def supervise(session):
     """Runs prune-merged in its own process group and stops the group past RUN_LIMIT."""
     payload = {"session_id": session, "cwd": os.getcwd()}
@@ -102,8 +118,7 @@ def supervise(session):
     try:
         run.wait(timeout=RUN_LIMIT)
     except subprocess.TimeoutExpired:
-        os.killpg(run.pid, signal.SIGKILL)
-        run.wait()
+        stop(run)
         print(f"stopped prune-merged after {RUN_LIMIT} s", flush=True)
         log("prune_daily", "run-timed-out", payload, f"stopped after {RUN_LIMIT} s")
 

@@ -3,10 +3,13 @@
 worktree also when GitHub reports it squash-merged), when nothing would be lost, and says why it keeps each of the
 others."""
 import kit_home  # noqa: F401  (first: refuses to test another checkout)
+import importlib.machinery
+import importlib.util
 import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
 import time
@@ -750,6 +753,29 @@ def on_github(base, main, answers, gh=FAKE_GH):
     return {**os.environ, "PATH": f"{tools}:{os.environ['PATH']}", "GH_CALLS": calls, "GH_ANSWERS": answered}, calls
 
 
+def idle(path):
+    """Backdate what git last wrote in path's git dir by two hours: --worktrees-only keeps a worktree used in the last hour."""
+    gitdir = sh(path, "git", "rev-parse", "--absolute-git-dir").stdout.strip()
+    for name in ("HEAD", "index", os.path.join("logs", "HEAD")):
+        if os.path.exists(os.path.join(gitdir, name)):
+            os.utime(os.path.join(gitdir, name), (time.time() - 7200,) * 2)
+
+
+def without_gh(env):
+    """env with no gh anywhere in PATH: each directory holding one is replaced by one linking the rest of its programs."""
+    dirs = []
+    for d in env["PATH"].split(":"):
+        if not os.path.exists(os.path.join(d, "gh")):
+            dirs.append(d)
+            continue
+        shadow = tempfile.mkdtemp(prefix="no-gh-", dir=os.environ["TMPDIR"])
+        for name in os.listdir(d):
+            if name != "gh":
+                os.symlink(os.path.join(d, name), os.path.join(shadow, name))
+        dirs.append(shadow)
+    return {**env, "PATH": ":".join(dirs)}
+
+
 def gh_calls(calls):
     """Each recorded `gh` call's arguments."""
     return [json.loads(line) for line in open(calls)] if os.path.exists(calls) else []
@@ -804,7 +830,7 @@ def removes_a_worktree_github_reports_squash_merged(base):
     asked = gh_calls(calls)
     assert sorted(call[call.index("--head") + 1] for call in asked) == ["closed", "elsewhere", "moved", "open", "squashed", "twice"], \
         f"gh is asked only about worktrees every local rule lets go and whose HEAD isn't in trunk: {asked}"
-    assert all(call[:2] == ["pr", "list"] and call[call.index("--repo") + 1] == "acme/shop" and
+    assert all(call[:2] == ["pr", "list"] and call[call.index("--repo") + 1] == "github.com/acme/shop" and
                call[call.index("--state") + 1] == "merged" and call[call.index("--base") + 1] == "trunk" for call in asked), asked
     assert {"squashed", "twice"} <= branches(main) and "ancestor" not in branches(main), \
         f"a full run deletes only the branches in trunk's history: {branches(main)}"
@@ -817,12 +843,15 @@ def keeps_a_squash_merged_worktree_when_github_cannot_answer(base):
     answers = {"squashed": [pull_request(head(squashed))]}
     failing = "#!/bin/sh\necho 'To get started with GitHub CLI, please run:  gh auth login' >&2\nexit 4\n"
     hanging = "#!/bin/sh\nsleep 60\necho '[]'\n"  # its sleep holds the output pipe: the whole group must go
-    for case, gh, reason in (("absent", None, "gh"), ("failing", failing, "gh auth login"), ("hanging", hanging, "15 s")):
+    garbled = "#!/bin/sh\necho '<html>rate limited</html>'\n"
+    for case, gh, reason in (("absent", None, "No such file"), ("failing", failing, "gh auth login"), ("hanging", hanging, "15 s"),
+                             ("garbled", garbled, "couldn't read GitHub's answer")):
         sh(main, "git", "remote", "set-url", "origin", os.path.join(base, "origin.git"))  # the stand-in ssh can't push
         ancestor = worktree(base, main, f"ancestor-{case}")
         env, _ = on_github(base, main, answers, gh)
         if gh is None:  # first, so no stand-in is in tools yet
-            env["PATH"] = ":".join(d for d in env["PATH"].split(":") if not os.path.exists(os.path.join(d, "gh")))
+            env = without_gh(env)
+        idle(squashed), idle(ancestor)
         started = time.monotonic()
         out = subprocess.run([PRUNE, "--worktrees-only"], cwd=main, capture_output=True, text=True, env=env, timeout=60)
         took = time.monotonic() - started
@@ -847,6 +876,7 @@ def worktrees_only_removes_the_worktrees_and_nothing_else(base):
     env, _ = on_github(base, main, {"squashed": [pull_request(head(squashed))]})
     env["HOME"] = home
     store = sorted(os.listdir(branch_store(home)))
+    idle(squashed)
     out = subprocess.run([PRUNE, "--worktrees-only"], cwd=main, capture_output=True, text=True, env=env)
     assert out.returncode == 0 and f"removed {squashed}" in out.stdout and not os.path.exists(squashed), out
     assert "branch" not in out.stdout, f"no line about a branch: {out.stdout}"
@@ -854,6 +884,83 @@ def worktrees_only_removes_the_worktrees_and_nothing_else(base):
     assert sorted(os.listdir(branch_store(home))) == store == ["done.json", "squashed.json"], store
     assert all(os.path.exists(path) for path in files), [path for path in files if not os.path.exists(path)]
     assert watch_list(main) == [], "no waiting step moves to the watch list"
+
+
+def worktrees_only_keeps_a_worktree_git_used_in_the_last_hour(base):
+    main = setup(base)
+    trees = {name: worktree(base, main, name) for name in ("fresh", "stale", "dry")}
+    for name in ("stale", "dry"):
+        idle(trees[name])
+    dry = subprocess.run([PRUNE, "--worktrees-only", "--dry-run"], cwd=main, capture_output=True, text=True)
+    assert dry.returncode == 0 and f"would remove {trees['dry']}" in dry.stdout and os.path.isdir(trees["dry"]), dry
+    out = subprocess.run([PRUNE, "--worktrees-only"], cwd=main, capture_output=True, text=True)
+    line = next((line for line in out.stdout.splitlines() if trees["fresh"] in line), "")
+    assert line.startswith(f"kept {trees['fresh']}:") and "last 60 minutes" in line and os.path.isdir(trees["fresh"]), out
+    assert f"removed {trees['stale']}" in out.stdout and not os.path.exists(trees["stale"]), out
+    full = subprocess.run([PRUNE], cwd=main, capture_output=True, text=True)
+    assert f"removed {trees['fresh']}" in full.stdout, f"a run by hand doesn't wait the hour: {full.stdout}"
+
+
+def asks_github_once_when_it_cannot_answer(base):
+    main = setup(base)
+    trees = [worktree(base, main, name, merged=False) for name in ("one", "two", "three")]
+    for name in ("one", "two", "three"):
+        squash_merge(main, name)
+    failing = "#!/bin/sh\necho call >> \"$GH_CALLS\"\necho 'HTTP 502' >&2\nexit 1\n"
+    env, calls = on_github(base, main, {}, failing)
+    for path in trees:
+        idle(path)
+    out = subprocess.run([PRUNE, "--worktrees-only"], cwd=main, capture_output=True, text=True, env=env, timeout=60)
+    kept = [line for line in out.stdout.splitlines() if line.startswith("kept ")]
+    assert len(kept) == 3 and all("HTTP 502" in line for line in kept), out
+    assert len(open(calls).read().splitlines()) == 1, "after GitHub fails once, the rest of the run doesn't ask it again"
+
+
+def stopping_it_stops_the_gh_it_runs(base):
+    main = setup(base)
+    squashed = worktree(base, main, "squashed", merged=False)
+    squash_merge(main, "squashed")
+    hanging = "#!/bin/sh\necho $$ > \"$GH_CALLS\"\nexec sleep 60\n"
+    env, calls = on_github(base, main, {}, hanging)
+    idle(squashed)
+    run = subprocess.Popen([PRUNE, "--worktrees-only"], cwd=main, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+    deadline = time.monotonic() + 30
+    while not (os.path.exists(calls) and open(calls).read().strip()) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    gh = int(open(calls).read())
+    try:
+        run.send_signal(signal.SIGTERM)
+        assert run.wait(timeout=10) == 128 + signal.SIGTERM, run.communicate()
+        time.sleep(0.3)
+        assert subprocess.run(["ps", "-p", str(gh)], capture_output=True).returncode != 0, "its gh stops with it"
+        assert os.path.isdir(squashed)
+    finally:
+        try:
+            os.kill(gh, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
+def names_the_origin_it_can_ask_github_about(base):
+    main = setup(base)
+    squashed = worktree(base, main, "squashed", merged=False)
+    squash_merge(main, "squashed")
+    idle(squashed)
+    out = subprocess.run([PRUNE, "--worktrees-only"], cwd=main, capture_output=True, text=True)
+    line = next((line for line in out.stdout.splitlines() if squashed in line), "")
+    assert line.startswith(f"kept {squashed}:") and "origin isn't on GitHub" in line, out
+    loader = importlib.machinery.SourceFileLoader("prune_merged", PRUNE)
+    prune = importlib.util.module_from_spec(importlib.util.spec_from_loader("prune_merged", loader))
+    loader.exec_module(prune)
+    for url, repo in (("https://github.com/acme/shop.git", "github.com/acme/shop"),
+                      ("https://token@github.com/acme/shop", "github.com/acme/shop"),
+                      ("ssh://git@github.com/acme/shop.git", "github.com/acme/shop"),
+                      ("git@github.com:acme/shop.git", "github.com/acme/shop"),
+                      ("https://github.example.com/acme/shop.git", None),
+                      ("https://gitlab.com/acme/shop.git", None),
+                      ("git@work-alias:acme/shop.git", None)):
+        sh(main, "git", "remote", "set-url", "origin", url)
+        assert prune.github_repo(main) == repo, (url, prune.github_repo(main))
 
 
 for test in kit_home.selected((removes_merged_and_keeps_the_rest_with_reasons, keeps_the_worktree_it_runs_in,
@@ -873,7 +980,9 @@ for test in kit_home.selected((removes_merged_and_keeps_the_rest_with_reasons, k
                                a_watch_entry_holds_each_sub_step_and_its_latest_row,
                                a_renamed_branch_moves_the_waiting_step_of_each_of_its_guides,
                                removes_a_worktree_github_reports_squash_merged, keeps_a_squash_merged_worktree_when_github_cannot_answer,
-                               worktrees_only_removes_the_worktrees_and_nothing_else)):
+                               worktrees_only_removes_the_worktrees_and_nothing_else,
+                               worktrees_only_keeps_a_worktree_git_used_in_the_last_hour, asks_github_once_when_it_cannot_answer,
+                               stopping_it_stops_the_gh_it_runs, names_the_origin_it_can_ask_github_about)):
     base = os.path.realpath(tempfile.mkdtemp(prefix="agents-test-prune-"))
     # the copies of reports a sandbox keeps in $TMPDIR/agents-specs: never the user's own, nor another test's.
     os.environ["TMPDIR"] = os.path.join(base, "tmp")

@@ -6886,9 +6886,12 @@ def the_real_ps_listing_parses(base):
 
 
 # --- prune_daily ------------------------------------------------------------------------------
+STDIN_KIND = "import os; s, n = os.fstat(0), os.stat(os.devnull); print('null' if (s.st_dev, s.st_ino) == (n.st_dev, n.st_ino) else 'other')"
+
+
 def prune_daily_kit(base, then=""):
     """A copy of prune_daily.py whose bin/prune-merged is a stand-in: each run appends its arguments, directory, prompt
-    settings and stdin to base/prune-runs, prints `run <n>`, then runs the shell code `then`. (The hook, the record.)"""
+    settings and what its stdin is to base/prune-runs, prints `run <n>`, then runs the shell code `then`. (The hook, the record.)"""
     kit = os.path.join(base, "kit")
     os.makedirs(os.path.join(kit, "hooks"))
     os.makedirs(os.path.join(kit, "bin"))
@@ -6897,7 +6900,7 @@ def prune_daily_kit(base, then=""):
     record = os.path.join(base, "prune-runs")
     stub = os.path.join(kit, "bin", "prune-merged")
     with open(stub, "w") as fh:
-        fh.write(f'#!/bin/sh\necho "$* | $PWD | $GIT_TERMINAL_PROMPT $GH_PROMPT_DISABLED | stdin=$(cat) | pid=$$" >> {record}\n'
+        fh.write(f'#!/bin/sh\necho "$* | $PWD | $GIT_TERMINAL_PROMPT $GH_PROMPT_DISABLED | stdin=$(python3 -c "{STDIN_KIND}") | pid=$$" >> {record}\n'
                  f'echo "run $(wc -l < {record} | tr -d " ")"\n{then}\n')
     os.chmod(stub, 0o755)
     return os.path.join(kit, "hooks", "prune_daily.py"), record
@@ -6910,12 +6913,12 @@ def prune_daily(hook, cwd, session="s1"):
                           capture_output=True, text=True, timeout=30)
 
 
-def prune_runs(record, settle=1.0):
-    """Each run the stand-in recorded, once no new one has come for `settle` seconds."""
+def prune_runs(record, at_least=0, settle=1.0):
+    """Each run the stand-in recorded, once there are at_least and no new one has come for `settle` seconds."""
     lines, deadline = None, time.time() + 15
     while time.time() < deadline:
         now = open(record).read().splitlines() if os.path.exists(record) else []
-        if now == lines:
+        if now == lines and len(now) >= at_least:
             return now
         lines = now
         time.sleep(settle)
@@ -6952,19 +6955,23 @@ def prune_daily_starts_a_run_once_a_day(base):
     stamp, output = os.path.join(agents, "prune-daily.stamp"), os.path.join(agents, "prune-daily.log")
     first = prune_daily(hook, main)
     assert (first.returncode, first.stdout, first.stderr) == (0, "", ""), first
-    runs = prune_runs(record)
+    runs = prune_runs(record, 1)
     assert len(runs) == 1, runs
-    assert runs[0].startswith(f"--worktrees-only | {os.path.realpath(main)} | 0 1 | stdin= | "), runs
+    assert runs[0].startswith(f"--worktrees-only | {os.path.realpath(main)} | 0 1 | stdin=null | "), runs
     assert open(output).read() == "run 1\n", "the run's output goes to the repository's log"
     assert [e["cwd"] for e in prune_daily_log("started")] == [main], prune_daily_log()
     again = prune_daily(hook, main, "s2")
-    assert (again.returncode, again.stdout) == (0, "") and len(prune_runs(record)) == 1, "a second session that day starts nothing"
+    assert (again.returncode, again.stdout, again.stderr) == (0, "", "") and len(prune_runs(record)) == 1, \
+        "a second session that day starts nothing"
+    os.utime(stamp, (time.time() - 23 * 3600,) * 2)
+    prune_daily(hook, main, "s23")
+    assert len(prune_runs(record)) == 1, "23 hours after the start is still the same day"
     os.utime(stamp, (time.time() - 25 * 3600,) * 2)
     prune_daily(hook, main, "s3")
-    assert len(prune_runs(record)) == 2 and open(output).read() == "run 2\n", "a day later it runs again, over the last log"
+    assert len(prune_runs(record, 2)) == 2 and open(output).read() == "run 2\n", "a day later it runs again, over the last log"
     os.utime(stamp, (time.time() + 3600,) * 2)  # a clock set back since the last start
     prune_daily(hook, main, "s4")
-    assert len(prune_runs(record)) == 3, "a stamp dated in the future counts as old"
+    assert len(prune_runs(record, 3)) == 3, "a stamp dated in the future counts as old"
     assert len(prune_daily_log("started")) == 3, prune_daily_log()
 
 
@@ -6972,6 +6979,10 @@ def prune_daily_runs_from_a_worktree_on_the_main_checkouts_stamp(base):
     main, here = repo_with_a_worktree(base)
     done = os.path.join(base, "shop-done")
     git(main, "worktree", "add", "-q", "-b", "done", done, "trunk")  # in origin/trunk: the real prune-merged removes it
+    admin = os.path.join(main, ".git", "worktrees", "shop-done")
+    for name in ("HEAD", "index", os.path.join("logs", "HEAD")):  # unused for two hours: no session may be working there
+        if os.path.exists(os.path.join(admin, name)):
+            os.utime(os.path.join(admin, name), (time.time() - 7200,) * 2)
     started = run_hook("prune_daily.py", {"session_id": RUN + "pw1", "cwd": here})
     assert started is None, started
     output = os.path.join(main, ".git", "agents", "prune-daily.log")
@@ -6982,7 +6993,7 @@ def prune_daily_runs_from_a_worktree_on_the_main_checkouts_stamp(base):
     assert f"removed {os.path.realpath(done)}" in text and not os.path.exists(done), text
     assert f"kept {os.path.realpath(here)}: this command runs there" in text and os.path.isdir(here), text
     assert os.path.exists(os.path.join(main, ".git", "agents", "prune-daily.stamp")), "the stamp is the repository's"
-    assert not os.path.exists(os.path.join(main, ".git", "worktrees", "feature", "agents")), "not the worktree's own"
+    assert not os.path.exists(os.path.join(main, ".git", "worktrees", "shop-feature", "agents")), "not the worktree's own"
     assert run_hook("prune_daily.py", {"session_id": RUN + "pw2", "cwd": main}) is None
     assert len(prune_daily_log("started")) == 1, f"the main checkout shares the worktree's stamp: {prune_daily_log()}"
 
@@ -7014,8 +7025,8 @@ def prune_daily_starts_one_run_for_concurrent_sessions(base):
         call.stdin.write(payload)
         call.stdin.close()
     for call in calls:
-        assert call.wait(timeout=30) == 0 and call.stdout.read() == "", call
-    assert len(prune_runs(record)) == 1 and len(prune_daily_log("started")) == 1, (prune_runs(record), prune_daily_log())
+        assert call.wait(timeout=30) == 0 and (call.stdout.read(), call.stderr.read()) == ("", ""), call
+    assert len(prune_runs(record, 1)) == 1 and len(prune_daily_log("started")) == 1, (prune_runs(record), prune_daily_log())
 
 
 def prune_daily_returns_while_its_run_goes_on(base):
@@ -7048,10 +7059,16 @@ def prune_daily_stops_a_run_past_its_limit(base):
     with open(output, "w") as fh:
         done = subprocess.run(["python3", "-c", code, os.path.dirname(hook), RUN + "lim"], cwd=main, stdout=fh,
                               stderr=subprocess.STDOUT, timeout=30)
-    assert done.returncode == 0 and time.time() - started < 10, done
     sleeper = int(open(os.path.join(base, "sleeper")).read())
-    time.sleep(0.5)
-    assert subprocess.run(["ps", "-p", str(sleeper)], capture_output=True).returncode != 0, "the run's children stop with it"
+    try:
+        assert done.returncode == 0 and time.time() - started < 10, done
+        time.sleep(0.5)
+        assert subprocess.run(["ps", "-p", str(sleeper)], capture_output=True).returncode != 0, "the run's children stop with it"
+    finally:
+        try:
+            os.kill(sleeper, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
     assert "stopped prune-merged after 1 s" in open(output).read(), open(output).read()
     assert [e["cwd"] for e in prune_daily_log("run-timed-out")] == [os.path.realpath(main)], prune_daily_log()
 

@@ -51,28 +51,39 @@ PY
 }
 # Nor may a test write the kit's approvals/: run from ~/.agents, it is the user's live store of approvals.
 approvals="$HOME/.agents/approvals"
-approvals_state() { python3 - "$approvals" <<'PY'
+# `state` prints every entry under it, `compare` what changed since the state on stdin; either exits 1 when it can't read it.
+approvals_py='
 import os, sys
-root = sys.argv[1]
-for top, dirs, files in os.walk(root):
-    dirs.sort()
-    print(os.path.normpath(os.path.join("approvals", os.path.relpath(top, root))) + "/")
-    for name in sorted(files):
-        info = os.lstat(os.path.join(top, name))
-        print(os.path.join("approvals", os.path.relpath(os.path.join(top, name), root)), info.st_size, info.st_mtime_ns,
-              sep="\t")
-PY
-}
-approvals_changes() { python3 - "$approvals_before" "$(approvals_state)" <<'PY'
-import sys
-before, after = ({line.split("\t")[0]: line for line in text.splitlines()} for text in sys.argv[1:])
-for path in sorted(set(before) | set(after)):
-    change = "created" if path not in before else "removed" if path not in after else "changed"
-    if before.get(path) != after.get(path):
-        print(f"  {change} {path}")
-PY
-}
-approvals_before=$(approvals_state)
+def state(root):
+    if not os.path.lexists(root):
+        return {}
+    if not os.path.isdir(root):
+        sys.exit(f"{root} is not a directory")
+    def fail(error):
+        raise error
+    lines = {}
+    for top, dirs, files in os.walk(root, onerror=fail):
+        dirs.sort()
+        lines[os.path.normpath(os.path.join("approvals", os.path.relpath(top, root))) + "/"] = None
+        for name in files:
+            info = os.lstat(os.path.join(top, name))
+            path = os.path.join("approvals", os.path.relpath(os.path.join(top, name), root))
+            lines[path] = f"{info.st_size}\t{info.st_mtime_ns}"
+    return lines
+mode, root = sys.argv[1:3]
+if mode == "state":
+    for path, value in sorted(state(root).items()):
+        print(path if value is None else f"{path}\t{value}")
+else:
+    before = dict((line.split("\t", 1) + [None])[:2] for line in sys.stdin.read().splitlines() if line)
+    after = state(root)
+    for path in sorted(set(before) | set(after)):
+        if before.get(path, 0) != after.get(path, 0):
+            print("  " + ("created" if path not in before else "removed" if path not in after else "changed"), path)
+'
+approvals_state() { python3 -c "$approvals_py" state "$approvals"; }
+approvals_changes() { printf '%s\n' "$approvals_before" | python3 -c "$approvals_py" compare "$approvals"; }
+approvals_before=$(approvals_state) && approvals_read=1 || approvals_read=0
 
 # Each section is a function section_<name> (dashes as underscores) that returns non-zero on any failure.
 sections=("hooks|hooks" "generic-verify|generic verify" "gh-wrapper|gh proxy wrapper" "baselines|harness baselines"
@@ -331,7 +342,9 @@ elif [ "$logged" -gt 0 ]; then
 else echo "ok   no test logged into $hook_log"; fi
 
 printf '\n== %s\n' "the kit's approvals untouched"
-if [ -n "$approvals_before" ] && [ -z "${AGENTS_SUITE_OWN_HOME:-}" ]; then
+if [ "$approvals_read" = 0 ]; then
+  echo "FAIL couldn't read $approvals before the run"; fail=1
+elif printf '%s\n' "$approvals_before" | grep -q "$(printf '\t')" && [ -z "${AGENTS_SUITE_OWN_HOME:-}" ]; then
   echo "skipped: $approvals held approvals before the run and live sessions write there; a run from a worktree checks it"
 elif ! changes=$(approvals_changes); then
   echo "FAIL couldn't compare $approvals with its state before the run"; fail=1

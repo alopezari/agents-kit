@@ -925,7 +925,6 @@ check "the instructions links to instructions.md among them" \
 check "and the kit plugin with its marketplace" '[ -z "$(market_path)" ] && [ "$(kit_plugin_state)" = absent ]'
 check "and the kit's hooks and status line from Claude Code and Codex" \
   '! grep -qF "/.agents/" "$S" "$home/.codex/hooks.json"'
-check "the daily worktree prune among them" '! grep -qF "prune_daily.py" "$S" "$home/.codex/hooks.json"'
 check "keeping the user's own hook, skill and settings" \
   'jq -e ".hooks.Stop[0].hooks[0].command == \"my-own-hook\" and .hooks.Notification[0].matcher == \"x\" and .effortLevel == \"medium\"" "$S" >/dev/null && [ -d "$home/.claude/skills/mine" ] && [ -L "$home/.claude/skills/linked-elsewhere" ] \
   && [ -L "$home/.claude/skills/through-the-kit" ]'
