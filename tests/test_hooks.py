@@ -7115,8 +7115,14 @@ def prune_daily_logs_a_start_it_cannot_make(base):
     out = prune_daily(hook, main, "s2")
     assert (out.returncode, out.stdout, out.stderr) == (0, "", ""), out
     assert not os.path.exists(os.path.join(agents, "prune-daily.stamp")) and prune_runs(record) == [], os.listdir(agents)
+    os.chmod(os.path.join(base, "kit", "bin", "prune-merged"), 0o755)
+    os.makedirs(os.path.join(agents, "prune-daily.log"))  # fails the start after the day's stamp is written
+    out = prune_daily(hook, main, "s3")
+    assert (out.returncode, out.stdout, out.stderr) == (0, "", ""), out
+    assert not os.path.exists(os.path.join(agents, "prune-daily.stamp")), "a start that failed leaves no stamp: the next session tries again"
     failed = prune_daily_log("start-failed")
-    assert len(failed) == 2 and "Permission denied" in failed[0]["detail"] and "prune-merged" in failed[1]["detail"], failed
+    assert len(failed) == 3 and "Permission denied" in failed[0]["detail"] and "prune-merged" in failed[1]["detail"] \
+        and "prune-daily.log" in failed[2]["detail"], failed
 
 
 TESTS = [a_stacked_branch_is_measured_against_its_parent, a_phase_line_switches_phases_by_scope, the_old_self_review_name_still_switches_the_review, switches_follow_a_branch_rename, a_rename_is_followed_in_the_checkout_read, same_named_repos_keep_their_own_switches, a_review_rounds_line_says_what_an_unreadable_file_means, coming_back_after_hours_asks_for_the_status_first, a_review_rounds_line_sets_the_re_checks_by_scope, a_session_off_its_main_role_is_told_once, a_matched_session_reads_its_roles_again_only_when_they_change, only_the_user_runs_the_switch_cli, pr_gate_skips_the_phases_switched_off, stop_skips_the_phases_switched_off,
