@@ -154,8 +154,8 @@ for mode in "" --doctor; do
     [ -n "$mode" ] || codex_leftovers
     out=$(PATH="${codex#*|}" HOME="$home" AGENTS_SKIP_LAUNCHD=1 "$home/.agents/install.sh" $mode </dev/null 2>&1)
     check "install.sh ${mode:-(plain)} with no role naming codex, a ~/.codex and ${codex%%|*}: one info line, no Codex warning, its files still wired" \
-      '! grep -qE "codex does not run|codex hook not trusted|codex trusts hooks|hooks are disabled|codex hooks feature|codex runs" <<<"$out" \
-       && [ "$(grep -cxF "$not_checked" <<<"$out")" = 1 ] \
+      '! grep -qE "codex does not run|codex hook not trusted|warn  codex trusts hooks|hooks are disabled|codex hooks feature|codex runs" <<<"$out" \
+       && [ "$(grep -cxF "$not_checked" <<<"$out")" = 1 ] && { [ -n "$mode" ] || grep -q "  info  codex trusts hooks by position: before a role uses Codex" <<<"$out"; } \
        && [ "$(readlink "$home/.codex/AGENTS.md")" = "$home/.agents/instructions.md" ] && jq -e .hooks.Stop "$home/.codex/hooks.json" >/dev/null' \
       || echo "     $(codex_lines "$out")"
   done
@@ -218,7 +218,13 @@ check "--doctor with an unreadable roles file names it and checks Codex as if a 
   'grep -q "  warn  .*roles.*$roles_file" <<<"$doctor" && grep -q "  warn  codex does not run .*roles couldn.t be read" <<<"$doctor" \
    && grep -q "  warn  codex hook not trusted yet .*roles couldn.t be read" <<<"$doctor" && ! grep -qE "(main|support) \(" <<<"$doctor"' \
   || echo "     $(codex_lines "$doctor")"
-rm -f "$roles_file"
+shop_roles="$home/.agents/approvals/phases/roles/branch/broken-0123abcd"
+mkdir -p "$shop_roles"; echo "{not json" > "$shop_roles/old.json"; rm -f "$roles_file"; role "$home" support codex global
+doctor=$(PATH="$home/fakes/failing-codex:$PATH" HOME="$home" AGENTS_SKIP_LAUNCHD=1 "$home/.agents/install.sh" --doctor 2>&1)
+check "--doctor with support codex (global) and another roles file unreadable names both" \
+  'grep -q "  warn  codex does not run .*support (global), and the roles couldn.t be read to tell whether codex is used elsewhere" <<<"$doctor"' \
+  || echo "     $(codex_lines "$doctor")"
+role "$home" support default global; rm -r "$shop_roles"
 mkdir -p "$home/fakes/roles-reader-fails"
 printf '#!/bin/sh\ncase "$*" in *roles_naming*) exit 3;; esac\nexec %s "$@"\n' "$(command -v python3)" > "$home/fakes/roles-reader-fails/python3"
 chmod +x "$home/fakes/roles-reader-fails/python3"

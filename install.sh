@@ -456,7 +456,9 @@ for why in unreadable: print("unreadable:" + why)' "$KIT/hooks" 2>&1) \
   || roles_read="unreadable:Couldn't read the roles: python3 exited $?${roles_read:+ ($(tail -1 <<<"$roles_read"))}"
 roles_unread=$(sed -n 's/^unreadable://p' <<<"$roles_read")
 codex_use=$(sed -n 's/^use://p' <<<"$roles_read")
-[ -z "$roles_unread" ] || codex_use="the roles couldn't be read to tell whether codex is used"
+if [ -n "$roles_unread" ]; then
+  codex_use="${codex_use:+$codex_use, and }the roles couldn't be read to tell whether codex is used${codex_use:+ elsewhere}"
+fi
 if command -v codex >/dev/null || [ -d "$HOME/.codex" ] || [ -n "$codex_use" ]; then
   echo "Codex"
   while IFS= read -r line; do [ -z "$line" ] || warn "$line, so Codex is checked as if a role used it"; done <<<"$roles_unread"
@@ -496,7 +498,11 @@ else
     hook "$H" SessionStart "" prune_daily.py 10
     retire_hooks "$H"
     # Trust is keyed by each hook's position, which a removal shifts, and the check below only sees that a key exists.
-    [ -z "$RETIRED" ] || [ -z "$codex_use" ] || warn "codex trusts hooks by position, so the ones after those removed are skipped until you open Codex and approve them again"
+    # Said even with no codex role: only this run knows the positions shifted, and the trust check can't see it later.
+    if [ -n "$RETIRED" ]; then
+      [ -n "$codex_use" ] && warn "codex trusts hooks by position, so the ones after those removed are skipped until you open Codex and approve them again: $codex_use" \
+        || info "codex trusts hooks by position: before a role uses Codex, open it and approve its hooks again, as the ones after those removed are skipped"
+    fi
     # Codex silently skips hooks the user hasn't trusted; trust lives in config.toml [hooks.state].
     [ -z "$codex_use" ] || jq -r '.hooks // {} | to_entries[] | .key as $e | .value | to_entries[] | .key as $i | .value.hooks // [] | to_entries[]
       | "\($e)\t\($i)\t\(.key)\t\(.value.command)"' "$H" 2>/dev/null | while IFS=$'\t' read -r ev i j cmd; do
