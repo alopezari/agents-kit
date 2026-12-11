@@ -97,8 +97,8 @@ if echo "$without" | grep -q "  info  no profile has personal-repos.txt" && echo
   && ! echo "$with" | grep -q "no profile has personal-repos.txt"; then
   echo "ok   --doctor says when no profile lists personal repositories"
 else echo "FAIL personal-repos.txt: without: $(echo "$without" | grep personal) with: $(echo "$with" | grep personal)"; fail=1; fi
-# Trusting Codex hooks is done in Codex itself, so a new machine legitimately warns about it.
-warnings=$(HOME="$home" AGENTS_SKIP_LAUNCHD=1 "$home/.agents/install.sh" --doctor 2>&1 | grep "  warn " | grep -v "codex hook not trusted")
+# No role names codex by default, so Codex's hooks waiting for trust in Codex itself don't warn either.
+warnings=$(HOME="$home" AGENTS_SKIP_LAUNCHD=1 "$home/.agents/install.sh" --doctor 2>&1 | grep "  warn ")
 if [ -z "$warnings" ]; then echo "ok   --doctor is clean after installing"
 else echo "FAIL --doctor after installing:"; echo "$warnings"; fail=1; fi
 # A key the baseline gained after an install: --check exits 1, which set -e once turned into a silent stop.
@@ -126,25 +126,114 @@ else echo "FAIL --doctor does not print agents-kit <VERSION>"; fail=1; fi
 if echo "$doctor" | grep -q "  warn  oldtool 1.9.3 is older than 1.10"; then
   echo "ok   --doctor reports a program older than its minimum"
 else echo "FAIL --doctor did not flag oldtool 1.9.3 < 1.10"; fail=1; fi
-# A Codex that no longer runs is reported, whether it fails or its link dangles (the ChatGPT app once moved it).
+check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fail=1; return 1; fi; }
+# Codex runs only as a role, main or support, so the doctor checks it only while a role in some scope names codex.
+# role <dir> <main|support> <harness|default> <scope>: set as /flow does, from a checkout in dir or outside one.
+role() { local dir=$1; shift
+  (cd "$dir" && HOME="$home" python3 "$home/.agents/hooks/phase_switches.py" set role "$@" >/dev/null) || { echo "FAIL role $*"; fail=1; }; }
+codex_lines() { grep -i codex <<<"$1" | head -4 | tr '\n' ' '; }
 made_codex_dir=0; [ -d "$home/.codex" ] || { mkdir "$home/.codex"; made_codex_dir=1; }
-mkdir -p "$home/fakes/failing-codex"
+mkdir -p "$home/fakes/failing-codex" "$home/fakes/working-codex" "$home/fakes/no-codex" "$home/fakes/dangling-codex"
 printf '#!/bin/sh\necho "codex: cannot load its runtime" >&2\nexit 1\n' > "$home/fakes/failing-codex/codex"; chmod +x "$home/fakes/failing-codex/codex"
-doctor=$(PATH="$home/fakes/failing-codex:$PATH" HOME="$home" AGENTS_SKIP_LAUNCHD=1 "$home/.agents/install.sh" --doctor 2>&1)
-if echo "$doctor" | grep -q "  warn  codex does not run (codex: cannot load its runtime)"; then
-  echo "ok   --doctor reports a codex that fails to run"
-else echo "FAIL --doctor on a failing codex: $(echo "$doctor" | grep -i codex | head -3)"; fail=1; fi
-# Every program but codex, which is a link to a path that no longer exists.
-mkdir -p "$home/fakes/dangling-codex"
-for program in "$bin"/*; do [ "${program##*/}" = codex ] || ln -s "$program" "$home/fakes/dangling-codex/"; done
+printf '#!/bin/sh\necho "codex-cli 9.9.9"\n' > "$home/fakes/working-codex/codex"; chmod +x "$home/fakes/working-codex/codex"
+# Every program but codex; the dangling one adds codex as a link to a path that no longer exists.
+for program in "$bin"/*; do
+  [ "${program##*/}" = codex ] || { ln -s "$program" "$home/fakes/no-codex/"; ln -s "$program" "$home/fakes/dangling-codex/"; }
+done
 ln -s /Applications/Gone.app/codex "$home/fakes/dangling-codex/codex"
+no_codex="$home/fakes/no-codex:/usr/bin:/bin:/usr/sbin:/sbin"
+not_checked="  info  codex is neither the main nor the support role in any scope: not checked"
+# The plain install registers the kit's Codex hooks first, so the doctor after it has hooks Codex doesn't trust yet.
+# Each plain install starts from a ~/.codex holding only a hook the kit retired and hooks switched off, so its files
+# are wired by that run, and what Codex would make of them isn't reported.
+codex_leftovers() { rm -rf "$home/.codex"; mkdir "$home/.codex"; printf '[features]\nhooks = false\n' > "$home/.codex/config.toml"
+  printf '%s\n' '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"python3 $HOME/.agents/hooks/retired.py"}]}]}}' \
+    > "$home/.codex/hooks.json"; }
+for mode in "" --doctor; do
+  for codex in "a failing codex|$home/fakes/failing-codex:$PATH" "a working codex|$home/fakes/working-codex:$PATH" "no codex on PATH|$no_codex"; do
+    [ -n "$mode" ] || codex_leftovers
+    out=$(PATH="${codex#*|}" HOME="$home" AGENTS_SKIP_LAUNCHD=1 "$home/.agents/install.sh" $mode </dev/null 2>&1)
+    check "install.sh ${mode:-(plain)} with no role naming codex, a ~/.codex and ${codex%%|*}: one info line, no Codex warning, its files still wired" \
+      '! grep -qE "codex does not run|codex hook not trusted|warn  codex trusts hooks|hooks are disabled|codex hooks feature|codex runs" <<<"$out" \
+       && [ "$(grep -cxF "$not_checked" <<<"$out")" = 1 ] && { [ -n "$mode" ] || grep -q "  info  codex trusts hooks by position: before a role uses Codex" <<<"$out"; } \
+       && [ "$(readlink "$home/.codex/AGENTS.md")" = "$home/.agents/instructions.md" ] && jq -e .hooks.Stop "$home/.codex/hooks.json" >/dev/null' \
+      || echo "     $(codex_lines "$out")"
+  done
+done
+sed -i.bak '/^hooks = false$/d' "$home/.codex/config.toml" && rm "$home/.codex/config.toml.bak"
+mv "$home/.codex" "$home/codex.saved"
+out=$(PATH="$no_codex" HOME="$home" AGENTS_SKIP_LAUNCHD=1 "$home/.agents/install.sh" --doctor 2>&1)
+check "--doctor with neither ~/.codex nor codex, and no role naming it, prints nothing about Codex" '! grep -qi codex <<<"$out"' \
+  || echo "     $(codex_lines "$out")"
+# A role naming codex, with neither installed, is named; with the binary alone, the binary is checked.
+role "$home" support codex global
+out=$(PATH="$no_codex" HOME="$home" AGENTS_SKIP_LAUNCHD=1 "$home/.agents/install.sh" --doctor 2>&1)
+check "--doctor with support codex (global) and neither ~/.codex nor codex warns Codex isn't installed, naming the role" \
+  'grep -q "  warn  codex isn.t installed.*support (global)" <<<"$out" && ! grep -qF "$home/.codex/" <<<"$out"' || echo "     $(codex_lines "$out")"
+out=$(PATH="$home/fakes/working-codex:$PATH" HOME="$home" AGENTS_SKIP_LAUNCHD=1 "$home/.agents/install.sh" --doctor 2>&1)
+check "--doctor with support codex (global), a codex binary and no ~/.codex checks the binary" \
+  'grep -qx "  ok    codex runs (codex-cli 9.9.9)" <<<"$out" && ! grep -q "codex isn.t installed" <<<"$out"' || echo "     $(codex_lines "$out")"
+rm -rf "$home/.codex"; mv "$home/codex.saved" "$home/.codex"
+# A Codex that no longer runs is reported, whether it fails or its link dangles (the ChatGPT app once moved it), naming
+# the role that needs it and no other.
+for which in support main; do
+  other=$([ $which = support ] && echo main || echo support)
+  role "$home" $other default global; role "$home" $which codex global
+  doctor=$(PATH="$home/fakes/failing-codex:$PATH" HOME="$home" AGENTS_SKIP_LAUNCHD=1 "$home/.agents/install.sh" --doctor 2>&1)
+  check "--doctor with $which codex (global) reports a codex that fails to run, and hooks Codex doesn't trust yet, naming $which (global)" \
+    'grep -q "  warn  codex does not run (codex: cannot load its runtime).*$which (global)" <<<"$doctor" \
+     && grep -q "  warn  codex hook not trusted yet .*$which (global)" <<<"$doctor" && ! grep -q "$other (" <<<"$doctor" \
+     && ! grep -qF "$not_checked" <<<"$doctor"' || echo "     $(codex_lines "$doctor")"
+done
 doctor=$(PATH="$home/fakes/dangling-codex:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$home" AGENTS_SKIP_LAUNCHD=1 "$home/.agents/install.sh" --doctor 2>&1)
-if echo "$doctor" | grep -q "  warn  codex does not run .*$home/fakes/dangling-codex/codex links to /Applications/Gone.app/codex, which no longer exists"; then
-  echo "ok   --doctor names a dangling codex link"
-else echo "FAIL --doctor on a dangling codex link: $(echo "$doctor" | grep -i codex | head -3)"; fail=1; fi
-[ $made_codex_dir = 1 ] && rmdir "$home/.codex"
+check "--doctor names a dangling codex link" \
+  'grep -q "  warn  codex does not run .*$home/fakes/dangling-codex/codex links to /Applications/Gone.app/codex, which no longer exists.*main (global)" <<<"$doctor"' \
+  || echo "     $(codex_lines "$doctor")"
+# A codex that runs, with every hook trusted as Codex records it in config.toml, gives no Codex warning.
+cp "$home/.codex/config.toml" "$home/config.saved"
+jq -r '.hooks | to_entries[] | .key as $e | .value | to_entries[] | .key as $i | .value.hooks | to_entries[] | "\($e) \($i) \(.key)"' \
+  "$home/.codex/hooks.json" | while read -r ev i j; do
+  printf '[hooks.state."%s:%s:%s:%s"]\n' "$home/.codex/hooks.json" "$(sed -E 's/([a-z])([A-Z])/\1_\2/g' <<<"$ev" | tr '[:upper:]' '[:lower:]')" "$i" "$j"
+done >> "$home/.codex/config.toml"
+doctor=$(PATH="$home/fakes/working-codex:$PATH" HOME="$home" AGENTS_SKIP_LAUNCHD=1 "$home/.agents/install.sh" --doctor 2>&1)
+check "--doctor with main codex (global), a codex that runs and its hooks trusted gives no Codex warning" \
+  'grep -qx "  ok    codex runs (codex-cli 9.9.9)" <<<"$doctor" && ! grep -qi "  warn .*codex" <<<"$doctor"' || echo "     $(codex_lines "$doctor")"
+mv "$home/config.saved" "$home/.codex/config.toml"
+role "$home" main default global
+# A role in a repo or a branch counts from anywhere: install.sh usually runs from ~, outside the repo.
+shop="$home/work/shop"; mkdir -p "$shop"; git -C "$shop" init -q -b feat/x
+role "$shop" support codex repo
+doctor=$(cd "$home" && PATH="$home/fakes/failing-codex:$PATH" HOME="$home" AGENTS_SKIP_LAUNCHD=1 "$home/.agents/install.sh" --doctor 2>&1)
+check "--doctor run outside the repo names support codex (repo shop)" \
+  'grep -q "  warn  codex does not run .*support (repo shop)" <<<"$doctor"' || echo "     $(codex_lines "$doctor")"
+role "$shop" support default repo; role "$shop" main codex branch
+doctor=$(cd "$home" && PATH="$home/fakes/failing-codex:$PATH" HOME="$home" AGENTS_SKIP_LAUNCHD=1 "$home/.agents/install.sh" --doctor 2>&1)
+check "--doctor run outside the repo names main codex (branch feat/x in shop)" \
+  'grep -q "  warn  codex does not run .*main (branch feat/x in shop)" <<<"$doctor" && ! grep -q "repo shop" <<<"$doctor"' || echo "     $(codex_lines "$doctor")"
+role "$shop" main default branch
+# Roles that can't be read may name codex: the doctor names the file and checks Codex without naming a role.
+roles_file="$home/.agents/approvals/phases/roles/global.json"; mkdir -p "${roles_file%/*}"; echo "{not json" > "$roles_file"
+doctor=$(PATH="$home/fakes/failing-codex:$PATH" HOME="$home" AGENTS_SKIP_LAUNCHD=1 "$home/.agents/install.sh" --doctor 2>&1)
+check "--doctor with an unreadable roles file names it and checks Codex as if a role may need it" \
+  'grep -q "  warn  .*roles.*$roles_file" <<<"$doctor" && grep -q "  warn  codex does not run .*roles couldn.t be read" <<<"$doctor" \
+   && grep -q "  warn  codex hook not trusted yet .*roles couldn.t be read" <<<"$doctor" && ! grep -qE "(main|support) \(" <<<"$doctor"' \
+  || echo "     $(codex_lines "$doctor")"
+shop_roles="$home/.agents/approvals/phases/roles/branch/broken-0123abcd"
+mkdir -p "$shop_roles"; echo "{not json" > "$shop_roles/old.json"; rm -f "$roles_file"; role "$home" support codex global
+doctor=$(PATH="$home/fakes/failing-codex:$PATH" HOME="$home" AGENTS_SKIP_LAUNCHD=1 "$home/.agents/install.sh" --doctor 2>&1)
+check "--doctor with support codex (global) and another roles file unreadable names both" \
+  'grep -q "  warn  codex does not run .*support (global), and the roles couldn.t be read to tell whether codex is used elsewhere" <<<"$doctor"' \
+  || echo "     $(codex_lines "$doctor")"
+role "$home" support default global; rm -r "$shop_roles"
+mkdir -p "$home/fakes/roles-reader-fails"
+printf '#!/bin/sh\ncase "$*" in *roles_naming*) exit 3;; esac\nexec %s "$@"\n' "$(command -v python3)" > "$home/fakes/roles-reader-fails/python3"
+chmod +x "$home/fakes/roles-reader-fails/python3"
+doctor=$(PATH="$home/fakes/roles-reader-fails:$home/fakes/failing-codex:$PATH" HOME="$home" AGENTS_SKIP_LAUNCHD=1 "$home/.agents/install.sh" --doctor 2>&1)
+check "--doctor whose roles reader fails says so and checks Codex as if a role may need it" \
+  'grep -q "  warn  Couldn.t read the roles: python3 exited 3" <<<"$doctor" && grep -q "  warn  codex does not run .*roles couldn.t be read" <<<"$doctor" \
+   && ! grep -q "codex is used as" <<<"$doctor"' || echo "     $(codex_lines "$doctor")"
+[ $made_codex_dir = 1 ] && rm -r "$home/.codex"
 
-check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fail=1; fi; }
 # A backtick left bare in a double-quoted message runs the command it meant to name.
 # A message's first line only: a continuation line of a long message isn't checked.
 bare_backticks() { grep -nE '(^|[;&|[:space:]])(warn|echo|printf|say|ok|fix|info)[[:space:]].*"' "$1" | grep -E '(^|[^\\])`'; }
@@ -196,6 +285,7 @@ chmod +x "$home/fakes/hung/"*
 made_codex_dir=0; [ -d "$home/.codex" ] || { mkdir "$home/.codex"; made_codex_dir=1; }
 cp "$home/.agents/profiles/work/deps.txt" "$home/deps.saved"
 printf '%s\n' "required hungdep brew:hungdep a test" "required fastdep>=3.0 brew:fastdep a test" >> "$home/.agents/profiles/work/deps.txt"
+role "$home" support codex global  # codex is run only while a role names it
 hung_calls=2  # hungdep, codex
 # capped <output file> <seconds> <command...>: a hard cap past the bound, so a run that hangs fails here instead of
 # hanging the suite.
@@ -221,12 +311,13 @@ check "install.sh $mode: a --version that never answers gives up after 10 s each
   '[ $status = 0 ] && [ $elapsed -lt $((hung_calls * 10 + 20)) ] \
    && grep -q "  warn  hungdep didn.t answer .hungdep --version. within 10s" <<<"$out" \
    && grep -q "  ok    claude 2.9.0" <<<"$out" && ! grep -q "claude didn.t answer" <<<"$out" \
-   && grep -q "  warn  codex didn.t answer .codex --version. within 10s" <<<"$out" \
+   && grep -q "  warn  codex didn.t answer .codex --version. within 10s.*support (global)" <<<"$out" \
    && grep -q "  ok    fastdep 3.4.5" <<<"$out" && grep -q "  ok    semgrep 1.176.0" <<<"$out" && grep -qx "Done." <<<"$out"'
 [ $status = 0 ] || echo "     exit $status: $(tail -3 <<<"$out" | tr '\n' ' ')"
 done
 mv "$home/deps.saved" "$home/.agents/profiles/work/deps.txt"
 rm -r "$home/fakes/hung" "$home/hung.out"
+role "$home" support default global
 [ $made_codex_dir = 1 ] && rm -r "$home/.codex"
 # A program brew installs whose first --version never answers costs the install its 60 s first-launch bound, not the run.
 neverup="$home/fakes/neverup"; mkdir -p "$neverup"
@@ -354,6 +445,7 @@ check "the doctor warns about each kit hook the kit no longer registers, in both
    && grep -q "warn  settings.json Notification → old_notify.py" <<<"$full" && grep -q "warn  hooks.json PostToolUse → guard_bash.py" <<<"$full"'
 backups() { find "$home/.agents/backups" -type f -exec cksum {} + 2>/dev/null | sort; }
 backed_up=$(backups)
+role "$home" support codex global  # Codex's trust is reported only while a role uses it
 out=$(HOME="$home" AGENTS_SKIP_LAUNCHD=1 "$home/.agents/install.sh" --yes 2>&1)
 check "install.sh removes the kit hooks it no longer registers, and only them: a group or event goes only when that empties it" \
   '[ "$(jq -S . "$S")" = "$(cat "$S.expected")" ] && [ "$(jq -S . "$H")" = "$(cat "$H.expected")" ] \
@@ -367,6 +459,7 @@ backed_up=$(backups)
 out=$(HOME="$home" AGENTS_SKIP_LAUNCHD=1 "$home/.agents/install.sh" --yes 2>&1)
 check "a re-run with nothing to retire removes nothing and backs nothing up" \
   'grep -q my-stop.sh "$S" && [ "$(jq -S . "$S")" = "$(cat "$S.expected")" ] && [ "$(backups)" = "$backed_up" ] && ! grep -q "no longer registers\|codex trusts hooks by position" <<<"$out"'
+role "$home" support default global
 rm -f "$S.expected" "$H.expected"
 for f in "$S" "$H"; do mv "$f.saved" "$f"; done
 rm -rf "$apps" "$wrapper"
