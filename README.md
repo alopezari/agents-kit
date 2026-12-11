@@ -53,7 +53,7 @@ To remove it, `~/.agents/uninstall.sh` lists every link, hook, status line, sche
 What it doesn't do, on a new machine:
 
 1. Install or log in to the harnesses (`claude`, `codex`), the support role's CLI (`agy` by default) and `gh`. Install them before running `install.sh`, which only wires the harnesses it finds.
-2. Trust the Codex hooks. Open Codex once and approve them; `install.sh --doctor` warns until you do.
+2. Trust the Codex hooks. Open Codex once and approve them; while Codex is the main or support role in some scope, `install.sh --doctor` warns until you do.
 3. Install harness plugins, other than the kit's own, or MCP servers. Add the ones you use yourself, or keep their setup in a profile.
 
 Requirements: [`deps.txt`](deps.txt) lists every program the kit runs. `install.sh` offers to install the missing required ones (`python3`, `git`, `jq`, `node`, `gh`) and recommended ones (`semgrep`, `gitleaks`, `php`) through Homebrew, and says how to install the optional ones, each needed by one feature. `install.sh --doctor` reports what is missing, and `tests/run.sh` expects it to report nothing.

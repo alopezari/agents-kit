@@ -1,0 +1,1 @@
+- `install.sh` and `--doctor` check that Codex runs and trusts the kit's hooks only while Codex is the main or support role in some scope, naming each such role and scope; otherwise they say in one line that Codex wasn't checked. A roles file that can't be read is named, and Codex is then checked.

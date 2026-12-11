@@ -737,6 +737,33 @@ def a_branch_with_only_a_role_keeps_it_through_a_rename(base):
     assert DEFAULT_SUPPORT in roles(repo), "a new branch of the old name starts without it"
 
 
+def roles_naming_a_harness_in_every_scope(base):
+    sys.path.insert(0, os.path.join(KIT, "hooks"))
+    sys.dont_write_bytecode = True
+    import phase_switches
+    assert phase_switches.roles_naming("codex") == ([], []), "no store: only the defaults, and none names codex"
+    assert phase_switches.roles_naming("antigravity") == ([("support", "default")], [])
+    repo = new_repo(base)
+    sh(repo, "git", "checkout", "-q", "-b", "feat/x")
+    told(repo, "role support codex repo")
+    told(repo, "role main codex:gpt-6.1-sol:xhigh")
+    told(repo, "role main claude-code:sonnet global")
+    found, unreadable = phase_switches.roles_naming("codex")
+    assert (found, unreadable) == ([("support", "repo shop"), ("main", "branch feat/x in shop")], []), found
+    assert phase_switches.roles_naming("claude-code")[0] == [("main", "default"), ("main", "global")]
+    corrupt = os.path.join(phase_switches.ROLES_STORE, "repo", "other-0123abcd.json")
+    open(corrupt, "w").write("{not json")
+    found, unreadable = phase_switches.roles_naming("codex")
+    assert len(found) == 2 and len(unreadable) == 1 and corrupt in unreadable[0], unreadable
+    branches = os.path.join(phase_switches.ROLES_STORE, "branch")
+    os.chmod(branches, 0)
+    try:
+        found, unreadable = phase_switches.roles_naming("codex")
+    finally:
+        os.chmod(branches, 0o755)
+    assert found == [("support", "repo shop")] and any(branches in why for why in unreadable), unreadable
+
+
 def reading_a_reflog_keeps_to_the_deadline(base):
     common = os.path.join(base, "common")
     os.makedirs(os.path.join(common, "logs", "refs", "heads"))
@@ -778,7 +805,8 @@ TESTS = (switched_off_phases_leave_the_flow, status_line_names_the_branch, statu
          reports_path_takes_several_kinds, reports_path_refuses_an_unknown_kind_before_resolving_any,
          roles_are_set_and_cleared_by_scope, a_role_names_what_it_takes_when_refused,
          roles_outside_a_repo_and_on_a_detached_head, roles_live_beside_the_switches, aliases_follow_the_support_role,
-         an_inactive_alias_says_so_when_switched, a_branch_with_only_a_role_keeps_it_through_a_rename)
+         an_inactive_alias_says_so_when_switched, a_branch_with_only_a_role_keeps_it_through_a_rename,
+         roles_naming_a_harness_in_every_scope)
 
 if sys.argv[1:]:
     by_name = {t.__name__: t for t in TESTS}

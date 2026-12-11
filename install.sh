@@ -447,21 +447,40 @@ if command -v claude >/dev/null || [ -d "$HOME/.claude" ]; then
   fi
 fi
 
-if command -v codex >/dev/null || [ -d "$HOME/.codex" ]; then
+# Codex runs only as a role, main or support (bin/support-run), so it is checked only while a role names it. Any scope
+# counts: install.sh usually runs outside the repo a role is set for. The first line lists the roles, the rest the
+# files that couldn't be read.
+codex_roles=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import phase_switches
+found, unreadable = phase_switches.roles_naming("codex")
+print(", ".join(f"{role} ({scope})" for role, scope in found)); print(*unreadable, sep="\n")' "$KIT/hooks") \
+  || codex_roles=$'\n'"Couldn't read the roles: python3 exited $?"
+roles_unread=$(tail -n +2 <<<"$codex_roles"); codex_roles=$(head -1 <<<"$codex_roles")
+if [ -n "$roles_unread" ]; then codex_use="the roles couldn't be read to tell whether codex is used"
+elif [ -n "$codex_roles" ]; then codex_use="codex is used as $codex_roles"
+else codex_use=""; fi
+if command -v codex >/dev/null || [ -d "$HOME/.codex" ] || [ -n "$codex_use" ]; then
   echo "Codex"
-  answered=0; codex_out=$(bounded codex --version 2>&1) || answered=$?
-  if [ $answered = 0 ]; then ok "codex runs ($codex_out)"
-  elif [ $answered = 124 ]; then
-    warn "codex didn't answer \`codex --version\` within ${VERSION_TIMEOUT}s: the review's cross-model pass and the spec's second reading need it while codex is the support role (\`phase roles\`). Reinstall Codex or relink it."
+  while IFS= read -r line; do [ -z "$line" ] || warn "$line, so Codex is checked as if a role used it"; done <<<"$roles_unread"
+fi
+if ! command -v codex >/dev/null && [ ! -d "$HOME/.codex" ]; then
+  [ -z "$codex_use" ] || warn "codex isn't installed (no codex on PATH and no ~/.codex): $codex_use (\`phase roles\`). Install Codex or change the role."
+else
+  if [ -z "$codex_use" ]; then info "codex is neither the main nor the support role in any scope: not checked"
   else
-    if ! command -v codex >/dev/null; then
-      codex_out="not found on PATH"
-      IFS=: read -ra path_dirs <<<"$PATH"
-      for dir in "${path_dirs[@]}"; do
-        [ -L "$dir/codex" ] && [ ! -e "$dir/codex" ] && { codex_out+="; $dir/codex links to $(readlink "$dir/codex"), which no longer exists"; break; }
-      done
+    answered=0; codex_out=$(bounded codex --version 2>&1) || answered=$?
+    if [ $answered = 0 ]; then ok "codex runs ($codex_out)"
+    elif [ $answered = 124 ]; then
+      warn "codex didn't answer \`codex --version\` within ${VERSION_TIMEOUT}s: $codex_use (\`phase roles\`). Reinstall Codex or relink it."
+    else
+      if ! command -v codex >/dev/null; then
+        codex_out="not found on PATH"
+        IFS=: read -ra path_dirs <<<"$PATH"
+        for dir in "${path_dirs[@]}"; do
+          [ -L "$dir/codex" ] && [ ! -e "$dir/codex" ] && { codex_out+="; $dir/codex links to $(readlink "$dir/codex"), which no longer exists"; break; }
+        done
+      fi
+      warn "codex does not run ($(head -1 <<<"$codex_out")): $codex_use (\`phase roles\`). Reinstall Codex or relink it."
     fi
-    warn "codex does not run ($(head -1 <<<"$codex_out")): the review's cross-model pass and the spec's second reading need it while codex is the support role (\`phase roles\`). Reinstall Codex or relink it."
   fi
   link "$KIT/instructions.md" "$HOME/.codex/AGENTS.md"
   skills "$HOME/.codex/skills"
@@ -480,11 +499,11 @@ if command -v codex >/dev/null || [ -d "$HOME/.codex" ]; then
     # Trust is keyed by each hook's position, which a removal shifts, and the check below only sees that a key exists.
     [ -z "$RETIRED" ] || warn "codex trusts hooks by position, so the ones after those removed are skipped until you open Codex and approve them again"
     # Codex silently skips hooks the user hasn't trusted; trust lives in config.toml [hooks.state].
-    jq -r '.hooks // {} | to_entries[] | .key as $e | .value | to_entries[] | .key as $i | .value.hooks // [] | to_entries[]
+    [ -z "$codex_use" ] || jq -r '.hooks // {} | to_entries[] | .key as $e | .value | to_entries[] | .key as $i | .value.hooks // [] | to_entries[]
       | "\($e)\t\($i)\t\(.key)\t\(.value.command)"' "$H" 2>/dev/null | while IFS=$'\t' read -r ev i j cmd; do
       snake=$(sed -E 's/([a-z])([A-Z])/\1_\2/g' <<<"$ev" | tr '[:upper:]' '[:lower:]')
       grep -qF "hooks.json:$snake:$i:$j\"]" "$HOME/.codex/config.toml" 2>/dev/null \
-        || warn "codex hook not trusted yet (skipped silently): $ev → ${cmd##*/}. Open Codex and approve it."
+        || warn "codex hook not trusted yet (skipped silently): $ev → ${cmd##*/}. Open Codex and approve it: $codex_use."
     done
   fi
   grep -q '^hooks = false' "$HOME/.codex/config.toml" 2>/dev/null \
