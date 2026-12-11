@@ -3856,6 +3856,55 @@ def reports_save_refuses_without_touching_the_old_file(base):
     assert not leftovers, f"no temporary files left: {leftovers}"
 
 
+def reports_save_refuses_on_the_default_branch(base):
+    repo = new_repo(base, "shop")
+    origin = os.path.join(base, "origin.git")
+    git(base, "init", "-q", "--bare", origin)
+    git(repo, "remote", "add", "origin", origin)
+    git(repo, "push", "-q", "origin", "trunk")
+    git(repo, "remote", "set-head", "origin", "trunk")
+    reports = os.path.expanduser("~/.agents/bin/reports")
+    session = {key: value for key, value in os.environ.items() if key != "EVIDENCE_DIR"}
+
+    def run(*args, stdin="# x\n", **env):
+        return subprocess.run([reports, *args], cwd=repo, input=stdin, capture_output=True, text=True, env={**session, **env})
+
+    def store():
+        found = {}
+        for root, _, files in os.walk(os.path.join(repo, ".git", "agents")):
+            for name in files:
+                found[os.path.join(root, name)] = open(os.path.join(root, name), "rb").read()
+        return found
+    git(repo, "switch", "-q", "-c", "feat/ok")
+    saved = run("save", "review", stdin="# Feature review\n")
+    assert saved.returncode == 0 and open(saved.stdout.strip()).read() == "# Feature review\n", f"another branch saves: {saved}"
+    git(repo, "switch", "-q", "trunk")
+    review = run("path", "review").stdout.strip()
+    open(review, "w").write("# A review saved on trunk before\n")
+    before = store()
+    for args in (("save", "review"), ("save", "spec"), ("save", "checks-guide"), ("save", "check", "A1.sh"),
+                 ("save", "evidence", "notes.md")):
+        refused = run(*args)
+        assert refused.returncode == 2 and not refused.stdout, (args, refused)
+        assert "trunk" in refused.stderr and "default branch" in refused.stderr and "own branch" in refused.stderr, (args, refused.stderr)
+        assert store() == before, f"{args} wrote before refusing"
+    evidence = os.path.join(base, "watched")
+    os.makedirs(evidence)
+    kept = run("save", "evidence", "result.txt", stdin="PASS\n", EVIDENCE_DIR=evidence)
+    assert kept.returncode == 0 and open(os.path.join(evidence, "result.txt")).read() == "PASS\n", \
+        f"a step after the merge saves into the EVIDENCE_DIR it names, whatever is checked out: {kept}"
+    check = run("save", "check", "A1.sh", stdin="echo PASS\n", EVIDENCE_DIR=evidence)
+    assert check.returncode == 0 and open(os.path.join(evidence, "checks", "A1.sh")).read() == "echo PASS\n", check
+    for args in (("save", "review"), ("save", "checks-guide")):
+        refused = run(*args, EVIDENCE_DIR=evidence)
+        assert refused.returncode == 2 and "default branch" in refused.stderr, f"EVIDENCE_DIR frees only check and evidence: {args} {refused}"
+    assert store() == before, "EVIDENCE_DIR alone is written"
+    git(repo, "remote", "set-head", "origin", "-d")
+    saved = run("save", "review", stdin="# Without origin/HEAD\n")
+    assert saved.returncode == 0 and open(review).read() == "# Without origin/HEAD\n", \
+        f"without origin/HEAD there is no default branch to refuse: {saved}"
+
+
 def stop_suggests_a_fresh_session_once_the_pr_is_open(base):
     repo = new_repo(base)
     git(repo, "switch", "-q", "-c", "feat/big")
@@ -6895,7 +6944,7 @@ def prune_daily_kit(base, then=""):
     kit = os.path.join(base, "kit")
     os.makedirs(os.path.join(kit, "hooks"))
     os.makedirs(os.path.join(kit, "bin"))
-    for script in ("prune_daily.py", "hooklog.py"):
+    for script in ("prune_daily.py", "hooklog.py", "process_group.py"):
         shutil.copy(H + script, os.path.join(kit, "hooks", script))
     record = os.path.join(base, "prune-runs")
     stub = os.path.join(kit, "bin", "prune-merged")
@@ -7135,7 +7184,7 @@ TESTS = [a_stacked_branch_is_measured_against_its_parent, a_phase_line_switches_
          a_plain_request_approves_a_database_statement_for_that_turn, a_message_asking_to_merge_approves_gh_pr_merge_for_that_turn,
          a_message_asking_to_push_approves_that_protected_branch, a_first_push_to_an_empty_remote_needs_no_approval, guard_mcp_logs_browser_mcp, pr_gate_review_and_validation, validate_stamp_refuses_empty_recordings, validate_stamp_needs_a_video_per_check, validate_stamp_checks_criteria_coverage, validate_stamp_needs_a_readable_spec, validate_stamp_checks_test_types, validate_stamp_refuses_failed_lookups, evidence_records_the_code_fingerprint, validate_stamp_needs_a_full_suite_run,
          validate_stamp_refuses_a_suite_run_that_doesnt_count, validate_stamp_suite_overlay_edge_cases,
-          stamps_survive_merging_the_default_branch, validate_stamp_needs_evidence, validate_stamp_refuses_stale_evidence, validate_stamp_requires_an_expected_result, a_checks_guide_results_table_needs_no_expected_column, a_checks_guide_step_can_wait_or_be_waived, evidence_env_records_the_environment, evidence_env_survives_probes_that_fail_hang_or_flood, evidence_env_keeps_its_bounds, validate_stamp_needs_a_current_environment_record, unrun_checks_never_hold_the_pr, pr_gate_follows_worktrees, guard_fails_closed, the_pr_gate_launches_few_processes, the_pr_gate_answers_with_slow_git, the_pr_gate_reads_renamed_and_legacy_stamps, a_stamp_check_past_the_budget_denies, a_stamp_check_exiting_above_one_denies, a_stamp_check_killed_by_a_signal_denies, a_stamp_check_printing_nothing_denies, a_stamp_check_answer_cut_short_denies, a_stamp_check_answer_the_guard_does_not_expect_denies, a_stamp_step_that_could_not_tell_denies, a_target_check_that_could_not_tell_denies, the_pr_gate_measures_the_change_again_after_moving_its_files, the_pr_gate_measures_the_change_again_after_a_rename_alone, the_pr_gate_measures_the_change_again_after_a_move_alone, what_the_gate_remembers_tells_writes_and_directories_apart, importers_of_the_stamp_tool_see_no_memo, codex_pr_commands_name_their_checkout, reports_survive_worktree_removal, reports_brief_gives_one_line_per_report, reports_reads_another_branch, reports_refuses_a_word_it_does_not_know, reports_save_writes_each_report_where_reports_path_reads_it, reports_save_writes_a_check_script_into_the_evidence, reports_save_keeps_a_recorded_log, reports_save_refuses_without_touching_the_old_file, the_watch_list_is_one_per_repository, report_paths_asks_one_reports_process_for_all_kinds, evidence_needs_a_branch, overlay_found_from_worktree_with_another_name, overlay_edited_while_it_runs_still_runs_as_it_started, stop_catches_leftovers_in_worktree, stop_checks_edits_after_its_directory_is_removed, stop_skips_a_checkout_removed_while_checked, stop_starts_each_profile_after_turn, stop_never_waits_for_profile_after_turn, stop_logs_an_after_turn_that_cannot_start, hook_log_names_the_suite_run_only_inside_one, stop_catches_committed_leftover,
+          stamps_survive_merging_the_default_branch, validate_stamp_needs_evidence, validate_stamp_refuses_stale_evidence, validate_stamp_requires_an_expected_result, a_checks_guide_results_table_needs_no_expected_column, a_checks_guide_step_can_wait_or_be_waived, evidence_env_records_the_environment, evidence_env_survives_probes_that_fail_hang_or_flood, evidence_env_keeps_its_bounds, validate_stamp_needs_a_current_environment_record, unrun_checks_never_hold_the_pr, pr_gate_follows_worktrees, guard_fails_closed, the_pr_gate_launches_few_processes, the_pr_gate_answers_with_slow_git, the_pr_gate_reads_renamed_and_legacy_stamps, a_stamp_check_past_the_budget_denies, a_stamp_check_exiting_above_one_denies, a_stamp_check_killed_by_a_signal_denies, a_stamp_check_printing_nothing_denies, a_stamp_check_answer_cut_short_denies, a_stamp_check_answer_the_guard_does_not_expect_denies, a_stamp_step_that_could_not_tell_denies, a_target_check_that_could_not_tell_denies, the_pr_gate_measures_the_change_again_after_moving_its_files, the_pr_gate_measures_the_change_again_after_a_rename_alone, the_pr_gate_measures_the_change_again_after_a_move_alone, what_the_gate_remembers_tells_writes_and_directories_apart, importers_of_the_stamp_tool_see_no_memo, codex_pr_commands_name_their_checkout, reports_survive_worktree_removal, reports_brief_gives_one_line_per_report, reports_reads_another_branch, reports_refuses_a_word_it_does_not_know, reports_save_writes_each_report_where_reports_path_reads_it, reports_save_writes_a_check_script_into_the_evidence, reports_save_keeps_a_recorded_log, reports_save_refuses_without_touching_the_old_file, reports_save_refuses_on_the_default_branch, the_watch_list_is_one_per_repository, report_paths_asks_one_reports_process_for_all_kinds, evidence_needs_a_branch, overlay_found_from_worktree_with_another_name, overlay_edited_while_it_runs_still_runs_as_it_started, stop_catches_leftovers_in_worktree, stop_checks_edits_after_its_directory_is_removed, stop_skips_a_checkout_removed_while_checked, stop_starts_each_profile_after_turn, stop_never_waits_for_profile_after_turn, stop_logs_an_after_turn_that_cannot_start, hook_log_names_the_suite_run_only_inside_one, stop_catches_committed_leftover,
           stop_falls_back_to_auto_verify, stop_continues_only_once, the_stop_message_forbids_working_around_a_check_and_names_no_heading,
           stop_flags_secrets_redacted, stop_flags_marked_override_only,
           stop_finds_override_in_primary_checkout_and_health_finds_it_later, verify_stamp_and_effort_nudge,

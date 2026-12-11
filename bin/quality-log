@@ -72,6 +72,7 @@ TEST_TYPES = ("unit", "e2e", "integration", "browser", "query-budget", "accessib
               "migration-round-trip", "visual", "design", "regex-worst-case")
 sys.path.insert(0, os.path.join(KIT, "hooks"))
 from hooklog import session_harness  # noqa: E402
+import process_group  # noqa: E402
 import review_stamp  # noqa: E402
 from review_stamp import quality_log  # noqa: E402
 
@@ -257,10 +258,7 @@ def structure_signals():
     except subprocess.TimeoutExpired:
         # SIGTERM first: lizard and jscpd run in groups of their own, which only structure-facts can kill.
         for sig, wait in ((signal.SIGTERM, 10), (signal.SIGKILL, None)):
-            try:
-                os.killpg(process.pid, sig)
-            except OSError:  # gone already, or macOS's EPERM for a group holding only its unreaped leader
-                pass
+            process_group.signal_group(process.pid, sig)
             try:
                 process.communicate(timeout=wait)
                 break

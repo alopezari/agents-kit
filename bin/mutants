@@ -37,6 +37,8 @@ import time
 
 CHECKOUT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 sys.path.insert(0, os.path.join(CHECKOUT, "repos", "_shared"))
+sys.path.insert(0, os.path.join(CHECKOUT, "hooks"))
+import process_group  # noqa: E402
 import verify_changed  # noqa: E402
 
 FIELDS = ("name", "file", "old", "new", "test")
@@ -189,10 +191,7 @@ def run_test(command, copy, log, clock):
                 if clock.stopped():
                     return None
     finally:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)  # also what a test left running in the background
-        except ProcessLookupError:
-            pass
+        process_group.signal_group(proc.pid, signal.SIGKILL)  # also what a test left running in the background
         proc.wait()
 
 

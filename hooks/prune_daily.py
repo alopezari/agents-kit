@@ -18,13 +18,13 @@ and each failure to start, in the hook log.
 import fcntl
 import json
 import os
-import signal
 import subprocess
 import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from hooklog import log  # noqa: E402
+import process_group  # noqa: E402
 
 HOOK = os.path.realpath(__file__)
 PRUNE = os.path.join(os.path.dirname(os.path.dirname(HOOK)), "bin", "prune-merged")  # this kit's, not PATH's
@@ -96,15 +96,7 @@ def start(payload):
 def stop(run):
     """SIGTERM first, which prune-merged passes on to the `gh` it runs in a group of its own; then SIGKILL to whatever
     of the group is left after STOP_GRACE."""
-    for sig, grace in ((signal.SIGTERM, STOP_GRACE), (signal.SIGKILL, None)):
-        try:
-            os.killpg(run.pid, sig)
-        except (ProcessLookupError, PermissionError):  # nothing, or on macOS only unreaped zombies, of the group is left
-            pass
-        try:
-            run.wait(timeout=grace)
-        except subprocess.TimeoutExpired:
-            pass
+    process_group.stop_group(run, STOP_GRACE)
 
 
 def supervise(session):
