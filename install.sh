@@ -448,16 +448,15 @@ if command -v claude >/dev/null || [ -d "$HOME/.claude" ]; then
 fi
 
 # Codex runs only as a role, main or support (bin/support-run), so it is checked only while a role names it. Any scope
-# counts: install.sh usually runs outside the repo a role is set for. The first line lists the roles, the rest the
-# files that couldn't be read.
-codex_roles=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import phase_switches
+# counts: install.sh usually runs outside the repo a role is set for.
+roles_read=$(python3 -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import phase_switches
 found, unreadable = phase_switches.roles_naming("codex")
-print(", ".join(f"{role} ({scope})" for role, scope in found)); print(*unreadable, sep="\n")' "$KIT/hooks") \
-  || codex_roles=$'\n'"Couldn't read the roles: python3 exited $?"
-roles_unread=$(tail -n +2 <<<"$codex_roles"); codex_roles=$(head -1 <<<"$codex_roles")
-if [ -n "$roles_unread" ]; then codex_use="the roles couldn't be read to tell whether codex is used"
-elif [ -n "$codex_roles" ]; then codex_use="codex is used as $codex_roles"
-else codex_use=""; fi
+if found: print("use:codex is used as " + ", ".join(f"{role} ({scope})" for role, scope in found))
+for why in unreadable: print("unreadable:" + why)' "$KIT/hooks" 2>&1) \
+  || roles_read="unreadable:Couldn't read the roles: python3 exited $?${roles_read:+ ($(tail -1 <<<"$roles_read"))}"
+roles_unread=$(sed -n 's/^unreadable://p' <<<"$roles_read")
+codex_use=$(sed -n 's/^use://p' <<<"$roles_read")
+[ -z "$roles_unread" ] || codex_use="the roles couldn't be read to tell whether codex is used"
 if command -v codex >/dev/null || [ -d "$HOME/.codex" ] || [ -n "$codex_use" ]; then
   echo "Codex"
   while IFS= read -r line; do [ -z "$line" ] || warn "$line, so Codex is checked as if a role used it"; done <<<"$roles_unread"
@@ -497,7 +496,7 @@ else
     hook "$H" SessionStart "" prune_daily.py 10
     retire_hooks "$H"
     # Trust is keyed by each hook's position, which a removal shifts, and the check below only sees that a key exists.
-    [ -z "$RETIRED" ] || warn "codex trusts hooks by position, so the ones after those removed are skipped until you open Codex and approve them again"
+    [ -z "$RETIRED" ] || [ -z "$codex_use" ] || warn "codex trusts hooks by position, so the ones after those removed are skipped until you open Codex and approve them again"
     # Codex silently skips hooks the user hasn't trusted; trust lives in config.toml [hooks.state].
     [ -z "$codex_use" ] || jq -r '.hooks // {} | to_entries[] | .key as $e | .value | to_entries[] | .key as $i | .value.hooks // [] | to_entries[]
       | "\($e)\t\($i)\t\(.key)\t\(.value.command)"' "$H" 2>/dev/null | while IFS=$'\t' read -r ev i j cmd; do
@@ -506,8 +505,10 @@ else
         || warn "codex hook not trusted yet (skipped silently): $ev → ${cmd##*/}. Open Codex and approve it: $codex_use."
     done
   fi
-  grep -q '^hooks = false' "$HOME/.codex/config.toml" 2>/dev/null \
-    && warn "hooks are disabled in ~/.codex/config.toml ([features] hooks = false)" || ok "codex hooks feature enabled"
+  if [ -n "$codex_use" ]; then
+    grep -q '^hooks = false' "$HOME/.codex/config.toml" 2>/dev/null \
+      && warn "hooks are disabled in ~/.codex/config.toml ([features] hooks = false): $codex_use" || ok "codex hooks feature enabled"
+  fi
   for profile in deep light; do link "$KIT/adapters/codex/$profile.config.toml" "$HOME/.codex/$profile.config.toml"; done
   # A symlinked codex binary looks for its code-mode host next to the symlink, not the real binary.
   real=$(readlink "$(command -v codex)" 2>/dev/null || true)

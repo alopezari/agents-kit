@@ -332,7 +332,7 @@ def roles_in(common, branch):
 def roles_naming(harness):
     """([(role, scope)], [why a file couldn't be read]): every role naming `harness` in any scope, whichever checkout
     it applies to, and the defaults. A scope is `default`, `global`, `repo <name>` or `branch <name> in <repo>`."""
-    found = [(role, "default") for role in ROLES if DEFAULT_ROLES[role] == harness]
+    found = [(role, "default") for role in ROLES if DEFAULT_ROLES[role].split(":")[0] == harness]
     unreadable = []
 
     def listed(path):
@@ -347,7 +347,9 @@ def roles_naming(harness):
     # A repo key is the repo's name, a dash and 8 hex digits (repo_key); a branch's file is its branch_key.
     files += [(f"repo {name[:-len('.json')].rsplit('-', 1)[0]}", os.path.join(ROLES_STORE, "repo", name))
               for name in listed(os.path.join(ROLES_STORE, "repo")) if name.endswith(".json")]
-    for key in listed(os.path.join(ROLES_STORE, "branch")):
+    # Only a repo's folder holds branch files: Finder leaves a .DS_Store beside them.
+    for key in (key for key in listed(os.path.join(ROLES_STORE, "branch"))
+                if os.path.isdir(os.path.join(ROLES_STORE, "branch", key))):
         files += [(f"branch {name[:-len('.json')].replace('~', '/')} in {key.rsplit('-', 1)[0]}",
                    os.path.join(ROLES_STORE, "branch", key, name))
                   for name in listed(os.path.join(ROLES_STORE, "branch", key)) if name.endswith(".json")]

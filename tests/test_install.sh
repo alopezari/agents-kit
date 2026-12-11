@@ -144,15 +144,23 @@ ln -s /Applications/Gone.app/codex "$home/fakes/dangling-codex/codex"
 no_codex="$home/fakes/no-codex:/usr/bin:/bin:/usr/sbin:/sbin"
 not_checked="  info  codex is neither the main nor the support role in any scope: not checked"
 # The plain install registers the kit's Codex hooks first, so the doctor after it has hooks Codex doesn't trust yet.
+# Each plain install starts from a ~/.codex holding only a hook the kit retired and hooks switched off, so its files
+# are wired by that run, and what Codex would make of them isn't reported.
+codex_leftovers() { rm -rf "$home/.codex"; mkdir "$home/.codex"; printf '[features]\nhooks = false\n' > "$home/.codex/config.toml"
+  printf '%s\n' '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"python3 $HOME/.agents/hooks/retired.py"}]}]}}' \
+    > "$home/.codex/hooks.json"; }
 for mode in "" --doctor; do
-  for codex in "a failing codex|$home/fakes/failing-codex:$PATH" "no codex on PATH|$no_codex"; do
+  for codex in "a failing codex|$home/fakes/failing-codex:$PATH" "a working codex|$home/fakes/working-codex:$PATH" "no codex on PATH|$no_codex"; do
+    [ -n "$mode" ] || codex_leftovers
     out=$(PATH="${codex#*|}" HOME="$home" AGENTS_SKIP_LAUNCHD=1 "$home/.agents/install.sh" $mode </dev/null 2>&1)
     check "install.sh ${mode:-(plain)} with no role naming codex, a ~/.codex and ${codex%%|*}: one info line, no Codex warning, its files still wired" \
-      '! grep -qE "codex does not run|codex hook not trusted" <<<"$out" && [ "$(grep -cxF "$not_checked" <<<"$out")" = 1 ] \
+      '! grep -qE "codex does not run|codex hook not trusted|codex trusts hooks|hooks are disabled|codex hooks feature|codex runs" <<<"$out" \
+       && [ "$(grep -cxF "$not_checked" <<<"$out")" = 1 ] \
        && [ "$(readlink "$home/.codex/AGENTS.md")" = "$home/.agents/instructions.md" ] && jq -e .hooks.Stop "$home/.codex/hooks.json" >/dev/null' \
       || echo "     $(codex_lines "$out")"
   done
 done
+sed -i.bak '/^hooks = false$/d' "$home/.codex/config.toml" && rm "$home/.codex/config.toml.bak"
 mv "$home/.codex" "$home/codex.saved"
 out=$(PATH="$no_codex" HOME="$home" AGENTS_SKIP_LAUNCHD=1 "$home/.agents/install.sh" --doctor 2>&1)
 check "--doctor with neither ~/.codex nor codex, and no role naming it, prints nothing about Codex" '! grep -qi codex <<<"$out"' \
@@ -201,7 +209,7 @@ check "--doctor run outside the repo names support codex (repo shop)" \
 role "$shop" support default repo; role "$shop" main codex branch
 doctor=$(cd "$home" && PATH="$home/fakes/failing-codex:$PATH" HOME="$home" AGENTS_SKIP_LAUNCHD=1 "$home/.agents/install.sh" --doctor 2>&1)
 check "--doctor run outside the repo names main codex (branch feat/x in shop)" \
-  'grep -q "  warn  codex does not run .*main (branch feat/x in shop)" <<<"$doctor"' || echo "     $(codex_lines "$doctor")"
+  'grep -q "  warn  codex does not run .*main (branch feat/x in shop)" <<<"$doctor" && ! grep -q "repo shop" <<<"$doctor"' || echo "     $(codex_lines "$doctor")"
 role "$shop" main default branch
 # Roles that can't be read may name codex: the doctor names the file and checks Codex without naming a role.
 roles_file="$home/.agents/approvals/phases/roles/global.json"; mkdir -p "${roles_file%/*}"; echo "{not json" > "$roles_file"
@@ -211,6 +219,13 @@ check "--doctor with an unreadable roles file names it and checks Codex as if a 
    && grep -q "  warn  codex hook not trusted yet .*roles couldn.t be read" <<<"$doctor" && ! grep -qE "(main|support) \(" <<<"$doctor"' \
   || echo "     $(codex_lines "$doctor")"
 rm -f "$roles_file"
+mkdir -p "$home/fakes/roles-reader-fails"
+printf '#!/bin/sh\ncase "$*" in *roles_naming*) exit 3;; esac\nexec %s "$@"\n' "$(command -v python3)" > "$home/fakes/roles-reader-fails/python3"
+chmod +x "$home/fakes/roles-reader-fails/python3"
+doctor=$(PATH="$home/fakes/roles-reader-fails:$home/fakes/failing-codex:$PATH" HOME="$home" AGENTS_SKIP_LAUNCHD=1 "$home/.agents/install.sh" --doctor 2>&1)
+check "--doctor whose roles reader fails says so and checks Codex as if a role may need it" \
+  'grep -q "  warn  Couldn.t read the roles: python3 exited 3" <<<"$doctor" && grep -q "  warn  codex does not run .*roles couldn.t be read" <<<"$doctor" \
+   && ! grep -q "codex is used as" <<<"$doctor"' || echo "     $(codex_lines "$doctor")"
 [ $made_codex_dir = 1 ] && rm -r "$home/.codex"
 
 # A backtick left bare in a double-quoted message runs the command it meant to name.
@@ -290,7 +305,7 @@ check "install.sh $mode: a --version that never answers gives up after 10 s each
   '[ $status = 0 ] && [ $elapsed -lt $((hung_calls * 10 + 20)) ] \
    && grep -q "  warn  hungdep didn.t answer .hungdep --version. within 10s" <<<"$out" \
    && grep -q "  ok    claude 2.9.0" <<<"$out" && ! grep -q "claude didn.t answer" <<<"$out" \
-   && grep -q "  warn  codex didn.t answer .codex --version. within 10s" <<<"$out" \
+   && grep -q "  warn  codex didn.t answer .codex --version. within 10s.*support (global)" <<<"$out" \
    && grep -q "  ok    fastdep 3.4.5" <<<"$out" && grep -q "  ok    semgrep 1.176.0" <<<"$out" && grep -qx "Done." <<<"$out"'
 [ $status = 0 ] || echo "     exit $status: $(tail -3 <<<"$out" | tr '\n' ' ')"
 done
@@ -424,6 +439,7 @@ check "the doctor warns about each kit hook the kit no longer registers, in both
    && grep -q "warn  settings.json Notification → old_notify.py" <<<"$full" && grep -q "warn  hooks.json PostToolUse → guard_bash.py" <<<"$full"'
 backups() { find "$home/.agents/backups" -type f -exec cksum {} + 2>/dev/null | sort; }
 backed_up=$(backups)
+role "$home" support codex global  # Codex's trust is reported only while a role uses it
 out=$(HOME="$home" AGENTS_SKIP_LAUNCHD=1 "$home/.agents/install.sh" --yes 2>&1)
 check "install.sh removes the kit hooks it no longer registers, and only them: a group or event goes only when that empties it" \
   '[ "$(jq -S . "$S")" = "$(cat "$S.expected")" ] && [ "$(jq -S . "$H")" = "$(cat "$H.expected")" ] \
@@ -437,6 +453,7 @@ backed_up=$(backups)
 out=$(HOME="$home" AGENTS_SKIP_LAUNCHD=1 "$home/.agents/install.sh" --yes 2>&1)
 check "a re-run with nothing to retire removes nothing and backs nothing up" \
   'grep -q my-stop.sh "$S" && [ "$(jq -S . "$S")" = "$(cat "$S.expected")" ] && [ "$(backups)" = "$backed_up" ] && ! grep -q "no longer registers\|codex trusts hooks by position" <<<"$out"'
+role "$home" support default global
 rm -f "$S.expected" "$H.expected"
 for f in "$S" "$H"; do mv "$f.saved" "$f"; done
 rm -rf "$apps" "$wrapper"

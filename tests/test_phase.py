@@ -739,29 +739,40 @@ def a_branch_with_only_a_role_keeps_it_through_a_rename(base):
 
 def roles_naming_a_harness_in_every_scope(base):
     sys.path.insert(0, os.path.join(KIT, "hooks"))
-    sys.dont_write_bytecode = True
+    writes_bytecode, sys.dont_write_bytecode = sys.dont_write_bytecode, True
     import phase_switches
-    assert phase_switches.roles_naming("codex") == ([], []), "no store: only the defaults, and none names codex"
-    assert phase_switches.roles_naming("antigravity") == ([("support", "default")], [])
-    repo = new_repo(base)
-    sh(repo, "git", "checkout", "-q", "-b", "feat/x")
-    told(repo, "role support codex repo")
-    told(repo, "role main codex:gpt-6.1-sol:xhigh")
-    told(repo, "role main claude-code:sonnet global")
-    found, unreadable = phase_switches.roles_naming("codex")
-    assert (found, unreadable) == ([("support", "repo shop"), ("main", "branch feat/x in shop")], []), found
-    assert phase_switches.roles_naming("claude-code")[0] == [("main", "default"), ("main", "global")]
-    corrupt = os.path.join(phase_switches.ROLES_STORE, "repo", "other-0123abcd.json")
-    open(corrupt, "w").write("{not json")
-    found, unreadable = phase_switches.roles_naming("codex")
-    assert len(found) == 2 and len(unreadable) == 1 and corrupt in unreadable[0], unreadable
-    branches = os.path.join(phase_switches.ROLES_STORE, "branch")
-    os.chmod(branches, 0)
+    sys.dont_write_bytecode = writes_bytecode
+    store = phase_switches.ROLES_STORE
+    shutil.rmtree(store, ignore_errors=True)  # an earlier test in this worker may have left a role behind
     try:
+        assert phase_switches.roles_naming("codex") == ([], []), "no store: only the defaults, and none names codex"
+        assert phase_switches.roles_naming("antigravity") == ([("support", "default")], [])
+        repo = new_repo(base)
+        sh(repo, "git", "checkout", "-q", "-b", "feat/x")
+        told(repo, "role support codex repo")
+        told(repo, "role main codex:gpt-6.1-sol:xhigh")
+        told(repo, "role main claude-code:sonnet global")
+        # Finder leaves .DS_Store in every folder it opens: a file among the repos' folders is no roles file.
+        for folder in ("branch", "repo"):
+            with open(os.path.join(store, folder, ".DS_Store"), "w") as fh:
+                fh.write("finder")
         found, unreadable = phase_switches.roles_naming("codex")
+        assert (found, unreadable) == ([("support", "repo shop"), ("main", "branch feat/x in shop")], []), unreadable
+        assert phase_switches.roles_naming("claude-code")[0] == [("main", "default"), ("main", "global")]
+        corrupt = os.path.join(store, "repo", "other-0123abcd.json")
+        with open(corrupt, "w") as fh:
+            fh.write("{not json")
+        found, unreadable = phase_switches.roles_naming("codex")
+        assert len(found) == 2 and len(unreadable) == 1 and corrupt in unreadable[0], unreadable
+        branches = os.path.join(store, "branch")
+        os.chmod(branches, 0)
+        try:
+            found, unreadable = phase_switches.roles_naming("codex")
+        finally:
+            os.chmod(branches, 0o755)
+        assert found == [("support", "repo shop")] and any(branches in why for why in unreadable), unreadable
     finally:
-        os.chmod(branches, 0o755)
-    assert found == [("support", "repo shop")] and any(branches in why for why in unreadable), unreadable
+        shutil.rmtree(store, ignore_errors=True)
 
 
 def reading_a_reflog_keeps_to_the_deadline(base):
