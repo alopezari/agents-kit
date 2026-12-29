@@ -139,7 +139,8 @@ def an_upgrade_takes_away_what_an_older_version_left(base):
     sh(f"{home}/.agents", "git", "init", "-q")
     sh(f"{home}/.agents", "git", "config", "core.hooksPath", ".githooks")
     write(f"{home}/.claude/settings.json", {"enabledPlugins": {"kit@agents-kit": True}})
-    write(f"{home}/Library/LaunchAgents/com.me.agents-health.plist", "<plist/>")
+    # The older version named its jobs after `id -un`, which $USER needn't match.
+    write(f"{home}/Library/LaunchAgents/com.login.agents-health.plist", "<plist/>")
     write(f"{home}/Library/LaunchAgents/com.me.mine.plist", "<plist/>")
     write(f"{home}/.agents/profiles/work/personal-repos.txt", "github.com/me\n")
     os.makedirs(f"{home}/.claude/skills")
@@ -154,7 +155,7 @@ def an_upgrade_takes_away_what_an_older_version_left(base):
     os.remove(f"{home}/still-loaded")
     done = install(home)
     calls = read(home, "calls")
-    assert "claude plugin marketplace remove agents-kit" in calls and f"launchctl bootout gui/{os.getuid()}/com.me.agents-health" in calls, calls
+    assert "claude plugin marketplace remove agents-kit" in calls and f"launchctl bootout gui/{os.getuid()}/com.login.agents-health" in calls, calls
     assert os.listdir(f"{home}/Library/LaunchAgents") == ["com.me.mine.plist"], done.stdout
     assert read(home, ".agents/local/personal-repos.txt") == "github.com/me\n"
     assert not os.path.lexists(f"{home}/.claude/skills/kit-ship") and os.path.lexists(f"{home}/.claude/skills/mine"), done.stdout
