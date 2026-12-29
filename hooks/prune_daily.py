@@ -10,10 +10,10 @@ is less than a day old; a start stamp dated in the future counts as old. The sta
 directory, which the main checkout and every worktree share.
 
 The run shares no stdin, stdout or stderr with the harness, can't prompt for credentials, and is stopped after
-RUN_LIMIT seconds with everything it started. The hook prints nothing and exits 0 whatever happens; it logs each start,
-and each failure to start, in the hook log.
+RUN_LIMIT seconds with everything it started. The hook prints nothing and exits 0 whatever happens; a run's
+own trouble is in its `prune-daily.log`.
 
-`prune_daily.py --run <session>` is that background run: it is what the hook starts.
+`prune_daily.py --run` is that background run: it is what the hook starts.
 """
 import fcntl
 import json
@@ -23,7 +23,6 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from hooklog import log  # noqa: E402
 import process_group  # noqa: E402
 
 HOOK = os.path.realpath(__file__)
@@ -77,20 +76,18 @@ def start(payload):
         if ran_today(stamp):
             return
         if not os.access(PRUNE, os.X_OK):
-            log("prune_daily", "start-failed", payload, f"{PRUNE} isn't executable")
             return
         with open(stamp, "w"):
             pass
         try:
             with open(os.path.join(agents, "prune-daily.log"), "w") as output:
-                subprocess.Popen([sys.executable, HOOK, "--run", str(payload.get("session_id") or "")], cwd=cwd,
+                subprocess.Popen([sys.executable, HOOK, "--run"], cwd=cwd,
                                  stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
                                  start_new_session=True,
                                  env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GH_PROMPT_DISABLED": "1"})
         except OSError:
             os.remove(stamp)  # the next session tries again
             raise
-    log("prune_daily", "started", payload, f"prune-merged --worktrees-only, output in {output.name}")
 
 
 def stop(run):
@@ -99,25 +96,19 @@ def stop(run):
     process_group.stop_group(run, STOP_GRACE)
 
 
-def supervise(session):
+def supervise():
     """Runs prune-merged in its own process group and stops the group past RUN_LIMIT."""
-    payload = {"session_id": session, "cwd": os.getcwd()}
-    try:
-        run = subprocess.Popen([PRUNE, "--worktrees-only"], stdin=subprocess.DEVNULL, start_new_session=True)
-    except OSError as error:
-        log("prune_daily", "start-failed", payload, str(error))
-        return
+    run = subprocess.Popen([PRUNE, "--worktrees-only"], stdin=subprocess.DEVNULL, start_new_session=True)
     try:
         run.wait(timeout=RUN_LIMIT)
     except subprocess.TimeoutExpired:
         stop(run)
         print(f"stopped prune-merged after {RUN_LIMIT} s", flush=True)
-        log("prune_daily", "run-timed-out", payload, f"stopped after {RUN_LIMIT} s")
 
 
 def main():
     if sys.argv[1:2] == ["--run"]:
-        supervise(sys.argv[2] if len(sys.argv) > 2 else "")
+        supervise()
         return
     try:
         payload = json.load(sys.stdin)
@@ -126,7 +117,7 @@ def main():
     try:
         start(payload)
     except Exception as error:  # a session must start whatever happens here
-        log("prune_daily", "start-failed", payload if isinstance(payload, dict) else {}, f"{type(error).__name__}: {error}")
+        print(f"prune_daily: {type(error).__name__}: {error}", file=sys.stderr)
 
 
 if __name__ == "__main__":

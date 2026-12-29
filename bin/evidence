@@ -1,72 +1,210 @@
-#!/bin/bash
-# Run a validation check and keep what it showed: evidence <id> <command> [args...]
-# Prints the command's output and exits with its code, and saves <id>.txt in `reports path evidence` with the
-# command, directory, time, exit code, the commit and content it ran on, the code's fingerprint before it ran (in a
-# git checkout: the validate stamp matches it where ~/.agents/repos/<repo>/suite lists the full suite) and output. The
-# command is argv, not a string: for a pipe, pass `bash -c '...'`, which the shell guard reads as code. Exits 74 when
-# the evidence couldn't be saved, whatever the command returned.
-# EVIDENCE_DIR saves there instead, from any directory: a checks guide's steps run outside the repository. Without it,
-# a detached HEAD has no evidence directory, so it exits 74.
-# A hook the command runs logs into a directory of this run's own (AGENTS_LOG_DIR, removed at exit) and not into the
-# real log (~/.agents/logs/hooks.jsonl): a check provokes denies on purpose. An AGENTS_LOG_DIR already set is kept.
-set -uo pipefail
-if [ $# -lt 2 ]; then
-  echo "usage: evidence <id> <command> [args...]" >&2
-  exit 64
-fi
-id=$1; shift
-if [[ ! $id =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
-  echo "evidence: the id names a file in the evidence directory: letters, digits, . _ - (got '$id')" >&2
-  exit 64
-fi
-if [ -n "${EVIDENCE_DIR+set}" ] && [ -z "$EVIDENCE_DIR" ]; then
-  echo "evidence: EVIDENCE_DIR is set but empty: the guide's step 0 couldn't find the evidence directory" >&2
-  exit 74
-fi
-dir="${EVIDENCE_DIR:-$("$HOME/.agents/bin/reports" path evidence)}" \
-  || { echo "evidence: \`reports path evidence\` gave no directory; EVIDENCE_DIR names one to save into" >&2; exit 74; }
-output="$(mktemp)" || exit 74
-if [ -z "${AGENTS_LOG_DIR:-}" ]; then
-  own_log_dir=$(mktemp -d) || { echo "evidence: couldn't make a log directory for the check's hooks" >&2; rm -f "$output"; exit 74; }
-  export AGENTS_LOG_DIR=$own_log_dir
-  # EXIT also runs when SIGTERM (the recorder's cap) ends this shell, and leaves its exit code alone.
-  trap 'rm -rf "$own_log_dir"' EXIT
-fi
-# Captured before the command, which may commit: the working tree's content, untracked files included, as a tree
-# written through a copy of the index, which the validate stamp compares. A plain `git status` would rewrite the real one.
-state=", commit none"
-if [ "$(git rev-parse --is-inside-work-tree 2>/dev/null)" = true ] && head=$(git rev-parse --verify --quiet HEAD); then
-  state=", commit $head, tree unknown"
-  index=$(mktemp) && rm -f "$index" && real_index=$(git rev-parse --path-format=absolute --git-path index) \
-    && { [ ! -e "$real_index" ] || cp "$real_index" "$index"; } \
-    && changes=$(git --no-optional-locks status --porcelain) \
-    && state=", commit $head${changes:+, uncommitted changes}, tree unknown" \
-    && GIT_INDEX_FILE=$index git add -A && tree=$(GIT_INDEX_FILE=$index git write-tree) \
-    && state="${state%, tree unknown}, tree $tree" \
-    || echo "evidence: couldn't record the content the check ran on (git failed above): its tree is unknown" >&2
-  rm -f "$index"
-fi
-# Beside this script, not under $HOME like reports: run from a kit worktree, it must ask the hook that checks the line.
-# A fingerprint it can't get only leaves the line out: the check runs and exits as it would.
-stamp="$(dirname "$0")/../hooks/review_stamp.py"
-fingerprint=$([ -f "$stamp" ] && python3 "$stamp" fingerprint 2>/dev/null)
-[[ $fingerprint =~ ^[0-9a-f]{64}$ ]] || fingerprint=
-# A pipe, not >(tee): macOS's bash 3.2 doesn't wait for a process substitution, so the output could be cut short.
-"$@" 2>&1 | tee "$output"
-statuses=("${PIPESTATUS[@]}")
-status=${statuses[0]}
-if [ "${statuses[1]}" != 0 ]; then echo "evidence: couldn't capture the output" >&2; rm -f "$output"; exit 74; fi
-quote="'\\''"
-# The `# in` and `# fingerprint` lines go first: the command after them can span lines, and hold text that looks like them.
-{
-  printf '# in %s, %s, exit %s%s\n' "$PWD" "$(date '+%Y-%m-%d %H:%M:%S %z')" "$status" "$state"
-  [ -z "$fingerprint" ] || printf '# fingerprint %s\n' "$fingerprint"
-  printf '$'
-  for arg in "$@"; do
-    if [[ $arg =~ ^[A-Za-z0-9_./:=@%+,-]+$ ]]; then printf ' %s' "$arg"; else printf " '%s'" "${arg//\'/$quote}"; fi
-  done
-  printf '\n\n'
-  cat "$output"
-} > "$dir/$id.txt" || { echo "evidence: couldn't save $dir/$id.txt" >&2; rm -f "$output"; exit 74; }
-rm -f "$output"
-exit $status
+#!/usr/bin/env python3
+"""Run a check and keep the proof of it: its log and, with --video, a recording.
+
+  evidence [--video] "<what it proves>" <command> [args...]
+  evidence --add "<what it shows>" <file>...    keep a screenshot or a video made elsewhere
+  evidence --dir                                print the folder
+
+Everything goes to ~/.agents/evidence/<repository>/<branch>/ (or $EVIDENCE_DIR), with one line per check in its index.md.
+Running a name again replaces its files. Exits with the command's own code; the command gets no stdin. The video replays
+the saved log in a terminal once the command is done, so it suits a check of any length; without vhs there is only the log.
+"""
+import datetime
+import fcntl
+import json
+import os
+import re
+import secrets
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "hooks"))
+import git_base  # noqa: E402
+
+USAGE = 'usage: evidence [--video] "<what it proves>" <command> [args...] | --add "<what it shows>" <file>... | --dir'
+VHS_TIMEOUT = 300
+VIDEO_LINES = 60  # a line every 0.75 s: the recording stays under a minute
+VIDEO_WIDTH = 240
+RESULT_LINE = re.compile(r"^\s*(FAIL|not ok|Error|✗|✘|PASS|ok|step:|note:|✓|✔)")
+FAILED_LINE = re.compile(r"^\s*(FAIL|not ok|Error|✗|✘)")
+# What moves the cursor or sets a title (a progress bar) would overwrite the replay's screen; colours stay.
+CONTROL = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?]*[@-ln-~]|\x1b(?!\[)|[\x00-\x08\x0b-\x1a\x1c-\x1f\x7f]")
+
+
+def fail(message, code=64):
+    print(f"evidence: {message}", file=sys.stderr)
+    sys.exit(code)
+
+
+def folder():
+    path = os.environ.get("EVIDENCE_DIR")
+    if not path:
+        if git_base.git("rev-parse", "--git-dir"):
+            repo, branch = git_base.repo_name(), git_base.git("branch", "--show-current") or "detached"
+        else:
+            repo, branch = os.path.basename(os.getcwd()) or "root", ""
+        path = os.path.join(os.path.expanduser("~/.agents/evidence"), repo, branch)
+    path = os.path.abspath(path)
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+def file_name(name):
+    return re.sub(r"[^\w.]+", "-", name.lower()).strip("-.")[:80] or fail("the name needs a letter or a digit")
+
+
+def index(directory, name, result, files):
+    """One line per name in index.md, the newest last."""
+    links = " · ".join(f"[{os.path.splitext(f)[1].lstrip('.') or 'file'}]({f})" for f in files)
+    label = " ".join(name.split()).replace("|", "\\|")
+    with open(os.path.join(directory, "index.md"), "a+", encoding="utf-8") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        fh.seek(0)
+        rows = [line for line in fh.read().splitlines()[2:] if not line.startswith(f"| {label} |")]
+        fh.truncate(0)
+        fh.write("\n".join(["| What it proves | Result | Evidence |", "| --- | --- | --- |", *rows,
+                            f"| {label} | {result} | {links} |"]) + "\n")
+
+
+def run(command, log):
+    """Run the command, its output on screen and in the log as it comes."""
+    try:
+        process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    except OSError as error:
+        message = f"{command[0]}: {error.strerror}\n".encode()
+        log.write(message)
+        sys.stderr.buffer.write(message)
+        return 127 if isinstance(error, FileNotFoundError) else 126
+
+    def copy():
+        while chunk := process.stdout.read1(65536):
+            log.write(chunk)
+            log.flush()
+            sys.stdout.buffer.write(chunk)
+            sys.stdout.buffer.flush()
+    copier = threading.Thread(target=copy, daemon=True)
+    copier.start()
+    try:
+        code = process.wait()
+    except KeyboardInterrupt:
+        code = process.wait() or 130
+    copier.join(5)  # a server the command left running holds the pipe open: don't wait for it
+    return 128 - code if code < 0 else code
+
+
+def replay_lines(output):
+    """What the video shows of a log: all of it when it fits; else its result lines, the failures first to stay, and its end."""
+    lines = [CONTROL.sub("", line)[:VIDEO_WIDTH] for line in output.replace("\r\n", "\n").split("\n")]
+    while lines and not lines[-1].strip():
+        lines.pop()
+    if len(lines) <= VIDEO_LINES:
+        return lines
+    end = len(lines) - 20
+    results = [i for i in range(end) if RESULT_LINE.match(lines[i])]
+    failed = [i for i in results if FAILED_LINE.match(lines[i])]
+    kept = sorted((failed + [i for i in results if i not in set(failed)])[:VIDEO_LINES - 21])
+    return [lines[i] for i in kept] + [f"… {end - len(kept)} lines left out: the log keeps them"] + lines[end:]
+
+
+def coloured(line):
+    if FAILED_LINE.match(line):
+        return f"\033[31m{line}\033[0m"
+    return f"\033[32m{line}\033[0m" if RESULT_LINE.match(line) else f"{line}\033[0m"
+
+
+def record(name, command, output, code, video):
+    """Replay the log in a terminal vhs records. Returns why there is no video, or None."""
+    if not shutil.which("vhs"):
+        return "vhs isn't installed"
+    with tempfile.TemporaryDirectory(prefix="evidence-") as tmp:
+        if not re.fullmatch(r"[\w./+-]+", tmp):
+            return f"the tape can't quote the temporary directory {tmp}: set TMPDIR to a plain path"
+        lines, ready = replay_lines(output), f"evidence ready {secrets.token_hex(4)}"
+        title = f"\033[1;36m{name}\033[0m\n\033[2m$ {shlex.join(command)[:400]}\033[0m\n"
+        failure = next((line for line in lines if FAILED_LINE.match(line)), "") if code else ""
+        parts = {"title": title + "\n", "lines": "".join(coloured(line) + "\n" for line in lines),
+                 "end": f"{title}\n\033[1;{31 if code else 32}mexit {code}\033[0m\n{failure}\n"}
+        for part, text in parts.items():
+            with open(os.path.join(tmp, part), "w", encoding="utf-8") as fh:
+                fh.write(text)
+        # One line per keystroke, so the tape paces the replay. The marker goes in the first row: Wait+Screen reads
+        # the first rows of the buffer.
+        with open(os.path.join(tmp, "run"), "w", encoding="utf-8") as fh:
+            fh.write(f"#!/bin/bash\nclear; echo '{ready}'; read -rs; clear; cat {tmp}/title\n"
+                     f"while IFS= read -r line <&3; do read -rs; printf '%s\\n' \"$line\"; done 3< {tmp}/lines\n"
+                     f"read -rs; clear; cat {tmp}/end; read -rs\n")
+        os.chmod(os.path.join(tmp, "run"), 0o755)
+        with open(os.path.join(tmp, "replay.tape"), "w", encoding="utf-8") as fh:
+            fh.write(f'Output "{tmp}/video.webm"\nSet Shell bash\nSet FontSize 16\nSet Width 1000\nSet Height 600\n'
+                     f'Set TypingSpeed 0ms\nHide\nType "{tmp}/run"\nEnter\nWait+Screen@30s /{ready}/\nEnter\nShow\nSleep 2s\n'
+                     + "Enter\nSleep 750ms\n" * len(lines) + "Enter\nSleep 4s\n")
+        try:
+            done = subprocess.run(["vhs", "-q", os.path.join(tmp, "replay.tape")], stdin=subprocess.DEVNULL, capture_output=True,
+                                  text=True, errors="replace", timeout=VHS_TIMEOUT,
+                                  env={**os.environ, "VHS_PUBLISH": "false"})  # true would upload the terminal
+        except (OSError, subprocess.TimeoutExpired) as error:
+            return f"vhs failed: {error}"
+        made = os.path.join(tmp, "video.webm")
+        if done.returncode != 0 or not os.path.isfile(made) or not os.path.getsize(made):
+            return f"vhs failed (exit {done.returncode}): {(done.stderr + done.stdout).strip()[-300:]}"
+        shutil.move(made, video)
+
+
+def main():
+    args = sys.argv[1:]
+    if args == ["--dir"]:
+        print(folder())
+        return 0
+    if args[:1] == ["--add"]:
+        if len(args) < 3 or not args[1].strip():
+            fail(USAGE)
+        missing = [path for path in args[2:] if not os.path.isfile(path)]
+        if missing:
+            fail(f"no such file: {', '.join(missing)}")
+        directory, base, kept = folder(), file_name(args[1]), []
+        for number, path in enumerate(args[2:], 1):
+            kept.append(f"{base}{f'-{number}' if len(args) > 3 else ''}{os.path.splitext(path)[1].lower()}")
+            target = os.path.join(directory, kept[-1])
+            if os.path.realpath(path) != os.path.realpath(target):
+                shutil.copyfile(path, target)
+            print(target)
+        index(directory, args[1], "added", kept)
+        return 0
+    video = args[:1] == ["--video"]
+    name, command = (args[video:] or [""])[0], args[video + 1:]
+    if not name.strip() or name.startswith("-") or not command:
+        fail(USAGE)
+    directory, base = folder(), file_name(name)
+    log_path, video_path = (os.path.join(directory, base + end) for end in (".txt", ".webm"))
+    if os.path.exists(video_path):
+        os.remove(video_path)  # a video never comes from another run than its log
+    started = datetime.datetime.now().astimezone()
+    with open(log_path, "wb") as log:
+        log.write(f"# {' '.join(name.split())}\n# $ {json.dumps(shlex.join(command))[1:-1]}\n# in {os.getcwd()}, "
+                  f"{started:%Y-%m-%d %H:%M:%S %z}\n\n".encode())
+        output_from = log.tell()
+        code = run(command, log)
+        seconds = (datetime.datetime.now().astimezone() - started).total_seconds()
+        log.write(f"\n# exit {code} after {seconds:.0f} s\n".encode())
+    files = [os.path.basename(log_path)]
+    if video:
+        with open(log_path, "rb") as log:
+            log.seek(output_from)
+            output = log.read().decode("utf-8", "replace").rpartition("\n# exit ")[0]
+        problem = record(name, command, output, code, video_path)
+        if problem:
+            print(f"evidence: no video, {problem}", file=sys.stderr)
+        else:
+            files.append(os.path.basename(video_path))
+    index(directory, name, "passed" if code == 0 else f"exit {code}", files)
+    print(f"evidence: {', '.join(os.path.join(directory, f) for f in files)}", file=sys.stderr)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

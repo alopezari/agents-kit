@@ -2,13 +2,12 @@
 created, or added to .gitignore, only when the user's message in this turn allows it. guard_files.py checks file
 tools with it, guard_bash.py shell commands, Impeccable's own `live` and `hooks on`/`reset` included.
 
-A repository is shared when it has a remote whose host/owner no profile lists in personal-repos.txt (one `host/owner`
-per line): a fork with a work upstream is shared, and a forgotten list costs a question, not a file in someone else's
+A repository is shared when it has a remote whose host/owner isn't in ~/.agents/local/personal-repos.txt (one
+`host/owner` per line): a fork with a work upstream is shared, and a forgotten list costs a question, not a file in someone else's
 repository. Names match in any case, as macOS's filesystem does. Stops a careless agent, not a determined one; a
 path a script builds at runtime gets through.
 """
 import functools
-import glob
 import os
 import re
 import subprocess
@@ -47,7 +46,7 @@ def file_named(rule):
 
 
 def guard_mcp():
-    """guard_mcp reads every profile's mcp-writes.json when imported: it loads only when a design file is at stake."""
+    """guard_mcp reads the local mcp-writes.json when imported: it loads only when a design file is at stake."""
     import guard_mcp as module
     return module
 
@@ -68,11 +67,11 @@ def approval_names(prompt):
 
 
 def personal_owners():
-    owners = set()
-    for path in glob.glob(os.path.join(guard_mcp().PROFILES, "*", "personal-repos.txt")):
-        with open(path, encoding="utf-8") as fh:
-            owners |= {line.strip().lower().strip("/") for line in fh if line.strip() and not line.startswith("#")}
-    return owners
+    try:
+        with open(os.path.join(guard_mcp().LOCAL, "personal-repos.txt"), encoding="utf-8") as fh:
+            return {line.strip().lower().strip("/") for line in fh if line.strip() and not line.startswith("#")}
+    except FileNotFoundError:
+        return set()
 
 
 @functools.lru_cache(maxsize=None)  # one hook run asks about the same folder several times
