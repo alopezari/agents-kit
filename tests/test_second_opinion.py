@@ -159,6 +159,8 @@ def prefers_another_provider_than_the_agent_asking(base):
     assert "asking claude" in done.stderr and "warning:" not in done.stderr, done.stderr
     done, called = ask(base, path, env={"CLAUDECODE": "1"})
     assert "asking codex" in done.stderr and "warning:" not in done.stderr, done.stderr
+    done, called = ask(base, stubs(os.path.join(base, "all")), env={"ANTIGRAVITY_CONVERSATION_ID": "c1", "CLAUDECODE": "1"})
+    assert "asking codex" in done.stderr and "warning:" not in done.stderr, "an Antigravity run started from Claude Code"
     done, called = ask(base, path, env={**in_codex, "SECOND_OPINION": "codex"})
     assert done.returncode == 0 and "warning: codex is the agent asking" in done.stderr, done.stderr
     done, called = ask(base, stubs(os.path.join(base, "alone"), clis=("claude",)), env={"CLAUDECODE": "1"})

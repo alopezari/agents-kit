@@ -148,8 +148,9 @@ def review(cli, model, effort, prompt, timeout):
 
 def own_cli():
     """The CLI of the agent this runs in, as far as its environment tells."""
-    # Codex before Claude Code: a Codex run started from Claude Code inherits CLAUDECODE.
-    return "codex" if os.environ.get("CODEX_THREAD_ID") else "claude" if os.environ.get("CLAUDECODE") else None
+    # Claude Code last: a run of the others started from it inherits CLAUDECODE.
+    inside = {"codex": "CODEX_THREAD_ID", "agy": "ANTIGRAVITY_CONVERSATION_ID", "claude": "CLAUDECODE"}
+    return next((cli for cli, variable in inside.items() if os.environ.get(variable)), None)
 
 
 def chosen(named):

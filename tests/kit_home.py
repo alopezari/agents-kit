@@ -8,7 +8,7 @@ import tempfile
 
 sys.dont_write_bytecode = True
 os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
-for name in ("EVIDENCE_DIR", "AGENTS_LOCAL_DIR", "SECOND_OPINION", "CLAUDECODE", "CODEX_THREAD_ID"):
+for name in ("EVIDENCE_DIR", "AGENTS_LOCAL_DIR", "SECOND_OPINION", "CLAUDECODE", "CODEX_THREAD_ID", "ANTIGRAVITY_CONVERSATION_ID"):
     os.environ.pop(name, None)
 CHECKOUT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 HOME = os.path.realpath(tempfile.mkdtemp(prefix="agents-test-home-"))

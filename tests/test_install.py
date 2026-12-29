@@ -122,6 +122,29 @@ def codex_gets_the_same_guards(base):
     assert "hooks are turned off" in install(home).stdout
 
 
+def antigravity_gets_the_same_guards_through_its_adapter(base):
+    home = new_home(base, "agy")
+    path = f"{home}/.gemini/config/hooks.json"
+    write(path, {"theirs": {"Stop": [ORCA]}})
+    install(home)
+    settings = json.loads(read(path))
+    assert settings["theirs"] == {"Stop": [ORCA]} and set(settings["agents-kit"]) >= {"PreToolUse", "PreInvocation", "Stop"}, settings
+    (group,) = settings["agents-kit"]["PreToolUse"]
+    (handler,) = group["hooks"]
+    done = subprocess.run(["sh", "-c", handler["command"]], capture_output=True, text=True, env={**os.environ, "HOME": home}, input=json.dumps(
+        {"hookEventName": "PreToolUse", "conversationId": "c", "cwd": base, "toolCall": {"name": "run_command", "args": {"CommandLine": "sudo ls"}}}))
+    assert '"deny"' in done.stdout, done
+    assert os.readlink(f"{home}/.gemini/config/AGENTS.md") == f"{home}/.agents/instructions.md"
+    assert os.path.exists(f"{home}/.gemini/config/skills/kit-review/SKILL.md")
+    assert not os.path.exists(f"{home}/.claude") and not os.path.exists(f"{home}/.codex")
+    before = files(home)
+    assert "  fix" not in install(home).stdout and files(home) == before
+    os.symlink("/elsewhere/mine", f"{home}/.gemini/config/skills/mine")
+    install(home, script="uninstall.sh")
+    assert json.loads(read(path)) == {"theirs": {"Stop": [ORCA]}}
+    assert os.listdir(f"{home}/.gemini/config/skills") == ["mine"] and not os.path.lexists(f"{home}/.gemini/config/AGENTS.md")
+
+
 def the_doctor_says_what_is_missing_and_changes_nothing(base):
     home = new_home(base, "claude", "launchctl")
     write(f"{home}/.claude/settings.json", {"enabledPlugins": {"kit@agents-kit": True}})
@@ -216,6 +239,7 @@ def an_unknown_option_changes_nothing(base):
 
 
 kit_home.run([installs_for_the_agents_that_are_there_and_a_second_run_changes_nothing, codex_gets_the_same_guards,
+              antigravity_gets_the_same_guards_through_its_adapter,
               the_doctor_says_what_is_missing_and_changes_nothing, an_upgrade_takes_away_what_an_older_version_left,
               settings_it_cannot_read_are_left_alone, uninstall_takes_away_only_what_is_the_kits,
               homebrew_installs_only_when_asked_to, an_unknown_option_changes_nothing], "install")

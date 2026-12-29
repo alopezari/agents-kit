@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""UserPromptSubmit hook for Claude Code and Codex.
+"""UserPromptSubmit hook for Claude Code and Codex; adapters/antigravity runs it for each message of the user's.
 
 Asking for a write is approving it: when the user's message names a service guard_mcp.py guards
 (Linear, or one the local rules file declares), or one of Impeccable's project files design_files.py guards,
@@ -99,9 +99,9 @@ def accepts(prompt):
 
 
 def last_agent_message(transcript, prompt):
-    """The agent's last message before the user's `prompt`, from the tail of a Claude Code transcript or a Codex
-    rollout, or None when the tail doesn't show one: the turn ended on a tool call, an older message of the user's
-    comes first, the message is longer than the tail. Raises OSError, and ValueError on a corrupt tail."""
+    """The agent's last message before the user's `prompt`, from the tail of a Claude Code or Antigravity transcript or
+    a Codex rollout, or None when the tail doesn't show one: the turn ended on a tool call, an older message of the
+    user's comes first, the message is longer than the tail. Raises OSError, and ValueError on a corrupt tail."""
     with open(transcript, "rb") as fh:
         skipped = max(0, os.fstat(fh.fileno()).st_size - TRANSCRIPT_TAIL_BYTES)
         fh.seek(skipped)
@@ -130,6 +130,16 @@ def last_agent_message(transcript, prompt):
             raise ValueError(f"line {len(lines) - number} of the tail doesn't parse") from None
         if not isinstance(entry, dict):
             raise ValueError(f"line {len(lines) - number} of the tail isn't an entry")
+        if entry.get("source") == "SYSTEM":  # Antigravity: a stop hook's answer, a message from a subagent
+            continue
+        if entry.get("type") == "PLANNER_RESPONSE" and not entry.get("tool_calls"):  # Antigravity
+            texts.insert(0, str(entry.get("content") or ""))
+            continue
+        if entry.get("source") in ("MODEL", "USER_EXPLICIT"):  # Antigravity: a tool call, its result, a user's message
+            said = re.match(r"<USER_REQUEST>\n(.*)\n</USER_REQUEST>", str(entry.get("content") or ""), re.S)
+            if entry["source"] == "USER_EXPLICIT" and said and current_prompt(said.group(1)):
+                continue
+            return "\n\n".join(texts) if texts else None
         event = entry.get("payload")
         if entry.get("type") == "event_msg":  # Codex
             if not isinstance(event, dict):
