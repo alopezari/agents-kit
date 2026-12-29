@@ -336,16 +336,6 @@ def older_versions():
         else:
             run("git", "-C", KIT, "config", "--unset", "core.hooksPath")
             fixed("the kit's repository no longer points at its old git hooks")
-    for name in ("personal-repos.txt", "mcp-writes.json"):
-        old, new = sorted(glob.glob(f"{KIT}/profiles/*/{name}")), f"{KIT}/local/{name}"
-        if not old or os.path.exists(new):
-            continue
-        if doctor or len(old) > 1:
-            warn(f"{' and '.join(old)} now {'go' if len(old) > 1 else 'goes'} in {new}: the hooks read only that one")
-        else:
-            os.makedirs(os.path.dirname(new), exist_ok=True)
-            shutil.copyfile(old[0], new)
-            fixed(f"{old[0]} copied to {new}")
     settings = read_settings(f"{HOME}/.claude/settings.json") or {}
     if "kit@agents-kit" in (settings.get("enabledPlugins") or {}):
         if doctor:
@@ -373,9 +363,23 @@ def older_versions():
             fixed(f"removed the old scheduled job {label}")
 
 
+def profile_files():
+    """The files an older version kept in a profile, in the folder the hooks read now."""
+    for name in ("personal-repos.txt", "mcp-writes.json"):
+        old, new = sorted(glob.glob(f"{KIT}/profiles/*/{name}")), f"{KIT}/local/{name}"
+        if not old or os.path.exists(new):
+            continue
+        if doctor or len(old) > 1:
+            warn(f"{' and '.join(old)} now {'go' if len(old) > 1 else 'goes'} in {new}: the hooks read only that one")
+        else:
+            os.makedirs(os.path.dirname(new), exist_ok=True)
+            shutil.copyfile(old[0], new)
+            fixed(f"{old[0]} copied to {new}")
+
+
 def uninstall():
     older_versions()
-    for path in [f"{HOME}/.claude/CLAUDE.md", f"{HOME}/.codex/AGENTS.md", *(f"{HOME}/{old}" for old in OLD_LINKS),
+    for path in [f"{HOME}/.claude/CLAUDE.md", f"{HOME}/.codex/AGENTS.md",
                  *glob.glob(f"{HOME}/.claude/skills/*"), *glob.glob(f"{HOME}/.codex/skills/*")]:
         unlink(path, "the kit's")
     for path in (f"{HOME}/.claude/settings.json", f"{HOME}/.codex/hooks.json"):
@@ -396,6 +400,7 @@ def main():
         uninstall()
     else:
         older_versions()
+        profile_files()
         external_skills()
         for name, wire in HARNESSES.items():
             if shutil.which(name) or os.path.isdir(f"{HOME}/.{name}"):

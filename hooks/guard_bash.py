@@ -33,7 +33,7 @@ import design_files  # noqa: E402
 # exponentially on a long env line and runs past the hook's timeout.
 ASSIGNMENT = r"""\w+=(?:"[^"]*"|'[^']*'|[^\s"';&|])*\s+"""
 PREFIXES = (r"(?:" + ASSIGNMENT + r"|command\s+(?:-p\s+|--\s+)*|nohup\s+(?:--\s+)?"
-            r"|caffeinate\s+(?:-[dimsu]*[tw](?:\s+\S+|\S+)\s+|-[dimsu]+\s+)*"
+            r"|caffeinate\s+(?:-[dimsu]*[tw](?:\s+\S+|\S+)\s+|-[dimsu]+\s+|--\s+)*"
             r"|exec\s+(?:-a(?:\s+\S+|\S+)\s+|-[cl]+\s+|--\s+)*"
             r"|time\s+(?:-[fo](?:\s+\S+|\S+)\s+|--(?:output|format)(?:=|\s+)\S+\s+|-[pva]+\s+|--(?:portability|verbose|append)\s+|--\s+)*"
             r"|env\s+(?:-[i0v]*[uCS](?:\s+\S+|\S+)\s+|--(?:unset|chdir|split-string)(?:=|\s+)\S+\s+|-[i0v]+\s+"
@@ -1133,8 +1133,8 @@ READERS = {"cat", "head", "tail", "less", "grep", "rg", "ls", "stat", "test", "[
 READ_ONLY_IMPECCABLE = {"context", "detect", "doctor", "help", "version", "live-status"}
 IMPECCABLE_FLAGS_ONLY = {"--help", "-h", "--schema", "--version"}
 # What can stand before the program a segment runs: shell keywords, wrappers, runners, their flags, VAR=value.
-LEADING = re.compile(r"-\S*|\w+=\S*|if|then|else|elif|do|while|until|\{|!|time|env|\S*/env|command|exec|nohup|caffeinate|"
-                     r"npx|bunx|pnpm|dlx|yarn|npm|sudo")
+LEADING = re.compile(r"-\S*|\w+=\S*|if|then|else|elif|do|while|until|\{|!|time|env|\S*/env|command|exec|nohup|"
+                     r"caffeinate|\d+|npx|bunx|pnpm|dlx|yarn|npm|sudo")
 # Quotes split words too: `sh -c 'touch PRODUCT.md'` names PRODUCT.md, and a path with spaces is rare here.
 WORD = re.compile(r"[^\s\"'<>;&|()]+")
 
@@ -2331,20 +2331,34 @@ def impeccable_run(rest, folder, session):
 
 # `evidence [--video] <name> <command…>` runs the rest of its line. A one-character lookbehind, with its path cut in
 # Python: a path pattern tried after every separator was quadratic on a long line.
-GAP = r"(?:\s|\\\n)+"
-EVIDENCE_RUNNER = re.compile(rf"(?<![^\s;&|(`/])evidence['\"]?{GAP}(?:--video{GAP})?(?!-)"
-                             rf"(?P<name>(?:'[^']*'|\"(?:[^\"\\]|\\.)*\"|\\.|[^\s'\"\\;&|()<>])+){GAP}")
+GAP = r"(?:[^\S\n]|\\\n)+"
+EVIDENCE_RUNNER = re.compile(rf"(?<![^\s;&|(`/'\"])evidence(?P<quote>['\"]?){GAP}(?:--video{GAP})?(?!-)"
+                             rf"(?P<name>(?:'[^']*'|\"(?:[^\"\\]|\\.)*\"|\$\((?:[^()]|\([^()]*\))*\)|`[^`]*`|\\."
+                             rf"|[^\s'\"`\\;&|()<>])+){GAP}")
+# What stands between the last separator, or the quote `sh -c` opens, and a command's name.
+COMMAND_OPENS = re.compile(r"""[;&|(\n`{]|-\w*c[^\S\n]+["']""")
+BEFORE_COMMAND = re.compile(COMMAND_START + PREFIXES)
+BEFORE_COMMAND_MAX = 1000  # a longer look back at every `evidence` would be quadratic
 
 
 def without_evidence_runner(command):
     """The command as the shell runs it once bin/evidence steps aside: the checks that look for a command at the start
-    of one must see it there. `evidence` may be an argument here (`rm -rf evidence /etc`), so judge the command as it
-    was written too."""
+    of one must see it there. An `evidence` that is an argument (`rm -rf evidence /etc`) stays."""
     kept, last = [], 0
     for match in EVIDENCE_RUNNER.finditer(command):
-        start = match.start()
+        start, quote = match.start(), match.group("quote")
         while start > last and command[start - 1] not in " \t\n;&|(`":
             start -= 1
+        if quote and command[start] != quote:
+            continue
+        if not quote and command[start] in "'\"":
+            start += 1
+        before = command[max(last, start - BEFORE_COMMAND_MAX):start].replace("\\\n", "  ")
+        opens = [found.end() for found in COMMAND_OPENS.finditer(before)]
+        if not opens and start - last > BEFORE_COMMAND_MAX:
+            continue
+        if not BEFORE_COMMAND.fullmatch(before[opens[-1]:] if opens else before):
+            continue
         kept.append(command[last:start])
         # The shell runs a substitution in the name before the runner starts: keep it where the rules see it.
         if re.search(r"[$`]", match.group("name")):
@@ -2390,8 +2404,7 @@ def main():
     reason = None
     try:
         cwd = os.path.realpath(payload.get("cwd") or os.getcwd())  # getcwd raises when the directory was deleted
-        for form in dict.fromkeys([command, without_evidence_runner(command)]):
-            reason = reason or why_blocked(form, cwd, payload.get("session_id"))
+        reason = why_blocked(without_evidence_runner(command), cwd, payload.get("session_id"))
     except Exception as error:  # every harness lets a command through when its hook crashes or times out
         reason = (f"The guard failed ({type(error).__name__}: {error}), so it can't tell whether this command is safe. "
                   "Say so when you report it.")

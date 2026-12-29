@@ -57,7 +57,7 @@ try:
     GATEWAYS += rules.get("gateways", [])
 except Exception as error:
     # No file is no rules; a dangling link, to the file or to its folder, is a broken file.
-    if not isinstance(error, FileNotFoundError) or os.path.islink(LOCAL_RULES) or os.path.islink(LOCAL) and not os.path.exists(LOCAL):
+    if not isinstance(error, FileNotFoundError) or os.path.islink(LOCAL_RULES) or os.path.islink(LOCAL.rstrip(os.sep)) and not os.path.exists(LOCAL):
         LOAD_ERROR = f"{LOCAL_RULES}: {type(error).__name__}: {error}"
 
 

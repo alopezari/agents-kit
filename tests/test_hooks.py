@@ -153,11 +153,20 @@ def guard_blocks_irreversible(base):
                 '"$HOME/.agents/bin/evidence" A1 sudo ls', "evidence A1 \\\n  sudo ls", "evidence \\\n  --video A1 sudo ls",
                 "rm -rf ~/.agents/evidence /opt/projects", "rm -rf evidence /opt/projects", "touch evidence ~/.agents/approvals/linear",
                 "git push origin refs/heads/evidence main", "caffeinate -d -u rm -rf /opt/projects",
-                "caffeinate -d -u ~/.agents/bin/evidence A1 rm -rf /opt/projects"]:
+                "caffeinate -d -u ~/.agents/bin/evidence A1 rm -rf /opt/projects", "caffeinate -- sudo ls",
+                "evidence $(date +%s) rm -rf /opt/projects", "evidence run-`date +%s` sudo ls", "FOO='a b' evidence A1 sudo ls",
+                "true &&\\\n evidence A1 sudo ls", "rm -rf \\\n evidence /opt/projects", "rm -rf 'x;evidence' /opt/projects /tmp/a",
+                "sh -c '~/.agents/bin/evidence A1 rm -rf /opt/projects'", "evidence A1 true; evidence B1 sudo ls"]:
         assert guard(cmd) == "deny", f"should deny: {cmd}"
     assert guard("~/.agents/bin/evidence A1 git status") == "allow"
     assert guard("~/.agents/bin/evidence 'doesn'\\''t crash' git status") == "allow"
     assert guard("~/.agents/bin/evidence --video 'git state' git status") == "allow"
+    # What a name says, or a word that only ends in `evidence`, isn't the command.
+    for cmd in ["evidence 'git push --force is blocked' tests/run.sh", "caffeinate -d -u evidence 'npm publish is refused' npm test",
+                "evidence 'Search' rg 'gh pr merge' src", "evidence 'commit' git commit -m 'stop git push --force'",
+                "git add bin/evidence\necho 'git push --force'", "ls \"my evidence\" x \"document git push --force\"",
+                "mkdir -p \"my evidence\"\ngit commit -m \"document git push --force\""]:
+        assert guard(cmd) == "allow", f"should allow: {cmd}"
     # `git checkout -q -- .` slipped past and took uncommitted fixes with it.
     for cmd in ["git checkout -q -- .", "git checkout -f .", "git restore --worktree .", "git restore --source=HEAD~1 .",
                 "git restore -s HEAD .", "git checkout -- ./", "git checkout --conflict=merge ."]:

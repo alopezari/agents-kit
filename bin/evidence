@@ -12,7 +12,9 @@ the saved log in a terminal once the command is done, so it suits a check of any
 import contextlib
 import datetime
 import fcntl
+import filecmp
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -60,9 +62,9 @@ def folder():
 def file_name(name):
     name = " ".join(name.lower().split())
     readable = re.sub(r"[^\w.]+", "-", name).strip("-.")[:80] or fail("the name needs a letter or a digit")
-    if re.fullmatch(r"[\w. -]{1,80}", name):
+    if len(name) <= 80 and re.fullmatch(r"\w(?:[\w. ]*\w)?", name):
         return readable
-    return f"{readable}-{hashlib.sha256(name.encode()).hexdigest()[:6]}"  # `x > 1` and `x < 1` read the same
+    return f"{readable}-{hashlib.sha256(name.encode()).hexdigest()[:6]}"  # `x > 1` and `x < 1` read the same, `log in` and `log-in` too
 
 
 def index(directory, name, result, files, add=False):
@@ -73,7 +75,7 @@ def index(directory, name, result, files, add=False):
         fh.seek(0)
         rows, had = [], ""
         for line in fh.read().splitlines()[2:]:
-            if line.startswith(f"| {label} |"):
+            if line.lower().startswith(f"| {label} |".lower()):  # one check, as its files' names have no case
                 had = line
             else:
                 rows.append(line)
@@ -89,6 +91,18 @@ def index(directory, name, result, files, add=False):
                             f"| {label} | {result} | {links} |"]) + "\n")
 
 
+def add(path, base):
+    """Copy the file under the first name nothing else has: two dashes, which no check's own name leaves."""
+    end = os.path.splitext(path)[1].lower()
+    for number in itertools.count(1):
+        target = f"{base}{f'--{number}' if number > 1 else ''}{end}"
+        if not os.path.exists(target):
+            shutil.copyfile(path, target)
+            return target
+        if filecmp.cmp(path, target, shallow=False):
+            return target
+
+
 def run(command, log):
     """Run the command, its output on screen and in the log as it comes."""
     try:
@@ -99,12 +113,15 @@ def run(command, log):
         sys.stderr.buffer.write(message)
         return 127 if isinstance(error, FileNotFoundError) else 126
 
-    ended = threading.Event()
+    ended, writing = threading.Event(), threading.Lock()
 
     def copy():
-        while (chunk := process.stdout.read1(65536)) and not ended.is_set():
-            log.write(chunk)
-            log.flush()
+        while chunk := process.stdout.read1(65536):
+            with writing:
+                if ended.is_set():
+                    return
+                log.write(chunk)
+                log.flush()
             sys.stdout.buffer.write(chunk)
             sys.stdout.buffer.flush()
     copier = threading.Thread(target=copy, daemon=True)
@@ -114,7 +131,8 @@ def run(command, log):
     except KeyboardInterrupt:
         code = process.wait() or 130
     copier.join(5)  # a server the command left running holds the pipe open: don't wait for it
-    ended.set()
+    with writing:
+        ended.set()
     return 128 - code if code < 0 else code
 
 
@@ -188,11 +206,9 @@ def main():
         if missing:
             fail(f"no such file: {', '.join(missing)}")
         directory, base, kept = folder(), file_name(args[1]), []
-        for number, path in enumerate(args[2:], 1):
-            kept.append(f"{base}{f'-{number}' if len(args) > 3 else ''}{os.path.splitext(path)[1].lower()}")
-            target = os.path.join(directory, kept[-1])
-            if os.path.realpath(path) != os.path.realpath(target):
-                shutil.copyfile(path, target)
+        for path in args[2:]:
+            target = add(path, os.path.join(directory, base))
+            kept.append(os.path.basename(target))
             print(target)
         index(directory, args[1], "added", kept, add=True)
         return 0

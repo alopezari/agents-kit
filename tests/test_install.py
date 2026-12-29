@@ -183,6 +183,7 @@ def uninstall_takes_away_only_what_is_the_kits(base):
     write(f"{home}/.claude/settings.json", {"model": "mine", "hooks": {"Stop": [{"hooks": [ORCA]}]}})
     install(home)
     os.symlink("/elsewhere/mine", f"{home}/.claude/skills/mine")
+    write(f"{home}/.agents/profiles/work/mcp-writes.json", "{}")
     before = files(home)
     done = install(home, "--doctor", script="uninstall.sh")
     assert done.returncode == 0 and files(home) == before, "asked only to look"
@@ -194,6 +195,7 @@ def uninstall_takes_away_only_what_is_the_kits(base):
     assert os.listdir(f"{home}/.claude/skills") == ["mine"] and not os.path.lexists(f"{home}/.claude/CLAUDE.md")
     assert kit_hooks(json.loads(read(home, ".codex", "hooks.json"))) == [] and not os.path.lexists(f"{home}/.codex/AGENTS.md")
     assert os.path.exists(f"{home}/.agents/hooks/guard_bash.py"), "the kit itself stays"
+    assert not os.path.exists(f"{home}/.agents/local/mcp-writes.json"), "nothing is set up while uninstalling"
 
 
 def homebrew_installs_only_when_asked_to(base):

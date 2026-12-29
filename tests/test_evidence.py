@@ -68,10 +68,11 @@ def running_a_name_again_replaces_what_it_left(base):
 
 
 def names_that_differ_only_in_signs_keep_a_log_each(base):
-    for name in ("total > 1", "total < 1", "x" * 90 + "a", "x" * 90 + "b"):
+    names = ("total > 1", "total < 1", "x" * 90 + "a", "x" * 90 + "b", "log in", "log-in", "log - in", "check", "check.")
+    for name in names:
         evidence(base, name, "echo", "said " + name)
     logs = [read(base, name) for name in os.listdir(os.path.join(base, "ev")) if name.endswith(".txt")]
-    assert len(logs) == 4 and read(base, "index.md").count("| passed |") == 4, logs
+    assert len(logs) == len(names) == read(base, "index.md").count("| passed |"), logs
 
 
 def a_file_added_to_a_check_joins_its_line_until_the_check_runs_again(base):
@@ -88,6 +89,20 @@ def a_file_added_to_a_check_joins_its_line_until_the_check_runs_again(base):
     assert "# Pays" in read(base, "pays.txt"), "a link in the name isn't a file of the check"
 
 
+def a_file_added_never_takes_the_place_of_one_the_check_has(base):
+    evidence(base, "Pays", "echo", "the log")
+    for name, text in (("a.txt", "notes"), ("a.png", "first"), ("b.png", "second"), ("b.png", "second")):
+        with open(os.path.join(base, name), "w") as fh:
+            fh.write(text)
+        evidence(base, "--add", "Pays", name)
+    assert "the log" in read(base, "pays.txt") and read(base, "pays--2.txt") == "notes"
+    assert read(base, "pays.png") == "first" and read(base, "pays--2.png") == "second"
+    assert "| Pays | passed | [txt](pays.txt) · [txt](pays--2.txt) · [png](pays.png) · [png](pays--2.png) |" in read(base, "index.md")
+    evidence(base, "pays", "true")
+    assert read(base, "index.md").count("ays |") == 1, "a name that differs only in case has the same files, so it is one check"
+    assert sorted(os.listdir(os.path.join(base, "ev"))) == ["index.md", "pays.txt"]
+
+
 def a_check_gets_no_input_and_never_waits_for_what_it_leaves_running(base):
     done = evidence(base, "Reads nothing", "sh", "-c", "read -r x && echo got-input || echo no-input")
     assert done.returncode == 0 and "no-input" in done.stdout, done
@@ -101,8 +116,8 @@ def files_made_elsewhere_are_kept(base):
         with open(os.path.join(base, name), "w") as fh:
             fh.write(name)
     done = evidence(base, "--add", "The empty state", "one.PNG", "two.webm")
-    assert done.returncode == 0 and read(base, "the-empty-state-1.png") == "one.PNG" and read(base, "the-empty-state-2.webm") == "two.webm", done
-    assert "| The empty state | added | [png](the-empty-state-1.png) · [webm](the-empty-state-2.webm) |" in read(base, "index.md")
+    assert done.returncode == 0 and read(base, "the-empty-state.png") == "one.PNG" and read(base, "the-empty-state.webm") == "two.webm", done
+    assert "| The empty state | added | [png](the-empty-state.png) · [webm](the-empty-state.webm) |" in read(base, "index.md")
     done = evidence(base, "--add", "Another", "one.PNG", "gone.png")
     assert done.returncode == 64 and "gone.png" in done.stderr and "Another" not in read(base, "index.md"), done
 
@@ -166,6 +181,7 @@ def real_vhs_makes_a_video(base):
 
 kit_home.run([a_check_leaves_its_log_and_a_line_in_the_index_and_keeps_its_exit_code, running_a_name_again_replaces_what_it_left,
               names_that_differ_only_in_signs_keep_a_log_each, a_file_added_to_a_check_joins_its_line_until_the_check_runs_again,
+              a_file_added_never_takes_the_place_of_one_the_check_has,
               a_check_gets_no_input_and_never_waits_for_what_it_leaves_running, files_made_elsewhere_are_kept,
               a_call_it_cannot_understand_runs_nothing, without_a_folder_named_it_uses_the_repository_and_branch,
               the_video_replays_the_log_and_is_never_uploaded, a_check_with_no_video_still_counts_and_says_why,
