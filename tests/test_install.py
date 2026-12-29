@@ -125,7 +125,7 @@ def codex_gets_the_same_guards(base):
 def the_doctor_says_what_is_missing_and_changes_nothing(base):
     home = new_home(base, "claude", "launchctl")
     write(f"{home}/.claude/settings.json", {"enabledPlugins": {"kit@agents-kit": True}})
-    write(f"{home}/Library/LaunchAgents/com.me.agents-health.plist", "<plist/>")
+    write(f"{home}/Library/LaunchAgents/com.me.agents-health.plist", f"<string>{home}/.agents/monitors/health.sh</string>")
     before = files(home)
     done = install(home, "--doctor")
     assert done.returncode == 0 and files(home) == before and not os.path.exists(f"{home}/calls"), done
@@ -140,8 +140,8 @@ def an_upgrade_takes_away_what_an_older_version_left(base):
     sh(f"{home}/.agents", "git", "config", "core.hooksPath", ".githooks")
     write(f"{home}/.claude/settings.json", {"enabledPlugins": {"kit@agents-kit": True}})
     # The older version named its jobs after `id -un`, which $USER needn't match.
-    write(f"{home}/Library/LaunchAgents/com.login.agents-health.plist", "<plist/>")
-    write(f"{home}/Library/LaunchAgents/com.me.mine.plist", "<plist/>")
+    write(f"{home}/Library/LaunchAgents/com.login.agents-health.plist", f"<string>{home}/.agents/monitors/health.sh</string>")
+    write(f"{home}/Library/LaunchAgents/com.acme.agents-trends.plist", "<string>/opt/acme/run</string>")
     write(f"{home}/.agents/profiles/work/personal-repos.txt", "github.com/me\n")
     os.makedirs(f"{home}/.claude/skills")
     os.symlink(f"{home}/.agents/skills/kit-ship", f"{home}/.claude/skills/kit-ship")
@@ -156,7 +156,7 @@ def an_upgrade_takes_away_what_an_older_version_left(base):
     done = install(home)
     calls = read(home, "calls")
     assert "claude plugin marketplace remove agents-kit" in calls and f"launchctl bootout gui/{os.getuid()}/com.login.agents-health" in calls, calls
-    assert os.listdir(f"{home}/Library/LaunchAgents") == ["com.me.mine.plist"], done.stdout
+    assert os.listdir(f"{home}/Library/LaunchAgents") == ["com.acme.agents-trends.plist"], done.stdout
     assert read(home, ".agents/local/personal-repos.txt") == "github.com/me\n"
     assert not os.path.lexists(f"{home}/.claude/skills/kit-ship") and os.path.lexists(f"{home}/.claude/skills/mine"), done.stdout
     assert "hooksPath" not in read(home, ".agents/.git/config"), done.stdout

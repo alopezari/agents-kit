@@ -348,6 +348,8 @@ def older_versions():
                 warn("couldn't remove the kit's old plugin: run `claude plugin marketplace remove agents-kit`")
     for path in sorted(path for job in OLD_JOBS for path in glob.glob(f"{HOME}/Library/LaunchAgents/com.*.{job}.plist")):
         label = os.path.basename(path).removesuffix(".plist")
+        if f"{KIT}/" not in open(path, errors="replace").read():  # another program's job, or one the user replaced
+            continue
         if doctor:
             warn(f"the old scheduled job {label} is still there")
         else:

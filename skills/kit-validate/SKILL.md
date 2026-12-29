@@ -19,7 +19,7 @@ Prove the change does what was asked, and leave proof someone can open without r
 ~/.agents/bin/evidence --add "the error under the field" error.png           # a screenshot or a video made elsewhere
 ```
 
-It all lands in one folder per branch, with an `index.md` that lists it (`~/.agents/bin/evidence --dir`). Name each one after what it proves. For anything on a screen, record a video and take a screenshot of each state you check: `browser-checks.md`, next to this file, has the how. Look at the screenshots and frames before calling it a pass.
+It all lands in one folder per branch, with an `index.md` that lists it (`~/.agents/bin/evidence --dir`). Name each one after what it proves, in a few words. For anything on a screen, record a video and take a screenshot of each state you check: `browser-checks.md`, next to this file, has the how. Look at the screenshots and frames before calling it a pass.
 
 Keep secrets and personal data out of what you record.
 
