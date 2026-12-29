@@ -2,8 +2,8 @@
 """UserPromptSubmit hook for Claude Code and Codex; adapters/antigravity runs it for each message of the user's.
 
 Asking for a write is approving it: when the user's message names a service guard_mcp.py guards
-(Linear, or one the local rules file declares), or one of Impeccable's project files design_files.py guards,
-writes to it are allowed until the user's next message. A DROP or TRUNCATE statement guard_bash.py refuses
+(Linear, Slack, Gmail, Calendar, or one the local rules file declares), or one of Impeccable's project files
+design_files.py guards, writes to it are allowed until the user's next message. A DROP or TRUNCATE statement guard_bash.py refuses
 needs more than a mention: the message opens with the line `allow <statement>`, or does nothing but ask for it in
 plain words ("Sí, borra las bases de prueba", "drop the test databases"). The same holds for `gh pr merge` and a push
 to a protected branch: an opening `allow gh pr merge` or `allow git push main` line, or a plain request ("mergéalo",
@@ -13,8 +13,8 @@ service, naming it ("¿Quieres que la cree en Linear?"), and the user's message 
 WCCOM…", "dale", "go ahead"), that service is approved until the next message. Only the transcript's tail is read, and
 anything it can't show for sure (a missing or corrupt file, a turn that ended on a tool call) approves nothing.
 Only the user's own messages reach this hook, so an agent can't grant itself one: it can word the question, but the
-user has to accept it. Mentioning the service only to read from it approves writes for that turn too. Each message
-first clears the last one's approvals: a folder that can't be removed is moved aside, and one that can't be moved
+user has to accept it. Mentioning the service only to read from it approves writes for that turn too, but a link or an
+email address that contains its name doesn't mention it. Each message first clears the last one's approvals: a folder that can't be removed is moved aside, and one that can't be moved
 either blocks the message.
 The objects guard_mcp.py records a session's approved writes to outlast the user's messages: this hook only deletes
 the ones older than guard_mcp.OBJECT_APPROVAL_HOURS.
@@ -44,14 +44,21 @@ SPANISH_OFFERS = {  # infinitive: first person present, first person subjunctive
     "archivar": ("archivo", "archive"), "subir": ("subo", "suba"), "registrar": ("registro", "registre"),
     "apuntar": ("apunto", "apunte"), "editar": ("edito", "edite"), "cambiar": ("cambio", "cambie"),
     "borrar": ("borro", "borre"), "eliminar": ("elimino", "elimine"), "escribir": ("escribo", "escriba"),
-    "marcar": ("marco", "marque"), "enlazar": ("enlazo", "enlace"), "adjuntar": ("adjunto", "adjunte")}
+    "marcar": ("marco", "marque"), "enlazar": ("enlazo", "enlace"), "adjuntar": ("adjunto", "adjunte"),
+    "enviar": (r"envio(?! de\b)", "envie"), "reenviar": ("reenvio", "reenvie"), "mandar": ("mando", "mande"),
+    "responder": ("respondo", "responda"), "contestar": ("contesto", "conteste"), "programar": ("programo", "programe"),
+    "invitar": ("invito", "invite"), "aceptar": ("acepto", "acepte"), "rechazar": ("rechazo", "rechace")}
 NOUNS = ("archivo", "cambio", "registro")  # as often nouns: "¿Archivo de Linear, lo reviso?"
 ENGLISH_OFFERS = ("create", "file", "add", "post", "update", "comment", "close", "reopen", "move", "assign", "archive",
-                  "submit", "edit", "change", "delete", "remove", "write", "mark", "attach", "rename", "label", "raise")
+                  "submit", "edit", "change", "delete", "remove", "write", "mark", "attach", "rename", "label", "raise",
+                  "send", "reply", "forward", "schedule", "share", "invite", "accept", "decline")
 SPANISH_ORDERS = ("crea", "publica", "sube", "registra", "apunta", "actualiza", "comenta", "cierra", "reabre",
-                  "asigna", "archiva", "borra", "elimina", "adjunta", "enlaza", "procede")
+                  "asigna", "archiva", "borra", "elimina", "adjunta", "enlaza", "procede", "responde",
+                  "contesta", "programa", "invita", "acepta", "rechaza",
+                  "envia(?!me)", "reenvia(?!me)", "manda(?!me)")  # "envíame el texto" asks for it in the chat
 ENGLISH_ORDERS = ("create", "file", "post", "submit", "update", "comment", "close", "reopen", "assign", "archive",
-                  "delete", "attach", "proceed")
+                  "delete", "attach", "proceed", r"send(?! me\b)", "reply", r"forward(?! me\b)", "schedule", "invite",
+                  "accept", "decline")
 CLITICS = r"(?:(?:me|te|se|nos|le|les)(?:la|lo|las|los)?|la|lo|las|los)?"
 PRONOUN = r"(?:(?:te|se|me) )?(?:(?:la|lo|las|los|le|les) )?"
 WRITE_OFFER = re.compile(
@@ -67,6 +74,7 @@ YES_WORDS = (r"si|sip|yes|yep|yeah|yup|ok|okay|okey|vale|claro|dale|venga|adelan
              r"bien|good|hazlo|do it|go ahead|go for it|please do|de acuerdo|por supuesto|of course|sounds good|"
              r"let'?s do it|absolutely|exacto|correcto|procede|proceed")
 FILLERS = r"bueno|pues|please|por favor|gracias|thanks|thank you|m+|u+h?m+|oh|ah|y|and|entonces|so|then|ahora|now"
+LINK = re.compile(r"://|\w@\w|\w\.\w")  # a URL, an email address, slack.com
 # The first clause is nothing but a yes: "si" with more after it is an if ("Si puedes, primero…").
 YES = re.compile(rf"(?:(?:{FILLERS}) )*(?:{YES_WORDS})(?: (?:{YES_WORDS}|{FILLERS}))*")
 WRITE_ORDER = re.compile(rf"(?:(?:{FILLERS}|{YES_WORDS}) )*"
@@ -242,7 +250,8 @@ def main():
             except OSError:
                 pass
     prompt = str(payload.get("prompt") or "")
-    named = sorted(s for s in guard_mcp.guarded_services() if re.search(rf"(?<!\w){re.escape(s)}(?!\w)", prompt, re.I))
+    words = " ".join(word for word in prompt.split() if not LINK.search(word))
+    named = sorted(s for s in guard_mcp.guarded_services() if re.search(rf"(?<!\w){re.escape(s)}(?!\w)", words, re.I))
     transcript = payload.get("transcript_path")
     if transcript and accepts(prompt):  # only then: most messages need no transcript
         try:

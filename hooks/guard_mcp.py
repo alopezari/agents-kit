@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """PreToolUse guard for MCP tools that write to shared systems, and the PostToolUse hook that records what they wrote to.
 
-Reads pass. Writes are allowed when the user's current message names the service or accepts the agent's offer to
-write to it (prompt_approvals.py), or the user approved it in the last APPROVAL_MINUTES by creating
-~/.agents/approvals/<service> themselves. The shell guard (guard_bash.py)
-never lets agents create any of them.
+It guards Linear, Slack, Gmail and Google Calendar, through their own servers or claude.ai's connectors, and the services
+this machine's rules add. Reads pass. Writes are allowed when the user's current message names the service or accepts
+the agent's offer to write to it (prompt_approvals.py), or the user approved it in the last APPROVAL_MINUTES by creating
+~/.agents/approvals/<service> themselves. The shell guard (guard_bash.py) never lets agents create any of them.
 
 A write the user approved records the objects it touched, where the service's rules say which they are: the ids in
 the input's object fields, and the id a create returns. For OBJECT_APPROVAL_HOURS from the last write the user
@@ -15,7 +15,7 @@ Local rules that don't load, or an error while judging a call, block every MCP c
 the error: Claude Code and Codex let a call through when its hook crashes.
 
 This machine's own rules, which git ignores, go in ~/.agents/local/mcp-writes.json:
-  {"direct": {"<server>": "<operation regex>"},
+  {"direct": {"<server, or the service its name ends in>": "<regex of the operations that write>"},
    "gateways": [{"tool": "<tool-name regex>", "service_field": "provider",
                  "operation_fields": ["subtool", "tool"], "writes": {"<service>": ["<operation>", ...]},
                  "objects": {"<service>": OBJECT_RULES}}],
@@ -39,8 +39,10 @@ LOCAL = os.environ.get("AGENTS_LOCAL_DIR") or os.path.expanduser("~/.agents/loca
 LOCAL_RULES = os.path.join(LOCAL, "mcp-writes.json")
 
 # MCP servers called directly: mcp__<server>__<operation>
+NOT_A_READ = re.compile(r"^(?!(slack_)?(get|list|read|search|download|suggest)_|(complete_)?authenticat)")
 DIRECT_WRITE = {
     "linear": re.compile(r"^(save|create|update|delete|share|unshare|merge|submit|mark|resolve|restore|retire|prepare)_"),
+    "slack": NOT_A_READ, "gmail": NOT_A_READ, "calendar": NOT_A_READ,
 }
 BROWSER_MCP = re.compile(r"^mcp__(playwright|chrome-devtools|claude-in-chrome)[\w-]*__")
 DIRECT_OBJECTS = {}
@@ -64,8 +66,12 @@ except Exception as error:
 def classify(tool_name, tool_input):
     """Return (service, operation, object rules) for a write we guard, else None."""
     m = re.match(r"^mcp__([\w-]+?)__(.+)$", tool_name)
-    if m and m.group(1) in DIRECT_WRITE and DIRECT_WRITE[m.group(1)].match(m.group(2)):
-        return m.group(1), m.group(2), DIRECT_OBJECTS.get(m.group(1), {})
+    if m:
+        server, operation = m.groups()
+        # One service has many server names: slack, claude_ai_Slack, plugin_slack_slack, claude_ai_Google_Calendar.
+        service = server if server in DIRECT_WRITE else re.split("[_-]", server)[-1].lower()
+        if service in DIRECT_WRITE and DIRECT_WRITE[service].match(operation):
+            return service, operation, DIRECT_OBJECTS.get(service, {})
     for gateway in GATEWAYS:
         if re.search(gateway["tool"], tool_name):
             service = tool_input.get(gateway["service_field"])
@@ -237,7 +243,7 @@ def main():
             "hookEventName": "PreToolUse",
             "permissionDecision": "deny",
             "permissionDecisionReason": (
-                f"Blocked by ~/.agents/hooks/guard_mcp.py: `{operation}` writes to {service}, which other people see. "
+                f"Blocked by ~/.agents/hooks/guard_mcp.py: `{operation}` writes to {service}. "
                 f"The user's message didn't ask for {service}"
                 + (f", and this write isn't to objects they approved writing to earlier in this session (in the last "
                    f"{OBJECT_APPROVAL_HOURS} h): a create always needs their approval" if objects else "")

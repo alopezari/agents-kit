@@ -966,6 +966,70 @@ def guard_mcp_linear(base):
         assert got == want, f"{tool} {inp}: {got} != {want}"
 
 
+def guard_mcp_knows_a_service_under_every_name_its_server_has(base):
+    local = os.path.join(base, "local")
+    os.makedirs(local)
+    env = {"HOME": base, "AGENTS_LOCAL_DIR": local}
+
+    def denied(tool):
+        out = run_hook("guard_mcp.py", {"tool_name": tool, "tool_input": {}, "cwd": "/tmp", "session_id": "k1"}, env=env)
+        return out["hookSpecificOutput"]["permissionDecisionReason"] if out else ""
+
+    slack, gmail, calendar = "mcp__claude_ai_Slack__slack_", "mcp__claude_ai_Gmail__", "mcp__claude_ai_Google_Calendar__"
+    for tool, service in [(slack + "send_message", "slack"), (slack + "schedule_message", "slack"),
+                          (slack + "add_reaction", "slack"), (slack + "complete_file_upload", "slack"),
+                          (slack + "invite_everyone", "slack"), ("mcp__plugin_slack_slack__slack_send_message", "slack"),
+                          ("mcp__slack__post_message", "slack"), ("mcp__my-slack__post_message", "slack"),
+                          (gmail + "send_message", "gmail"), (gmail + "reply", "gmail"), (gmail + "forward", "gmail"),
+                          (gmail + "trash_thread", "gmail"), (gmail + "create_draft", "gmail"),
+                          (calendar + "create_event", "calendar"), (calendar + "respond_to_event", "calendar"),
+                          ("mcp__claude_ai_Linear__save_issue", "linear")]:
+        assert f"writes to {service}." in denied(tool), tool
+    for tool in [slack + "read_thread", slack + "search_public_and_private", slack + "list_user_channels",
+                 slack + "get_reactions", gmail + "search_threads", gmail + "get_message", gmail + "list_labels",
+                 gmail + "download_gmail_attachment", gmail + "authenticate", gmail + "complete_authentication",
+                 calendar + "list_events", calendar + "suggest_time", "mcp__claude_ai_Linear__get_issue",
+                 "mcp__slackers__send_message", "mcp__calendar_tools__create_event"]:
+        assert not denied(tool), tool
+    json.dump({"direct": {"slack": "^slack_send_", "my_slack": "^purge_"}}, open(os.path.join(local, "mcp-writes.json"), "w"))
+    assert denied(slack + "send_message") and not denied(slack + "add_reaction"), "a local rule replaces the kit's"
+    assert "writes to my_slack." in denied("mcp__my_slack__purge_channel"), "and one for a server's full name wins"
+
+
+def naming_a_connected_service_approves_it_but_a_link_to_it_does_not(base):
+    env = {"HOME": base, "AGENTS_LOCAL_DIR": os.path.join(base, "local")}
+    tools = {"slack": "mcp__claude_ai_Slack__slack_send_message", "gmail": "mcp__claude_ai_Gmail__send_message",
+             "calendar": "mcp__claude_ai_Google_Calendar__create_event", "linear": "mcp__claude_ai_Linear__save_issue"}
+
+    def approved(text, offer=None):
+        payload = {"prompt": text, "session_id": "n1", "cwd": "/tmp"}
+        if offer:
+            payload["transcript_path"] = os.path.join(base, "t.jsonl")
+            with open(payload["transcript_path"], "w") as fh:
+                fh.write(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": offer}]}}))
+        run_hook("prompt_approvals.py", payload, env=env)
+        return [service for service, tool in tools.items()
+                if not run_hook("guard_mcp.py", {"tool_name": tool, "tool_input": {}, "cwd": "/tmp", "session_id": "n1"}, env=env)]
+
+    for text, services in [("avisa al equipo por Slack", ["slack"]), ("Mándalo desde Gmail.", ["gmail"]),
+                           ("put it on my Google Calendar", ["calendar"]), ("crea la tarea en Linear", ["linear"]),
+                           ("post https://example.com/x to Slack", ["slack"]),
+                           ("haz lo de https://acme.slack.com/archives/C1/p2", []), ("fix slack.com/archives/C1", []),
+                           ("arregla [el hilo de Slack](https://acme.slack.com/archives/C1)", []),
+                           ("the account is ana@gmail.com", []), ("haz https://linear.app/acme/issue/ENG-1", [])]:
+        assert approved(text) == services, text
+    for offer, reply, services in [("¿Lo envío por Slack?", "sí", ["slack"]), ("¿Quieres que lo mande por Slack?", "mándalo", ["slack"]),
+                                   ("¿Respondo desde Gmail?", "dale", ["gmail"]), ("Should I send it in Slack?", "send it", ["slack"]),
+                                   ("Want me to reply in Gmail?", "yes", ["gmail"]), ("¿Lo programo en Calendar?", "prográmalo", ["calendar"]),
+                                   ("Should I schedule it in Calendar?", "go ahead", ["calendar"]),
+                                   ("¿Lo envío por Slack?", "envíame el texto", []), ("Should I send it in Slack?", "send me the text", []),
+                                   ("¿Envío de avisos a Slack, lo reviso?", "sí", []), ("¿Lo busco en Slack?", "sí", [])]:
+        assert approved(reply, offer) == services, f"{reply!r} to {offer!r}"
+    started = child_cpu()
+    approved("x" * 1_000_000)
+    assert child_cpu() - started < 3, "a pasted line without spaces is read in linear time"
+
+
 def asking_for_a_service_approves_its_writes_for_that_turn(base):
     os.makedirs(os.path.join(base, "local"))
     json.dump({"gateways": [{"tool": "gateway__execute$", "service_field": "provider", "operation_fields": ["subtool"],
@@ -2884,7 +2948,8 @@ TESTS = [a_stacked_branch_is_measured_against_its_parent, guard_blocks_irreversi
          guard_judges_a_delete_wherever_it_runs, guard_judges_a_function_where_it_is_called,
          guard_reads_a_run_string_as_its_shell_gets_it, guard_judges_a_command_held_in_a_variable,
          guard_keeps_the_temp_roots, guard_follows_a_link_the_command_makes, guard_adds_no_denial_for_routine_deletes,
-         guard_judges_deep_commands_in_time, guard_mcp_linear, asking_for_a_service_approves_its_writes_for_that_turn,
+         guard_judges_deep_commands_in_time, guard_mcp_linear, guard_mcp_knows_a_service_under_every_name_its_server_has,
+         naming_a_connected_service_approves_it_but_a_link_to_it_does_not, asking_for_a_service_approves_its_writes_for_that_turn,
          broken_local_rules_block_mcp_calls_instead_of_letting_them_through,
          a_turn_approval_that_cant_be_removed_is_moved_aside,
          an_answer_to_the_agents_offer_approves_the_service_it_named,
