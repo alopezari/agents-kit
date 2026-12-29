@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """hooks/process_group.py: signalling and stopping a child's whole process group, the one way bin/ and hooks/ do it."""
-import kit_home  # noqa: F401  (first: refuses to test another checkout)
+import kit_home  # first: sets HOME
 import os
 import signal
 import subprocess
@@ -10,9 +10,6 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.expanduser("~/.agents"), "hooks"))
 import process_group  # noqa: E402
-
-RESULTS = []
-
 
 def gone(pid, within=5):
     deadline = time.monotonic() + within
@@ -25,7 +22,7 @@ def gone(pid, within=5):
     return False
 
 
-def signal_group_ignores_a_group_that_is_gone_or_only_an_unreaped_leader():
+def signal_group_ignores_a_group_that_is_gone_or_only_an_unreaped_leader(_):
     for error in (ProcessLookupError, PermissionError):
         with mock.patch.object(os, "killpg", side_effect=error) as killpg:
             process_group.signal_group(1234, signal.SIGTERM)
@@ -41,7 +38,7 @@ def signal_group_ignores_a_group_that_is_gone_or_only_an_unreaped_leader():
         zombie.wait()
 
 
-def signal_group_raises_any_other_error():
+def signal_group_raises_any_other_error(_):
     sleeper = subprocess.Popen(["sleep", "30"], start_new_session=True)
     try:
         try:
@@ -55,7 +52,7 @@ def signal_group_raises_any_other_error():
         sleeper.wait()
 
 
-def stop_group_kills_what_ignores_sigterm_after_the_grace():
+def stop_group_kills_what_ignores_sigterm_after_the_grace(_):
     # The leader and its child both ignore SIGTERM, and the child holds no pipe: only SIGKILL to the group ends it.
     ignoring = ("import signal, subprocess; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
                 "child = subprocess.Popen(['sleep', '30'], stdout=subprocess.DEVNULL); print(child.pid, flush=True); child.wait()")
@@ -70,7 +67,7 @@ def stop_group_kills_what_ignores_sigterm_after_the_grace():
     assert gone(child), "the leader's child is killed with it"
 
 
-def stop_group_kills_what_the_leader_leaves_as_soon_as_it_exits():
+def stop_group_kills_what_the_leader_leaves_as_soon_as_it_exits(_):
     # Only the child ignores SIGTERM: the leader exits on it and leaves the child behind in the group.
     leaving = ("import signal, subprocess; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
                "child = subprocess.Popen(['sleep', '30'], stdout=subprocess.DEVNULL); "
@@ -86,17 +83,6 @@ def stop_group_kills_what_the_leader_leaves_as_soon_as_it_exits():
     assert gone(child), "what the leader leaves in its group is killed, not left running"
 
 
-for test in kit_home.selected((signal_group_ignores_a_group_that_is_gone_or_only_an_unreaped_leader,
-                               signal_group_raises_any_other_error, stop_group_kills_what_ignores_sigterm_after_the_grace,
-                               stop_group_kills_what_the_leader_leaves_as_soon_as_it_exits)):
-    try:
-        test()
-        RESULTS.append((test.__name__, None))
-    except Exception as error:  # noqa: BLE001 - report every failure, keep running the rest
-        RESULTS.append((test.__name__, f"{type(error).__name__}: {error}"))
-
-for name, error in RESULTS:
-    print(f"{'FAIL' if error else 'ok  '} {name}")
-    if error:
-        print(f"     {error}")
-sys.exit(1 if any(error for _, error in RESULTS) else 0)
+kit_home.run([signal_group_ignores_a_group_that_is_gone_or_only_an_unreaped_leader,
+              signal_group_raises_any_other_error, stop_group_kills_what_ignores_sigterm_after_the_grace,
+              stop_group_kills_what_the_leader_leaves_as_soon_as_it_exits], "process-group")

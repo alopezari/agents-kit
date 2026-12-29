@@ -2,16 +2,12 @@
 """UserPromptSubmit hook for Claude Code and Codex.
 
 Asking for a write is approving it: when the user's message names a service guard_mcp.py guards
-(Linear, or one a profile declares), or one of Impeccable's project files design_files.py guards,
+(Linear, or one the local rules file declares), or one of Impeccable's project files design_files.py guards,
 writes to it are allowed until the user's next message. A DROP or TRUNCATE statement guard_bash.py refuses
 needs more than a mention: the message opens with the line `allow <statement>`, or does nothing but ask for it in
 plain words ("Sí, borra las bases de prueba", "drop the test databases"). The same holds for `gh pr merge` and a push
 to a protected branch: an opening `allow gh pr merge` or `allow git push main` line, or a plain request ("mergéalo",
 "push to main"), allows it until the next message (guard_bash.action_approval_names).
-A message whose first line is `phase off|on <phase> [branch|repo|global]` switches a flow phase (phase_switches.py),
-and the hook tells the agent what is off now; one whose first line is `review-rounds <0-9> [branch|repo|global]`
-sets how many re-checks the review runs, and `role main|support <harness>[:<model>[:<effort>]] [scope]` a role. A session
-whose harness isn't the main role for its branch is told so once, so a role switched mid-task shows.
 A yes to the agent's offer approves too: when the agent's last message ends asking whether to write to a guarded
 service, naming it ("¿Quieres que la cree en Linear?"), and the user's message accepts it ("Sí, crea la tarea en
 WCCOM…", "dale", "go ahead"), that service is approved until the next message. Only the transcript's tail is read, and
@@ -22,17 +18,12 @@ first clears the last one's approvals: a folder that can't be removed is moved a
 either blocks the message.
 The objects guard_mcp.py records a session's approved writes to outlast the user's messages: this hook only deletes
 the ones older than guard_mcp.OBJECT_APPROVAL_HOURS.
-When the message arrives RETURN_GAP_HOURS or more after the newest conversation entry in the transcript's tail, the
-hook tells the agent to run `~/.agents/bin/reports brief` and say where the task stands, what was proven and what's left.
-It runs no report itself, and a tail it can't read only leaves that out (logged as return-gap-unreadable).
 """
-import datetime
 import json
 import os
 import re
 import shlex
 import shutil
-import subprocess
 import sys
 import time
 import unicodedata
@@ -40,24 +31,9 @@ import unicodedata
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import design_files  # noqa: E402
 import guard_mcp  # noqa: E402
-from hooklog import harness, log  # noqa: E402
 
 STALE_SECONDS = 24 * 3600
-MARKER_DIR = os.path.join(os.environ.get("TMPDIR", "/tmp"), "agent-hooks")  # per-session marks, as the other hooks keep
 TRANSCRIPT_TAIL_BYTES = 256 * 1024  # this hook runs on every message: a transcript grows to hundreds of MB
-RETURN_GAP_HOURS = 8  # longer than a lunch or a meeting; the "is it done?" questions came after nights and weekends
-RETURN_TAIL_BYTES = 64 * 1024  # smaller than the approvals' tail: this one is read on every message
-PROMPT_WRITTEN_SECONDS = 300  # the message being submitted, already written: an older one with the same text counts
-# Codex events that mark the conversation itself; task_started and the like are written as the new message arrives.
-CODEX_CONVERSATION_EVENTS = {"task_complete", "agent_message", "user_message", "turn_aborted"}
-# What Claude Code writes as user entries for a command run on the way back (/model, /compact, `! git status`): not the
-# conversation. The same prefixes usage/extract_sessions.py's is_real_prompt leaves out.
-LOCAL_COMMAND = re.compile(r"\s*<(command-|local-command-|bash-)")
-RETURN_BRIEF = (
-    "The user is back after {hours:.0f} hours away. Before answering, run `~/.agents/bin/reports brief` from the "
-    "checkout of the branch this conversation was about (`~/.agents/bin/reports --branch <branch> brief` when that "
-    "checkout is gone or detached), and say where the task stands, what was proven and what wasn't, and what's left, as AGENTS.md's "
-    "Communication section asks. When the brief fails or finds no reports, say the status is unknown, and why.")
 # Written without accents, as plain() leaves text. An offer's verb opens its phrase ("¿la creo?", "¿quieres que la
 # cree?", "¿puedo crearla?", "want me to create…?"); a verb that offers a read as often ("abro", "open", "make", "log",
 # "dejo") is left out, and so are orders that as often revise the draft ("cambia", "add", "edit"): those approve nothing.
@@ -203,130 +179,6 @@ def offered_services(message, services):
     return named(question[question.rfind("¿") + 1:]) or named(question)
 
 
-def hours_away(transcript, prompt):
-    """Hours from the newest conversation entry in the transcript's tail, other than the user's `prompt` already
-    written, until now. Harness entries (attachments, hook output) don't count: they can be written as the prompt
-    arrives. Raises OSError, and ValueError on a corrupt tail or one with no such entry."""
-    with open(transcript, "rb") as fh:
-        skipped = max(0, os.fstat(fh.fileno()).st_size - RETURN_TAIL_BYTES)
-        fh.seek(skipped)
-        tail = fh.read(RETURN_TAIL_BYTES)
-    if skipped:
-        tail = tail.partition(b"\n")[2]  # the line the tail cut into
-    try:
-        lines = tail.decode().splitlines()
-    except UnicodeDecodeError:
-        raise ValueError("the transcript isn't UTF-8") from None
-    for number, line in enumerate(reversed(lines)):
-        if not line.strip():
-            continue
-        try:
-            entry = json.loads(line)
-        except (ValueError, RecursionError):
-            raise ValueError(f"line {len(lines) - number} of the tail doesn't parse") from None
-        if not isinstance(entry, dict):
-            raise ValueError(f"line {len(lines) - number} of the tail isn't an entry")
-        event = entry.get("payload") if isinstance(entry.get("payload"), dict) else {}
-        if entry.get("type") == "event_msg":  # Codex
-            if str(event.get("type")) not in CODEX_CONVERSATION_EVENTS:
-                continue
-            texts = [event.get("message")] if event.get("type") == "user_message" else []
-        elif entry.get("type") in ("user", "assistant") and not any(
-                entry.get(mark) for mark in ("isSidechain", "isMeta", "isCompactSummary")):
-            content = entry["message"].get("content") if isinstance(entry.get("message"), dict) else None
-            if not isinstance(content, (str, list)):
-                raise ValueError(f"line {len(lines) - number} of the tail has a message this can't read")
-            blocks = [{"type": "text", "text": content}] if isinstance(content, str) else content
-            texts = [b.get("text") for b in blocks if isinstance(b, dict) and b.get("type") == "text"]
-            if entry["type"] == "user" and any(isinstance(t, str) and LOCAL_COMMAND.match(t) for t in texts):
-                continue
-        else:
-            continue
-        try:
-            at = datetime.datetime.fromisoformat(str(entry.get("timestamp")).replace("Z", "+00:00"))
-        except ValueError:
-            continue
-        if at.tzinfo is None:
-            continue  # a time with no zone could be hours off either way
-        seconds = time.time() - at.timestamp()
-        just_sent = any(isinstance(t, str) and t.strip() == prompt.strip() for t in texts)
-        if entry.get("type") != "assistant" and just_sent and seconds < PROMPT_WRITTEN_SECONDS:
-            continue
-        return seconds / 3600
-    raise ValueError("no timestamped conversation entry before the message in the tail")
-
-
-def checkout_head(cwd):
-    """The HEAD file of the checkout holding cwd, read without git, or "" outside one."""
-    here = os.path.abspath(cwd)
-    while True:
-        dot_git = os.path.join(here, ".git")
-        try:
-            if os.path.isfile(dot_git):  # a worktree's .git names its own git dir
-                with open(dot_git) as fh:
-                    dot_git = os.path.join(here, fh.read().split("gitdir:", 1)[-1].strip())
-            with open(os.path.join(dot_git, "HEAD")) as fh:
-                return fh.read()
-        except OSError:
-            pass
-        if os.path.dirname(here) == here:
-            return ""
-        here = os.path.dirname(here)
-
-
-def roles_signature(cwd, phase_switches):
-    """What the main role for cwd depends on, read without git: the directory, its branch and every roles file."""
-    parts = [cwd, checkout_head(cwd)]
-    for root, dirs, files in os.walk(phase_switches.ROLES_STORE):
-        dirs.sort()
-        for name in sorted(files):
-            try:
-                stat = os.stat(os.path.join(root, name))
-            except OSError:
-                continue
-            parts.append(f"{os.path.join(root, name)} {stat.st_ino} {stat.st_mtime_ns} {stat.st_size}")
-    return "\n".join(parts)
-
-
-def mark(path, text, payload):
-    try:
-        os.makedirs(MARKER_DIR, exist_ok=True)
-        with open(path, "w") as fh:
-            fh.write(text)
-    except OSError as error:  # checked again next message, rather than never
-        log("prompt_approvals", "marker-failed", payload, str(error))
-
-
-def main_role_notice(payload, session, phase_switches):
-    """What to tell a session whose harness isn't the main role for its branch, the first time only, or None. The
-    roles are read again only when what they depend on changed: the hook runs on every message."""
-    if os.path.exists(os.path.join(MARKER_DIR, f"{session}.main-role-told")):
-        return None
-    cwd = payload.get("cwd") or os.getcwd()
-    checked, signature = os.path.join(MARKER_DIR, f"{session}.main-role-checked"), roles_signature(cwd, phase_switches)
-    try:
-        with open(checked) as fh:
-            if fh.read() == signature:
-                return None
-    except OSError:
-        pass
-    try:
-        main_role = phase_switches.roles(cwd)["main"]
-    except (phase_switches.StoreError, OSError, subprocess.SubprocessError, ValueError) as error:
-        log("prompt_approvals", "roles-unreadable", payload, str(error))
-        mark(checked, signature, payload)
-        return None
-    session_harness = harness(payload)
-    if session_harness == main_role.harness:
-        mark(checked, signature, payload)
-        return None
-    mark(os.path.join(MARKER_DIR, f"{session}.main-role-told"), "", payload)
-    log("prompt_approvals", "main-role-mismatch", payload, f"{session_harness} under main {main_role.spec}")
-    return (f"This session runs in {session_harness}, but the main role here is {main_role.spec} ({main_role.scope}). "
-            f"Tell the user in one line, and that `role main {session_harness} [branch|repo|global]` in a message, or "
-            f"`/flow role main {session_harness} [--repo|--global]` in Claude Code, makes this harness the main one.")
-
-
 def main():
     try:
         payload = json.load(sys.stdin)
@@ -351,28 +203,21 @@ def main():
                 emptied = not os.listdir(last_turn)  # only the folder itself stayed: it grants nothing
             except OSError:  # unreadable: it may still hold approvals
                 emptied = False
-            if emptied:
-                log("prompt_approvals", "clear-emptied", payload, f"{last_turn}: {error}")
-            else:
+            if not emptied:
                 parent, folder = shlex.quote(guard_mcp.TURN_APPROVALS), shlex.quote(last_turn)
                 print(f"The last message's approvals in {last_turn} couldn't be removed ({error}) or moved aside "
                       f"({rename_error}), so they would still be in force for this one. Remove that folder "
                       f"(`chmod u+w {parent} && chmod -R u+w {folder} && rm -rf {folder}`), then send the message "
                       "again.", file=sys.stderr)
-                log("prompt_approvals", "clear-blocked", payload, f"{last_turn}: {error}; {rename_error}")
                 return 2
-        else:
-            log("prompt_approvals", "clear-moved-aside", payload, f"{last_turn}: {error}")
     os.makedirs(guard_mcp.TURN_APPROVALS, exist_ok=True)
     for name in os.listdir(guard_mcp.TURN_APPROVALS):  # sessions long gone
         path = os.path.join(guard_mcp.TURN_APPROVALS, name)
         try:
             if time.time() - os.path.getmtime(path) > STALE_SECONDS:
                 shutil.rmtree(path)
-        except FileNotFoundError:  # another session's hook removed it first
+        except OSError:  # another session's hook removed it first, or it stays: no live session reads it
             pass
-        except OSError as error:
-            log("prompt_approvals", "clear-failed", payload, f"{path}: {error}")
     for folder, _, records in os.walk(guard_mcp.SESSION_APPROVALS, topdown=False):
         for name in records:
             path = os.path.join(folder, name)
@@ -389,15 +234,14 @@ def main():
     prompt = str(payload.get("prompt") or "")
     named = sorted(s for s in guard_mcp.guarded_services() if re.search(rf"(?<!\w){re.escape(s)}(?!\w)", prompt, re.I))
     transcript = payload.get("transcript_path")
-    if transcript and accepts(prompt):  # only then: most messages read no more than the return check's tail
+    if transcript and accepts(prompt):  # only then: most messages need no transcript
         try:
             offered = offered_services(last_agent_message(str(transcript), prompt), guard_mcp.guarded_services())
         except (OSError, ValueError) as error:
             offered = []
-            log("prompt_approvals", "transcript-unreadable", payload, str(error))
-        if offered:
-            log("prompt_approvals", "approve-offer", payload, ",".join(offered))
-            named = sorted(set(named) | set(offered))
+            print(json.dumps({"systemMessage": f"The kit couldn't read the transcript ({error}): a yes to the agent's "
+                                               "offer approves nothing this turn. Name the service to approve it."}))
+        named = sorted(set(named) | set(offered))
     named += design_files.approval_names(prompt)
     import guard_bash  # after the clearing: if it fails to load, the last turn's approvals are already gone
     named += guard_bash.database_approval_names(prompt) + guard_bash.action_approval_names(prompt)
@@ -405,27 +249,6 @@ def main():
         os.makedirs(os.path.join(guard_mcp.TURN_APPROVALS, session), exist_ok=True)  # emptied, not removed
         for service in named:
             open(os.path.join(guard_mcp.TURN_APPROVALS, session, service), "w").close()
-        log("prompt_approvals", "approve-turn", payload, ",".join(named))
-    import phase_switches  # after the clearing, like guard_bash
-    switched = phase_switches.apply_phase_line(prompt, payload.get("cwd") or os.getcwd())
-    told = []
-    if switched:
-        log("prompt_approvals", "phase-switch", payload, switched)
-        told.append(switched)
-    off_main = main_role_notice(payload, session, phase_switches)
-    if off_main:
-        told.append(off_main)
-    try:
-        hours = hours_away(str(transcript), prompt) if transcript else None
-    except (OSError, ValueError) as error:
-        hours = None
-        log("prompt_approvals", "return-gap-unreadable", payload, str(error))
-    if hours is not None and hours >= RETURN_GAP_HOURS:
-        log("prompt_approvals", "return-brief", payload, f"{hours:.1f}h")
-        told.append(RETURN_BRIEF.format(hours=hours))
-    if told:
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
-                                                 "additionalContext": "\n\n".join(told)}}))
     return 0
 
 

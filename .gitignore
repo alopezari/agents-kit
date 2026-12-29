@@ -1,37 +1,28 @@
-# Machine-local state and output
-logs/
-.claude/
-backups/
-approvals/
-monitors/state/
-review-mining/runs/
-review-mining/evals/
-review-mining/last-success
-review-mining/baseline.json
-usage/*.json
+# This machine's own: state, evidence, notes and rules
+/logs/
+/backups/
+/approvals/
+/evidence/
+/local/
 /research/
+/vendor/
+.claude/
 __pycache__/
 *.pyc
-node_modules/
-site/dist/
-/vendor/
-
-# Profiles are private repos layered in by install.sh through symlinks
-profiles/
 /repos/*
 !/repos/README.md
 !/repos/_shared/
 /skills/*
-!/skills/kit-follow-pr/
-!/skills/kit-review/
-!/skills/kit-ship/
-!/skills/kit-spec/
-!/skills/kit-validate/
-!/skills/kit-write-pr-description/
+!/skills/kit-*/
 
 # Other tools share ~/.agents and install their commands here
 /commands/
 
-# Written by Claude Code each time it loads the mod from a directory, for the version running
-mods/kit/.claude-plugin/types/
-mods/kit/tsconfig.json
+# Left by older versions of the kit; delete them once nothing in them matters to you
+/profiles/
+/monitors/
+/review-mining/
+/usage/
+/site/
+node_modules/
+/mods/

@@ -6,8 +6,6 @@ agent mistakes, not a security boundary: a determined command can evade
 regexes. It reads code, not text: a quoted string or heredoc that only a
 reader, printer or interpreter takes as text doesn't count, unless a SQL
 client is in the command; `rm` resolves variables the same command assigns.
-Records the checkout of each allowed `git push`, so the stop hook can follow
-that commit's CI.
 """
 import bisect
 from collections import Counter
@@ -20,7 +18,6 @@ import math
 import os
 import re
 import shlex
-import signal
 import subprocess
 import sys
 import time
@@ -28,19 +25,15 @@ import tokenize
 import unicodedata
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from hooklog import LOG_NAME, harness, log, redact  # noqa: E402
 import design_files  # noqa: E402
-import phase_switches  # noqa: E402
-import private_terms  # noqa: E402
 
-KIT = os.path.realpath(os.path.expanduser("~/.agents"))
-MARKER_DIR = os.path.join(os.environ.get("TMPDIR", "/tmp"), "agent-hooks")
 
 # What can stand before a command's name and still run it: VAR=value assignments, and wrappers that run their
 # arguments, with the options that take a value. Each piece matches one way only: an ambiguous one backtracks
 # exponentially on a long env line and runs past the hook's timeout.
 ASSIGNMENT = r"""\w+=(?:"[^"]*"|'[^']*'|[^\s"';&|])*\s+"""
 PREFIXES = (r"(?:" + ASSIGNMENT + r"|command\s+(?:-p\s+|--\s+)*|nohup\s+(?:--\s+)?"
+            r"|caffeinate\s+(?:-[dimsu]*[tw](?:\s+\S+|\S+)\s+|-[dimsu]+\s+|--\s+)*"
             r"|exec\s+(?:-a(?:\s+\S+|\S+)\s+|-[cl]+\s+|--\s+)*"
             r"|time\s+(?:-[fo](?:\s+\S+|\S+)\s+|--(?:output|format)(?:=|\s+)\S+\s+|-[pva]+\s+|--(?:portability|verbose|append)\s+|--\s+)*"
             r"|env\s+(?:-[i0v]*[uCS](?:\s+\S+|\S+)\s+|--(?:unset|chdir|split-string)(?:=|\s+)\S+\s+|-[i0v]+\s+"
@@ -96,89 +89,13 @@ RULES = [
     (r"\bchmod\s+(-R\s+)?777\b", "`chmod 777`: world-writable permissions."),
 ]
 
-# Whether a command, or a word that is one (`bash -c '…'`), may hold the call: read its words only then.
-APPROVE_GRANT = re.compile(r"(?<![\w-])approve\b[\s\S]*\b(grant|once)\b")
-GRANTS_APPROVAL = ("`bin/approve grant|once`: an approval comes from the user, in their message or in the dialog Claude "
-                   "Code shows when a guard blocks a call, not from the agent.")
-SWITCH_CLI = re.compile(r"(?<![\w-])phase_switches\b[\s\S]*\bset\b")
-# Only `$(cat <<EOF …)`, the form commit and PR bodies take: a heredoc fed to a shell is run.
-HEREDOC_BODY = re.compile(r"\$\(cat[ \t]+<<-?[ \t]*(['\"])(\w+)\1[^\n]*\n[\s\S]*?\n[ \t]*\2(?=[\s)]|$)")
 SEPARATORS = set(";&|()")
 WRITERS = {"rm", "rmdir", "mv", "cp", "touch", "mkdir", "tee", "ln", "chmod", "chown", "rsync", "install", "dd",
            "truncate", "unlink", "shred"}
 APPROVALS_WHY = ("Touching `~/.agents/approvals`: approvals for shared-system writes must come from the user, not the "
                  "agent.")
-SWITCHES_PHASE = ("`phase_switches.py set`: the phases, the review's re-check rounds and the main and support roles are "
-                  "set by the user, not by the agent: with a `phase off|on <phase>`, `review-rounds <0-9>` or "
-                  "`role main|support <harness>` line in their message, or `/flow off|on <phase>`, "
-                  "`/flow review-rounds <0-9>` or `/flow role main|support <harness>` in Claude Code.")
 REDIRECT = re.compile(r"&?[<>]+[&|]?")  # >, >>, 2>&1's >&, &>, >|, <<
 CONTINUATION = "\\\n"
-
-
-def shell_words(command):
-    """The words the shell hands the commands in `command`: a quoted note can hold `;`, `|` or a newline, a line
-    continuation joins what it splits, and a redirect (`> /dev/null`, `2>&1`) is no word."""
-    command = command.replace(CONTINUATION, "")
-    try:
-        lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|()<>")
-        lexer.whitespace_split = True
-        words = list(lexer)
-    except ValueError:  # an unclosed quote: no shell would run it, so read its plain words
-        return [word.strip("'\"") for word in command.split()]
-    kept, target = [], False
-    for i, word in enumerate(words):
-        if target:
-            target = False
-        elif REDIRECT.fullmatch(word):
-            target = True
-        elif not (word.isdigit() and i + 1 < len(words) and REDIRECT.fullmatch(words[i + 1])):  # the 2 of 2> log
-            kept.append(word)
-    return kept
-
-
-def runs_call(command, is_program, takes):
-    """Whether the shell runs a program is_program(word, the word before) names, with arguments takes(args) accepts,
-    in the command or in a word the shell may run as one (`bash -c '…'`, `eval`, `… | sh`, `$(…)`). A word is text only
-    when a known program just reads or prints it: a reader's pattern, git's or gh's arguments (a message, a title), a
-    `for … in` list, what echo or printf prints where no pipe or `$(…)` takes it; even there a `$(…)` or backticks the
-    shell would run is read. A quoted heredoc written to a file the command doesn't run, or a `$(cat <<'EOF' …)` body,
-    is only text."""
-    text = HEREDOC_BODY.sub("$(cat", without_prose(command)).replace(CONTINUATION, "")
-    words = shell_words(text.replace("\n", ";"))  # a new line starts a new command, whatever the last one was
-    substitutes = bool(re.search(r"\$\(|`", shell_code(command)))  # none in single quotes: there they're text
-    for i, word in enumerate(words):
-        before = words[i - 1] if i else ""
-        rest = list(itertools.takewhile(lambda w: not set(w) <= SEPARATORS, words[i + 1:]))
-        if is_program(word, before) and takes(rest):
-            return True
-        simple_command = list(itertools.takewhile(lambda w: not set(w) <= SEPARATORS, reversed(words[:i])))[::-1]
-        program = next((os.path.basename(w) for w in simple_command if not re.fullmatch(r"\w+=.*", w)), "")
-        end = (words[i + 1 + len(rest):i + 2 + len(rest)] or [""])[0]
-        output_used = (end.startswith("|") and end != "||") or end.startswith(")")  # a pipe, or $(…) around it
-        git_runs = program == "git" and (before in ("-x", "--exec") or "=!" in word or word.startswith("!"))  # an alias
-        text = program in READERS or program == "for" or (program in ("git", "gh") and not git_runs) or (program in ("echo", "printf") and not output_used)
-        if word != command and (not text or (substitutes and ("$(" in word or "`" in word))) \
-                and runs_call(word, is_program, takes):
-            return True
-    return False
-
-
-def switches_phase(command):
-    """`phase_switches.py set`, or `python3 -m phase_switches set`, in the command or in a word the shell runs as one."""
-    if not SWITCH_CLI.search(command.replace(CONTINUATION, "")):
-        return None
-    cli = (lambda word, before: re.search(r"(?<![\w-])phase_switches\.py$", word)
-           or (before == "-m" and re.fullmatch(r"(?:hooks\.)?phase_switches", word)))
-    return SWITCHES_PHASE if runs_call(command, cli, lambda args: args[:1] == ["set"]) else None
-
-
-def grants_approval(command):
-    """`bin/approve grant|once` in the command, or in a word the shell runs as one: only the mod's dialog runs it."""
-    if not APPROVE_GRANT.search(command.replace(CONTINUATION, "")):
-        return None
-    grant = lambda args: args[:1] in (["grant"], ["once"])  # noqa: E731
-    return GRANTS_APPROVAL if runs_call(command, lambda word, _: re.search(r"(?<![\w-])approve$", word), grant) else None
 
 
 def touches_approvals(command, cwd, runs=False):
@@ -234,7 +151,7 @@ def touches_approvals(command, cwd, runs=False):
             redirected, read_from = ">" in word, "<" in word and ">" not in word
             continue
         if program is None and not redirected and not read_from and not re.fullmatch(r"\w+=.*", word) \
-                and word not in ("command", "builtin", "env", "time", "nohup", "exec"):
+                and word not in ("command", "builtin", "env", "time", "nohup", "caffeinate", "exec"):
             program = os.path.basename(word)
         code = [w for w in words[max(0, i - 2):i] if w != "--"][-1:]
         runs_word = (code and re.fullmatch(r"-\w*[ce]|--eval|eval", code[0])) or "$(" in word or "`" in word
@@ -845,7 +762,7 @@ REMOTE_RUNNERS = {"ssh", "docker", "podman", "kubectl", "vagrant", "ansible"}
 PROCESS_QUOTE = re.compile(r"(?:%x|\bqx\s*)(?:\(([^)]*)\)|\{([^}]*)\}|\[([^\]]*)\]|([/|])(.*?)\4)|`([^`]*)`")
 # Wrappers that run the rest of their words, with their options that take a value (`env -u NAME`, `exec -a NAME`).
 # PREFIXES reads the same wrappers for the regex rules: keep the two in step.
-WRAPPER_VALUE_OPTIONS = {"env": "uCS", "time": "fo", "exec": "a", "command": "", "nohup": ""}
+WRAPPER_VALUE_OPTIONS = {"env": "uCS", "time": "fo", "exec": "a", "command": "", "nohup": "", "caffeinate": "tw"}
 WRAPPER_LONG_VALUE_OPTIONS = ("--unset", "--chdir", "--split-string", "--output", "--format")
 
 
@@ -1120,36 +1037,13 @@ def quoted_spans(command):
 
 
 # Claude Code and Codex give the hook 10 s and let the command through when it runs out. All
-# the git and stamp calls of one run share this budget, so the deny still arrives in time.
+# the git calls of one run share this budget, so the deny still arrives in time.
 HOOK_BUDGET = 8
 deadline = None  # set by main(); the tests that import this module have none
 
 
 def time_left():
     return HOOK_BUDGET if deadline is None else max(deadline - time.monotonic(), 0.1)
-
-
-def pr_checkout(command, cwd):
-    """The checkout `gh pr create` acts on: a `cd <dir>` before it, else the worktree holding --head."""
-    before = re.split(r"\b" + GH_PR + PR_CREATE + r"\b", command)[0]
-    cds = re.findall(r"(?:^|[;&|]\s*)cd\s+(\"[^\"]+\"|'[^']+'|[^\s;&|]+)", before)
-    runs_in = cwd
-    for target in cds:
-        runs_in = cd_into(runs_in, target)
-    if cds:
-        return os.path.realpath(runs_in)
-    head = re.search(r"--head(?:=|\s+)(\S+)", command)
-    if head:
-        branch = head.group(1).split(":")[-1].strip("\"'")
-        listing = subprocess.run(["git", "worktree", "list", "--porcelain"], cwd=cwd, timeout=time_left(),
-                                 capture_output=True, text=True).stdout
-        path = None
-        for line in listing.splitlines():
-            if line.startswith("worktree "):
-                path = line[len("worktree "):]
-            elif line == f"branch refs/heads/{branch}" and path:
-                return path
-    return cwd
 
 
 def opened(command):
@@ -1225,227 +1119,12 @@ def shell_code(command):
     return re.sub(r"['\"]", ";", command) if RUNS_QUOTED_TEXT.search(masked) else masked
 
 
-# bin/evidence <id> and bin/evidence-video [--replay] [--check|--case|--expected <text>]... <id> run the rest of their
-# line. A one-character lookbehind, with its path cut in Python: a path pattern tried after every separator was
-# quadratic on a long line.
-EVIDENCE_RUNNER = re.compile(r"(?<![^\s;&|(`/])evidence(?:-video(?P<options>(?:\s+(?:--replay|--(?:check|case|expected)\s+"
-                             r"(?:'[^']*'|\"(?:[^\"\\]|\\.)*\"|\\.|[^\s'\"\\])+))*))?"
-                             r"\s+(?P<quote>['\"]?)[A-Za-z0-9][\w.-]*(?P=quote)\s+")
-
-
-def without_evidence_runner(command):
-    """The command as the shell runs it once bin/evidence steps aside: the checks that look for a command at the start
-    of one must see it there."""
-    kept, last = [], 0
-    for match in EVIDENCE_RUNNER.finditer(command):
-        start = match.start()
-        while start > last and command[start - 1] not in " \t\n;&|(`":
-            start -= 1
-        kept.append(command[last:start])
-        # The shell runs a substitution in an option's value before the recorder starts: keep it where the rules see it.
-        if re.search(r"[$`]", match.group("options") or ""):
-            kept.append(f": {match.group('options').strip()}; ")
-        last = match.end()
-    return "".join(kept) + command[last:]
-ENV_CLEARED = re.compile(r"\benv\s+(?:\S+\s+)*?(?:-[0v]*i[0v]*|--ignore-environment|-)\s")
-
-
-# gh's --repo may come before or after `pr`, attached or not: `gh -R owner/repo pr ready 12`, `gh pr -Rowner/repo ready`.
-REPO_FLAG = r"(?:(?:-R|--repo)(?:=|\s+)?\S+\s+)?"
-GH_PR = r"gh\s+" + REPO_FLAG + r"pr\s+" + REPO_FLAG
-PR_CREATE = r"(?:create|new)"  # `gh pr new` is gh's alias for create
-
-
-def pr_args(command, match, group):
-    """The words of a matched PR command's arguments as the shell passes them, without redirections or a comment:
-    a quoted "12" is 12, a quoted title is one word, and `> ready.log`, `2>&1` or `# --draft` isn't an argument."""
-    text = command[match.start(group):match.end(group)]  # the raw text: shell_code() masks quoted words
-    lexer = shlex.shlex(text, posix=True)
-    lexer.whitespace_split = True
-    try:
-        words = list(lexer)
-    except ValueError:
-        words = text.split()
-    args, skip = [], False
-    for word in words:
-        if skip:
-            skip = False
-        elif re.fullmatch(r"\d*(?:>>?|<|>&|<&)", word):
-            skip = True  # its target is the next word
-        elif not re.match(r"\d*[<>]", word):
-            args.append(word)
-    return args
-
-
-GH_PR_CREATE_SWITCHES = {"--draft", "-d", "--dry-run", "--editor", "-e", "--fill", "-f", "--fill-first", "--fill-verbose",
-                         "--no-maintainer-edit", "--web", "-w", "--help"}
-
-
-def pr_target(words):
-    """The branch `gh pr create` targets with --base/-B, the last one given as gh reads it; empty when it has
-    none (review_stamp.py base resolves what gh then picks)."""
-    target, value_of = "", None
-    for word in words:
-        if value_of:
-            target = word if value_of in ("--base", "-B") else target
-            value_of = None
-        elif word in ("--base", "-B"):
-            value_of = word
-        elif word.startswith("--base="):
-            target = word.split("=", 1)[1]
-        elif word.startswith("-B") and len(word) > 2:
-            target = word[2:].removeprefix("=")
-        elif re.fullmatch(r"-[A-Za-z]|--[a-z-]+", word) and word not in GH_PR_CREATE_SWITCHES:
-            value_of = word  # its value is the next word, even one that starts with -B (a title)
-    return target
-
-
-STAMP_GATE = "The stamp check (`review_stamp.py gate`)"
-UNEXPECTED_ANSWER = "printed an answer the guard doesn't expect"
-STAMP_STEP_EXITS = (0, 1, 2)  # yes, no, couldn't tell: any other exit read as "no" would skip the validation
-
-
-def stamp_gate_steps(answered):
-    """({step's args: (exit, stdout, stderr)}, "") from `review_stamp.py gate`'s completed process, or ({}, why it can't
-    be read): every way the process can fail denies, since an answer read as empty would open the gate."""
-    if answered.returncode < 0:
-        try:
-            what = f"was killed by {signal.Signals(-answered.returncode).name}"
-        except ValueError:  # a signal Python has no name for, as Linux's real-time ones
-            what = f"was killed by signal {-answered.returncode}"
-    elif answered.returncode:
-        said = " ".join(answered.stderr.split())
-        what = f"failed (exit {answered.returncode})" + (f": {said}" if said else "")
-    elif not answered.stdout:
-        what = "printed nothing"
-    elif not answered.stdout.endswith("\n"):
-        what = "printed an answer cut short"
-    else:
-        try:
-            answer = json.loads(answered.stdout)
-        except ValueError:
-            answer = None
-        steps = answer.get("steps") if type(answer) is dict and answer.keys() == {"steps"} else None
-        if type(steps) is list and all(
-                type(step) is list and len(step) == 4 and type(step[0]) is list and all(type(a) is str for a in step[0])
-                and type(step[1]) is int and step[1] in STAMP_STEP_EXITS and type(step[2]) is str and type(step[3]) is str
-                for step in steps):
-            return {tuple(step[0]): tuple(step[1:]) for step in steps}, ""
-        what = UNEXPECTED_ANSWER
-    return {}, f"{STAMP_GATE} {what}, so the guard can't tell whether the change was reviewed and validated."
-
-
-def unreviewed_pr(command, cwd):
-    """Opening a PR requires a review stamp for the exact current change, measured against the branch the PR
-    targets, and a validate stamp for a behavior change; each unless the user switched its phase off."""
-    command = without_scripts(command)[0]
-    creates = [m for m in re.finditer(COMMAND_START + PREFIXES + GH_PR + PR_CREATE + r"\b([^;&|\n]*)", shell_code(command))
-               if not {"--help", "-h"} & set(pr_args(command, m, 1))]
-    if not creates:
-        return None
-    cwd = pr_checkout(command, cwd)
-    stamp = os.path.join(os.path.dirname(os.path.abspath(__file__)), "review_stamp.py")
-
-    failures = []
-
-    def ok(*args):
-        if args not in steps:
-            failures.append(f"{STAMP_GATE} {UNEXPECTED_ANSWER}: no answer for `review_stamp.py {' '.join(args)}`.")
-            return False
-        code, _, err = steps[args]
-        if code > 1:  # it couldn't tell (git failed, no common commit): not the same as "no stamp"
-            failures.append(f"`review_stamp.py {' '.join(args)}` failed: {' '.join(err.split()) or f'exit {code}'}")
-        return code == 0
-
-    def refused(reason):
-        return " ".join(failures) + store if failures else reason + order + store
-
-    # The stamps are read before anything in the command runs, so one written by the same command can't count yet.
-    order = (" This command writes a stamp itself, but the guard checks before anything in it runs: run "
-             "review_stamp.py write (and --kind validate) as a command of its own, then this one."
-             if re.search(r"review_stamp\.py\b[^;&|\n]*\bwrite\b", re.sub(r"\\\n", " ", shell_code(command))) else "")
-    off, unreadable = phase_switches.phases_off_or_error(cwd, time_left())
-    store = f" {unreadable}." if unreadable else ""
-    checks = [check for check in ("review", "validate") if check not in off]
-    if not checks:
-        return None
-    targets = list({pr_target(pr_args(command, match, 1)) for match in creates})
-    answered = subprocess.run([sys.executable, stamp, "gate", ",".join(checks), *targets], cwd=cwd,
-                              capture_output=True, text=True, timeout=time_left())
-    steps, unreadable_answer = stamp_gate_steps(answered)
-    if unreadable_answer:
-        return unreadable_answer + store
-    for target in targets:
-        if ("base", "--matches", target) not in steps:
-            return f"{STAMP_GATE} {UNEXPECTED_ANSWER}: no answer for `review_stamp.py base --matches {target}`.{store}"
-        code, out, err = steps[("base", "--matches", target)]
-        if code != 0:
-            return (out.strip() or err.strip()
-                    or f"review_stamp.py base failed (exit {code}), so the PR's target can't be checked.")
-    if "review" not in off and not ok("check", "--kind", "review"):
-        return refused("No review recorded for the current change. Run the kit-review skill first "
-                       "(it ends with review_stamp.py write); any edit after the review needs a new one.")
-    if "validate" not in off:
-        needs = ok("needs-validate")
-        if failures or (needs and not ok("check", "--kind", "validate")):
-            return refused("The change touches behavior but has no validation recorded for it. Run the kit-validate "
-                           "skill (it ends with review_stamp.py write --kind validate); any edit after validating "
-                           "needs a new run.")
-    return None
-
-
-# The one form both this check and pr_checkout() read the same way: a literal absolute path (no expansion or glob),
-# and && so gh only runs where the cd succeeded.
-ABSOLUTE_CD_FIRST = re.compile(r"""cd[ \t]+((?:~[\w.-]*)?/[^\s;&|()$`'"\\*?\[]*|"/[^"$`\\]*"|'/[^']*')[ \t]*&&""")
-# Anywhere, not only in command position: a wrapper, `then` or `{` in front must not hide it, and a false match only
-# asks for the cd form.
-GH_PR_WORDS = re.compile(r"\b" + GH_PR + r"(create|new|edit)\b([^;&|\n]*)")
-CD_WORD = re.compile(r"(?<![\w/.-])(?:cd|pushd|popd)(?![\w/.-])")
-
-
-def pr_checkout_unknown(command, payload):
-    """Codex runs a command in its per-call workdir but sends the session's cwd (openai/codex#33986), so the PR
-    checks would judge the wrong checkout unless the command starts by cd-ing to an existing absolute path, and
-    neither cds again nor backgrounds the chain. Guards against a model's slip, not a hostile one."""
-    code = shell_code(command)
-    if harness(payload) != "codex" or not any(m.group(1) == "edit" or not {"--help", "-h"} & set(pr_args(command, m, 2))
-                                              for m in GH_PR_WORDS.finditer(code)):
-        return None
-    first = ABSOLUTE_CD_FIRST.match(command)
-    if first and os.path.isdir(os.path.expanduser(first.group(1).strip("\"'"))):
-        rest = code[first.end():]
-        if not CD_WORD.search(rest) and not re.search(r"(?<![&>])&(?![&>])", rest):
-            return None
-    return ("Codex doesn't tell hooks the workdir a command runs in (openai/codex#33986), so this PR command can't be "
-            "checked against the right checkout. Start the command with `cd /absolute/path/to/checkout && ` (an existing, "
-            "literal path; no other cd, no `&`), and don't set a workdir.")
-
-
 def repo_id(repo, default_host=None):
     """(host, owner/repo) from OWNER/REPO, HOST/OWNER/REPO, a URL (a PR's too) or a git remote URL."""
     path = re.sub(r"^(?:\w+://)?(?:[^@/]+@)?", "", repo.strip()).replace(":", "/")
     path = re.sub(r"/pull/\d+.*$", "", path).rstrip("/")
     parts = re.sub(r"\.git$", "", path).lower().split("/")
     return (parts[-3] if len(parts) > 2 else default_host), "/".join(parts[-2:])
-
-
-def targets_kit(repo, host, cwd):
-    """Whether a gh command acts on the kit's own repository: its --repo (on GH_HOST, if set), else the checkout it
-    runs in."""
-    if repo:
-        origin = subprocess.run(["git", "-C", KIT, "remote", "get-url", "origin"], capture_output=True, text=True,
-                                timeout=time_left()).stdout
-        if not origin.strip():
-            return False
-        (kit_host, kit_slug), (host, slug) = repo_id(origin), repo_id(repo, host)
-        return slug == kit_slug and host in (None, kit_host)
-    def common_dir(path):
-        return subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=path,
-                              capture_output=True, text=True, timeout=time_left()).stdout.strip()
-    # KIT/.git is a file when ~/.agents is itself a worktree (a verify testing a branch): compare common dirs.
-    # Only KIT's own repository: a ~/.agents that isn't one could sit inside another (a dotfiles repo in HOME).
-    common, kit = common_dir(cwd), common_dir(KIT) if os.path.exists(os.path.join(KIT, ".git")) else ""
-    return bool(common and kit) and os.path.realpath(common) == os.path.realpath(kit)
 
 
 COPY_COMMANDS = {"cp", "mv", "install", "ln"}
@@ -1455,7 +1134,7 @@ READ_ONLY_IMPECCABLE = {"context", "detect", "doctor", "help", "version", "live-
 IMPECCABLE_FLAGS_ONLY = {"--help", "-h", "--schema", "--version"}
 # What can stand before the program a segment runs: shell keywords, wrappers, runners, their flags, VAR=value.
 LEADING = re.compile(r"-\S*|\w+=\S*|if|then|else|elif|do|while|until|\{|!|time|env|\S*/env|command|exec|nohup|"
-                     r"npx|bunx|pnpm|dlx|yarn|npm|sudo")
+                     r"caffeinate|\d+|npx|bunx|pnpm|dlx|yarn|npm|sudo")
 # Quotes split words too: `sh -c 'touch PRODUCT.md'` names PRODUCT.md, and a path with spaces is rare here.
 WORD = re.compile(r"[^\s\"'<>;&|()]+")
 
@@ -2454,6 +2133,27 @@ GIT_REDIRECTED = re.compile(r"\bgit\s+(-c|--git-dir|--work-tree|--exec-path|--na
                             r"\bgit\s+(-C\s+\S+\s+)*(remote|config)\b")
 
 
+def pushed_from(command, cwd):
+    """The directory each `git push` in the command runs in, following earlier `cd`s outside a closed subshell and
+    every `git -C`."""
+    command = without_scripts(command)[0]
+    code, dirs = shell_code(command), []
+
+    def word(start, end):
+        return command[start:end].replace("\\ ", " ")
+
+    for push in re.finditer(GIT + r"push\b", code):
+        runs_in = cwd
+        for cd in re.finditer(r"(?:^|[;&|(\n])[^\S\n]*cd\s+((?:\\ |[^\s;&|)])+)", code[:push.start()]):
+            between = code[cd.end():push.start()]
+            if between.count(")") <= between.count("("):
+                runs_in = cd_into(runs_in, word(cd.start(1), cd.end(1)))
+        for option in re.finditer(r"-C\s+((?:\\ |[^\s;&|)])+)", code[push.start():push.end()]):
+            runs_in = cd_into(runs_in, word(push.start() + option.start(1), push.start() + option.end(1)))
+        dirs.append(runs_in)
+    return dirs
+
+
 def first_push_to_empty_remote(command, cwd):
     """Whether the command is one `git push [-u] <remote> <branch>` to a protected branch of a remote whose every
     push URL lists no branch. Any doubt (another push, an option that takes a value, git's config changed in the
@@ -2629,140 +2329,64 @@ def impeccable_run(rest, folder, session):
     return design_files.reason(what, name)
 
 
-def pr_command_args(command, start):
-    """The arguments of the gh command starting at `start`, up to the next shell operator."""
-    lexer = shlex.shlex(command[start:], posix=True, punctuation_chars=";&|\n")
-    # No comments: bash starts one only after whitespace (`abc#x` is one word); keeping `#` checks more, never less.
-    lexer.whitespace, lexer.whitespace_split, lexer.commenters = " \t\r", True, ""
-    args = []
-    for token in lexer:
-        if token.strip(";&|\n") == "":
-            break
-        args.append(token)
-    return args
+# `evidence [--video] <name> <command…>` runs the rest of its line. A one-character lookbehind, with its path cut in
+# Python: a path pattern tried after every separator was quadratic on a long line.
+GAP = r"(?:[^\S\n]|\\\n)+"
+EVIDENCE_RUNNER = re.compile(rf"(?<![^\s;&|(`/'\"])evidence(?P<quote>['\"]?){GAP}(?:--video{GAP})?(?!-)"
+                             rf"(?P<name>(?:'[^']*'|\"(?:[^\"\\]|\\.)*\"|\$\((?:[^()]|\([^()]*\))*\)|`[^`]*`|\\."
+                             rf"|[^\s'\"`\\;&|()<>])+){GAP}")
+# What stands between the last separator, or the quote `sh -c` opens, and a command's name.
+COMMAND_OPENS = re.compile(r"""[;&|(\n`{]|-\w*c[^\S\n]+["']""")
+BEFORE_COMMAND = re.compile(COMMAND_START + PREFIXES)
+BEFORE_COMMAND_MAX = 1000  # a longer look back at every `evidence` would be quadratic
 
 
-def private_terms_in_kit_pr(command, cwd, env=os.environ):
-    """The kit is public: a pull request to it must not carry a profile's private terms."""
-    code = shell_code(command)
-    spans, checked = quoted_spans(command), set()
-
-    def quote_around(pos):
-        return next(((start, end) for start, end in spans if start < pos < end), None)
-
-    for match in re.finditer(r"(?:^|[;&|(\n`])[^\S\n]*(" + PREFIXES + r")" + GH_PR + r"(?:" + PR_CREATE + r"|edit)\b", code):
-        before = command[:match.start(1)]
-        # gh reads a relative --body-file from where it runs, not the --head worktree pr_checkout() may pick.
-        # The cds are found in the code, where a quote may read as ; around eval's argument, and read from the command.
-        runs_in = cwd
-        for cd in re.finditer(r"(?:^|[;&|\n][^\S\n]*)(cd)\s+(\"[^\"]+\"|'[^']+'|;[^;\n]+;|[^\s;&|]+)", code[:match.start(1)]):
-            if not quote_around(cd.start(1)):
-                runs_in = cd_into(runs_in, command[cd.start(2):cd.end(2)])
-        exported = dict(re.findall(r"(?:^|[;&|\n][^\S\n]*)(?:export\s+)?(GH_REPO|GH_HOST)=([^\s;&|]+)(?=\s*(?:[;&|\n]|$))",
-                                   before))
-        wrapper = quote_around(match.end(1))
-        if wrapper:
-            # eval '...' or sh -c '...': check the quoted script as a command of its own, from where it starts.
-            if wrapper not in checked:
-                checked.add(wrapper)
-                start, end = wrapper
-                # The script is the whole word ('gh pr edit -t 'ACME-4 is one), and every argument of eval, which joins them.
-                stops = "\n;&|)" if re.search(r"\beval\s+\$?$", command[:start]) else " \t\n;&|)"
-                while end < len(command) and command[end] not in stops:
-                    quoted = quote_around(end + 1) if command[end] in "'\"" else None
-                    end = quoted[1] if quoted else end + (2 if command[end] == "\\" else 1)
-                prefix = len(re.split(r"[;&|\n]", code[:start])[-1])  # GH_REPO=x sh -c '...'
-                exported.update(re.findall(r"\b(GH_REPO|GH_HOST)=([^\s;&|]+)", command[start - prefix:start]))
-                try:
-                    script = " ".join(shlex.split(command[start:end]))
-                except ValueError:  # an unclosed quote
-                    script = command[start + 1:end]
-                reason = private_terms_in_kit_pr(script, runs_in, {**env, **exported})
-                if reason:
-                    return reason
+def without_evidence_runner(command):
+    """The command as the shell runs it once bin/evidence steps aside: the checks that look for a command at the start
+    of one must see it there. An `evidence` that is an argument (`rm -rf evidence /etc`) stays."""
+    kept, last = [], 0
+    for match in EVIDENCE_RUNNER.finditer(command):
+        start, quote = match.start(), match.group("quote")
+        while start > last and command[start - 1] not in " \t\n;&|(`":
+            start -= 1
+        if quote and command[start] != quote:
             continue
-        exported.update(re.findall(r"\b(GH_REPO|GH_HOST)=(\S+)", command[match.start(1):match.end(1)]))
-        try:
-            args = pr_command_args(command, match.end(1))
-        except ValueError:
-            continue  # unbalanced quotes: text inside a heredoc or string, not a command gh would run
-        prefix = command[match.start(1):match.end(1)]
-        inherited = {} if ENV_CLEARED.search(prefix) else dict(env)  # env -i and -u drop what gh would inherit
-        for name in re.findall(r"(?:-u\s*|--unset=)(\w+)", prefix) if "env" in prefix else []:
-            inherited.pop(name, None)
-        repo, host = (exported.get(k, inherited.get(k, "")).strip("\"'") or None for k in ("GH_REPO", "GH_HOST"))
-        values, files = [], []
-        for i, arg in enumerate(args[1:], 1):  # gh's -R may come before `pr`
-            flag, eq, inline = arg.partition("=")
-            if re.fullmatch(r"-[tbFR]..*", arg):  # -tTitle: gh accepts short flags with the value attached
-                flag, eq, inline = arg[:2], "=", arg[2:]
-            value = inline if eq else (args[i + 1] if i + 1 < len(args) else "")
-            if flag in ("-R", "--repo"):
-                repo = value
-            elif flag in ("-t", "--title", "-b", "--body"):
-                values.append(value)
-            elif flag in ("-F", "--body-file"):
-                files.append(value)
-            elif re.match(r"https?://\S+/pull/\d+", arg):
-                repo = arg
-        if not (values or files):
+        if not quote and command[start] in "'\"":
+            start += 1
+        before = command[max(last, start - BEFORE_COMMAND_MAX):start].replace("\\\n", "  ")
+        opens = [found.end() for found in COMMAND_OPENS.finditer(before)]
+        if not opens and start - last > BEFORE_COMMAND_MAX:
             continue
-        if not ("$" in (repo or "") or targets_kit(repo, host, pr_checkout(shlex.join(args), runs_in))):
+        if not BEFORE_COMMAND.fullmatch(before[opens[-1]:] if opens else before):
             continue
-        # Checked before the shell runs, so fail closed on text only the shell will produce.
-        if any(re.search(r"[$`]", v) for v in values):
-            return ("This pull request's title or description comes from a shell expansion, which can't be checked "
-                    "for a profile's private terms. Pass the text literally or in a --body-file.")
-        for path in files:
-            try:
-                if path == "-" or os.path.basename(path) in before:  # stdin, or a file this command writes first
-                    raise OSError
-                values.append(open(os.path.join(runs_in, os.path.expanduser(path))).read())
-            except (OSError, ValueError):  # ValueError: a path open() rejects, like one with a NUL
-                return (f"This pull request's description file ({path}) can't be read yet, so it can't be checked for "
-                        "a profile's private terms. Write the file first, then run gh in a separate command.")
-        terms = private_terms.found("\n".join(values))
-        if terms:
-            return (f"This pull request's title or description names {', '.join(terms)}, which a profile marks as "
-                    "private, and the kit is public. Rewrite it without them; `python3 ~/.agents/hooks/private_terms.py "
-                    "pr <title> <body file>` shows the line each one is on.")
+        kept.append(command[last:start])
+        # The shell runs a substitution in the name before the runner starts: keep it where the rules see it.
+        if re.search(r"[$`]", match.group("name")):
+            kept.append(f": {match.group('name')}; ")
+        last = match.end()
+    return "".join(kept) + command[last:]
+
+
+def why_blocked(command, cwd, session):
+    """The reason to stop the command, or None."""
+    reason = dangerous_rm(command, cwd) or impeccable_files(command, cwd, session) or touches_approvals(command, cwd)
+    if reason:
+        return reason
+    code = code_text(command)
+    action_approved = None
+    for pattern, why in RULES:
+        # A SQL client or driver runs the quoted statements and scripts every other rule reads as text.
+        if not re.search(pattern, command if pattern == DATABASE_DESTROY and SQL_USED.search(without_prose(command)) else code):
+            continue
+        if pattern == DATABASE_DESTROY and approved_database_grants(command, session):
+            continue
+        if pattern in (MERGE, PROTECTED_PUSH):
+            if action_approved is None:  # both rules can match one command; git runs once
+                action_approved = approved_action_grants(command, session, cwd)
+            if action_approved:
+                continue
+        return why if re.search(pattern, bare_code(command)) else f"{why} {TEXT_HINT}"
     return None
-
-
-def pushed_from(command, cwd):
-    """The directory each `git push` in the command runs in, following earlier `cd`s outside a closed subshell and
-    every `git -C`."""
-    command = without_scripts(command)[0]
-    code, dirs = shell_code(command), []
-
-    def word(start, end):
-        return command[start:end].replace("\\ ", " ")
-
-    for push in re.finditer(GIT + r"push\b", code):
-        runs_in = cwd
-        for cd in re.finditer(r"(?:^|[;&|(\n])[^\S\n]*cd\s+((?:\\ |[^\s;&|)])+)", code[:push.start()]):
-            between = code[cd.end():push.start()]
-            if between.count(")") <= between.count("("):
-                runs_in = cd_into(runs_in, word(cd.start(1), cd.end(1)))
-        for option in re.finditer(r"-C\s+((?:\\ |[^\s;&|)])+)", code[push.start():push.end()]):
-            runs_in = cd_into(runs_in, word(push.start() + option.start(1), push.start() + option.end(1)))
-        dirs.append(runs_in)
-    return dirs
-
-
-def record_push(command, cwd, payload):
-    """Note the checkout and time of each allowed `git push`, so the stop hook follows the CI of what it pushed."""
-    roots = {subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=d, capture_output=True, text=True,
-                            timeout=time_left()).stdout.strip()
-             for d in pushed_from(command, cwd)} - {""}
-    session = re.sub(r"[^\w-]", "_", str(payload.get("session_id") or "unknown"))
-    if roots:
-        try:
-            os.makedirs(MARKER_DIR, exist_ok=True)
-            with open(os.path.join(MARKER_DIR, f"{session}.pushed"), "a") as fh:
-                fh.writelines(f"{root}\t{time.time()}\n" for root in sorted(roots))
-        except OSError:
-            pass  # the push still runs; only the CI follow-up is lost
 
 
 def main():
@@ -2777,43 +2401,16 @@ def main():
         command = " ".join(command)
     if not command:
         return 0
-    command = without_evidence_runner(command)
-    cwd = payload.get("cwd") or ""
-    approved, action_approved = [], None
+    reason = None
     try:
-        cwd = os.path.realpath(cwd or os.getcwd())  # getcwd raises when the directory was deleted
-        reason = (pr_checkout_unknown(command, payload) or dangerous_rm(command, cwd)
-                  or private_terms_in_kit_pr(command, cwd) or unreviewed_pr(command, cwd)
-                  or impeccable_files(command, cwd, payload.get("session_id"))
-                  or grants_approval(command) or switches_phase(command) or touches_approvals(command, cwd))
-        if not reason:
-            code = code_text(command)
-            for pattern, why in RULES:
-                # A SQL client or driver runs the quoted statements and scripts every other rule reads as text.
-                if re.search(pattern, command if pattern == DATABASE_DESTROY and SQL_USED.search(without_prose(command)) else code):
-                    if pattern == DATABASE_DESTROY:
-                        granted = approved_database_grants(command, payload.get("session_id"))
-                        if granted:
-                            approved += granted
-                            continue
-                    if pattern in (MERGE, PROTECTED_PUSH):
-                        if action_approved is None:  # both rules can match one command; git runs once
-                            action_approved = approved_action_grants(command, payload.get("session_id"), cwd)
-                        if action_approved:
-                            approved += action_approved
-                            continue
-                    reason = why if re.search(pattern, bare_code(command)) else f"{why} {TEXT_HINT}"
-                    break
+        cwd = os.path.realpath(payload.get("cwd") or os.getcwd())  # getcwd raises when the directory was deleted
+        reason = why_blocked(without_evidence_runner(command), cwd, payload.get("session_id"))
     except Exception as error:  # every harness lets a command through when its hook crashes or times out
         reason = (f"The guard failed ({type(error).__name__}: {error}), so it can't tell whether this command is safe. "
-                  f"The error is in {LOG_NAME}: say so when you report it.")
+                  "Say so when you report it.")
     if not reason:
-        if approved:  # the grants, not the command: it can carry a password (PGPASSWORD=…)
-            log("guard_bash", "allow-approved", payload, ", ".join(dict.fromkeys(approved)))
-        record_push(command, cwd, payload)
         return 0
 
-    log("guard_bash", "deny", payload, f"{reason} | {redact(command, 200)}")
     print(json.dumps({
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",

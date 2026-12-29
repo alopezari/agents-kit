@@ -12,9 +12,6 @@ import re
 import subprocess
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from hooklog import log  # noqa: E402
-
 MARKER_DIR = os.path.join(os.environ.get("TMPDIR", "/tmp"), "agent-hooks")
 
 CHECKS = {
@@ -90,7 +87,6 @@ def main():
 
     errors = [e for e in (check(p) for p in paths) if e]
     if errors:
-        log("post_edit", "block", payload, errors[0])
         print(json.dumps({"decision": "block", "reason": "\n\n".join(errors)}))
     return 0
 

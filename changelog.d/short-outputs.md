@@ -1,1 +1,0 @@
-- Self-review runs the Codex pass in the background, alongside the same-model lenses and validation, and reads only its **Found** section; the global instructions ask for short tool output (line ranges, `--stat`, `--oneline`, `tail`).

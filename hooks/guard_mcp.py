@@ -2,25 +2,19 @@
 """PreToolUse guard for MCP tools that write to shared systems, and the PostToolUse hook that records what they wrote to.
 
 Reads pass. Writes are allowed when the user's current message names the service or accepts the agent's offer to
-write to it (prompt_approvals.py), or they allowed it in Claude Code's dialog (bin/approve), or the user approved it in
-the last APPROVAL_MINUTES by creating ~/.agents/approvals/<service> themselves. The shell guard (guard_bash.py)
+write to it (prompt_approvals.py), or the user approved it in the last APPROVAL_MINUTES by creating
+~/.agents/approvals/<service> themselves. The shell guard (guard_bash.py)
 never lets agents create any of them.
-
-The dialog is the kit's Claude Code mod, which marks its session's process with KIT_MOD_MARKER when it starts. A block
-in a Claude Code session without the marker says, to the agent and the user, that no dialog will show.
 
 A write the user approved records the objects it touched, where the service's rules say which they are: the ids in
 the input's object fields, and the id a create returns. For OBJECT_APPROVAL_HOURS from the last write the user
 approved, the same session can write to those objects again without a new approval (an edit, a comment, an
 attachment), but not create one; prompt_approvals.py deletes expired records.
 
-A profile's rules that don't load, or an error while judging a call, block every MCP call but the browser's, naming
+Local rules that don't load, or an error while judging a call, block every MCP call but the browser's, naming
 the error: Claude Code and Codex let a call through when its hook crashes.
 
-Browser MCP calls (Playwright, Chrome DevTools, Claude in Chrome) are logged and never blocked, so the
-monthly job can count sessions that drove a browser through an MCP instead of agent-browser.
-
-Profiles add their own rules in profiles/<name>/mcp-writes.json:
+This machine's own rules, which git ignores, go in ~/.agents/local/mcp-writes.json:
   {"direct": {"<server>": "<operation regex>"},
    "gateways": [{"tool": "<tool-name regex>", "service_field": "provider",
                  "operation_fields": ["subtool", "tool"], "writes": {"<service>": ["<operation>", ...]},
@@ -28,25 +22,21 @@ Profiles add their own rules in profiles/<name>/mcp-writes.json:
    "direct_objects": {"<server>": OBJECT_RULES}}
 where OBJECT_RULES is {"fields": ["<dotted input path>", ...], "created": {"<create operation>": "<response field>"}}.
 """
-import glob
 import json
 import os
 import re
 import sys
 import time
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from hooklog import LOG_NAME, harness, log, session_harness  # noqa: E402
-
 APPROVALS = os.path.expanduser("~/.agents/approvals")
 TURN_APPROVALS = os.path.join(APPROVALS, "turn")
 SESSION_APPROVALS = os.path.join(APPROVALS, "session")  # <session>/<service>/<object id>, kept across messages
 APPROVAL_MINUTES = 15
 OBJECT_APPROVAL_HOURS = 24
-KIT_MOD_MARKER = "AGENTS_KIT_MOD"  # the mod sets it at session start; hook processes inherit it
 OBJECT_ID = re.compile(r"\w[\w.-]{0,199}")  # a file name of its own: never a path, never hidden
 
-PROFILES = os.environ.get("AGENTS_PROFILES_DIR") or os.path.expanduser("~/.agents/profiles")
+LOCAL = os.environ.get("AGENTS_LOCAL_DIR") or os.path.expanduser("~/.agents/local")
+LOCAL_RULES = os.path.join(LOCAL, "mcp-writes.json")
 
 # MCP servers called directly: mcp__<server>__<operation>
 DIRECT_WRITE = {
@@ -55,20 +45,20 @@ DIRECT_WRITE = {
 BROWSER_MCP = re.compile(r"^mcp__(playwright|chrome-devtools|claude-in-chrome)[\w-]*__")
 DIRECT_OBJECTS = {}
 GATEWAYS = []  # MCP tools that reach several services through one generic "execute" tool
-LOAD_ERROR = None  # a profile's rules that didn't load: main() denies every call, and each importer decides for itself
-for path in sorted(glob.glob(os.path.join(PROFILES, "*", "mcp-writes.json"))):
-    try:
-        with open(path) as fh:
-            rules = json.load(fh)
-        DIRECT_WRITE.update({server: re.compile(rx) for server, rx in rules.get("direct", {}).items()})
-        DIRECT_OBJECTS.update(rules.get("direct_objects", {}))
-        for gateway in rules.get("gateways", []):  # checked here, so a broken one is a LOAD_ERROR, not a crash on a call
-            re.compile(gateway["tool"])
-            gateway["service_field"], gateway["operation_fields"], gateway["writes"].items()
-        GATEWAYS += rules.get("gateways", [])
-    except Exception as error:
-        LOAD_ERROR = f"{path}: {type(error).__name__}: {error}"
-        break
+LOAD_ERROR = None  # local rules that didn't load: main() denies every call, and each importer decides for itself
+try:
+    with open(LOCAL_RULES) as fh:
+        rules = json.load(fh)
+    DIRECT_WRITE.update({server: re.compile(rx) for server, rx in rules.get("direct", {}).items()})
+    DIRECT_OBJECTS.update(rules.get("direct_objects", {}))
+    for gateway in rules.get("gateways", []):  # checked here, so a broken one is a LOAD_ERROR, not a crash on a call
+        re.compile(gateway["tool"])
+        gateway["service_field"], gateway["operation_fields"], gateway["writes"].items()
+    GATEWAYS += rules.get("gateways", [])
+except Exception as error:
+    # No file is no rules; a dangling link, to the file or to its folder, is a broken file.
+    if not isinstance(error, FileNotFoundError) or os.path.islink(LOCAL_RULES) or os.path.islink(LOCAL.rstrip(os.sep)) and not os.path.exists(LOCAL):
+        LOAD_ERROR = f"{LOCAL_RULES}: {type(error).__name__}: {error}"
 
 
 def classify(tool_name, tool_input):
@@ -123,8 +113,8 @@ def object_record(session, service, object_id):
 
 
 def approved_call(session, service, tool_use_id):
-    """The mark a write the user approved leaves for its PostToolUse, which can't ask approved() again: by then the
-    dialog's one-call approval is revoked, and a manual one may have expired."""
+    """The mark a write the user approved leaves for its PostToolUse, which can't ask approved() again: by then a
+    manual approval may have expired."""
     call = re.sub(r"[^\w-]", "", str(tool_use_id or ""))
     return os.path.join(SESSION_APPROVALS, session, service, ".call-" + call) if session and call else None
 
@@ -171,8 +161,8 @@ def mark_approved_call(payload, service, operation):
     try:
         os.makedirs(os.path.dirname(mark), exist_ok=True)
         open(mark, "w").close()
-    except OSError as error:
-        log("guard_mcp", "record-failed", payload, f"{service}:{operation}: {error}")
+    except OSError:  # unrecorded, a follow-up write only asks again
+        pass
 
 
 def record_objects(payload):
@@ -199,11 +189,8 @@ def record_objects(payload):
                 record.write(object_id)
             os.replace(f"{mark}-{object_id}", path)
         os.remove(mark)  # last: until then it keeps the sweep from removing the folder
-    except OSError as error:
-        log("guard_mcp", "record-failed", payload, f"{service}:{operation}: {error}")
-        return
-    if ids:
-        log("guard_mcp", "record-object", payload, f"{service}:{operation}:{','.join(ids)}")
+    except OSError:  # unrecorded, a follow-up write only asks again
+        pass
 
 
 def main():
@@ -217,10 +204,9 @@ def main():
             try:
                 record_objects(payload)
             except Exception as error:  # the write already happened: nothing left to block
-                log("guard_mcp", "error", payload, f"recording {tool_name}: {type(error).__name__}: {error}")
+                print(f"guard_mcp: recording {tool_name}: {type(error).__name__}: {error}", file=sys.stderr)
         return 0
     if BROWSER_MCP.match(tool_name):
-        log("guard_mcp", "browser-mcp", payload, tool_name)
         return 0
     try:
         if LOAD_ERROR:
@@ -231,33 +217,22 @@ def main():
             return 0
         service, operation, objects = hit
         if approved(service, payload.get("session_id")):
-            log("guard_mcp", "allow-approved", payload, f"{service}:{operation}")
             if objects:
                 mark_approved_call(payload, service, operation)
             return 0
         if object_approved(service, operation, objects, tool_input, payload.get("session_id")):
-            log("guard_mcp", "allow-object", payload, f"{service}:{operation}:{','.join(object_ids(tool_input, objects))}")
             return 0
     except Exception as error:  # Claude Code and Codex both let a call through when its hook crashes
         detail = f"{type(error).__name__}: {error}"
-        log("guard_mcp", "error", payload, f"{tool_name}: {detail}")
         print(json.dumps({"hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "permissionDecision": "deny",
             "permissionDecisionReason": (
                 f"Blocked by ~/.agents/hooks/guard_mcp.py: the guard failed ({detail}), so it can't tell whether "
-                f"`{tool_name}` writes to a shared system. Tell the user: the error is in {LOG_NAME}."),
+                f"`{tool_name}` writes to a shared system. Tell the user."),
         }}))
         return 0
-    # Both: the payload tells a Codex hook apart, the environment a Claude Code session apart from a bare run.
-    no_dialog = harness(payload) == "claude-code" and session_harness() == "claude-code" \
-        and not os.environ.get(KIT_MOD_MARKER)
-    log("guard_mcp", "deny", payload, f"{service}:{operation}" + (" (no dialog: kit mod didn't start)" if no_dialog else ""))
-    unavailable = ("approval dialog unavailable: the kit mod didn't start in this Claude Code session (not installed "
-                   "or enabled, mods off, or it couldn't mark the session; `~/.agents/install.sh --doctor` checks it)")
     print(json.dumps({
-        **({"systemMessage": f"{service} write blocked; {unavailable}. To allow it, name {service} in your next "
-                             f"message, or say yes to the agent's question offering it."} if no_dialog else {}),
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "permissionDecision": "deny",
@@ -270,7 +245,6 @@ def main():
                 f"it if it asks for it, or says yes to your question offering this {service} write by name; so does "
                 f"their running `touch ~/.agents/approvals/{service}` (valid {APPROVAL_MINUTES} minutes). Retry after "
                 f"they confirm. Never create that file yourself."
-                + (f" No approval dialog will show: {unavailable}." if no_dialog else "")
             ),
         }
     }))
