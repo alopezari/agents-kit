@@ -1107,7 +1107,8 @@ def an_answer_to_the_agents_offer_approves_the_service_it_named(base):
         "a subagent's text isn't the agent's last message"
     assert approves("sí", *history, {**said("¿Quieres que la cree en Linear?"), "isSidechain": True}) == "deny", \
         "and a subagent's offer approves nothing"
-    assert approves("sí", *proposal, {"type": "attachment", "attachment": {}}, {"type": "system", "content": "x"}) == \
+    assert approves("sí", *proposal, {"type": "attachment", "attachment": {}}, {"type": "system", "content": "x"},
+                    {"type": "system", "subtype": "api_error", "source": "api"}) == \
         "allow", "entries that aren't messages are skipped"
     assert approves("Do you want me to file it?", *history, said("Want me to file an issue in Linear for this?")) == "deny"
     assert approves("sí", *proposal, padding=2500) == "allow", "a recent exchange after megabytes of history"

@@ -40,7 +40,10 @@ def the_guards_see_every_way_to_write(base):
                        ("edit_file", {"Path": approval, "Target": "a", "Replacement": "b"}),
                        ("call_mcp_tool", LINEAR)]:
         assert denied(tool(base, name, args)), (name, args)
-    for name, args in [("run_command", {"Command": "ls"}), ("write_file", {"File": approval}), ("call_mcp_tool", {"Tool": "x"})]:
+    for name, args in [("run_command", {"Command": "ls"}), ("write_file", {"File": approval}), ("call_mcp_tool", {"Tool": "x"}),
+                       ("run_workflow", {"Code": "x"}), ("manage_task", {"Action": "send_input", "Text": "x"}),
+                       ("write_file", {"Path": f"{base}/a.txt", "Text": "x"}), ("edit_file", {"Path": f"{base}/a.txt", "New": "x"}),
+                       ("edit_file", {"Path": f"{base}/a.txt", "Edits": [{"Target": "a", "New": "x"}]})]:
         assert "guard failed" in tool(base, name, args)["reason"], f"{name} no longer says what it does where this looks"
     for name, args in [("run_command", {"CommandLine": "git status"}), ("manage_task", {"Action": "list"}),
                        ("run_workflow", {"Script": "print('fine')"}), ("run_workflow", {"ScriptPath": "/tmp/flow.py"}),
@@ -73,8 +76,13 @@ def mcp_rules(text):
 def a_server_keeps_its_name(base):
     call = {"ServerName": "plugin_my-gateway", "ToolName": "execute", "Arguments": {"provider": "linear", "tool": "create-issue"}}
     with mcp_rules(json.dumps({"gateways": [{"tool": "my-gateway__execute$", "service_field": "provider",
-                                             "operation_field": "tool", "writes": {"linear": "^create"}}]})):
+                                             "operation_fields": ["tool"], "writes": {"linear": ["create-issue"]}}],
+                               "direct": {"my-notes": "^create_"}})):
         assert denied(tool(base, "call_mcp_tool", call)), "a rule names the server as its user wrote it, hyphens and all"
+        call["Arguments"]["tool"] = "get-issue"
+        assert tool(base, "call_mcp_tool", call) is None
+        for name, want in (("create_note", True), ("get_note", False)):
+            assert denied(tool(base, "call_mcp_tool", {"ServerName": "my-notes", "ToolName": name, "Arguments": {}})) is want, name
     with mcp_rules("{"):
         assert denied(tool(base, "call_mcp_tool", {"ServerName": "notes", "ToolName": "read", "Arguments": {}}))
         assert tool(base, "call_mcp_tool", {"ServerName": "chrome-devtools", "ToolName": "click", "Arguments": {}}) is None
@@ -113,8 +121,9 @@ def kit_with(base, **scripts):
 
 
 def a_guard_that_fails_denies(base):
-    done = subprocess.run(["python3", HOOK], input="not json", capture_output=True, text=True, timeout=60)
-    assert done.returncode == 0 and denied(json.loads(done.stdout)), done
+    for event in ("not json", "[]", "null"):
+        done = subprocess.run(["python3", HOOK], input=event, capture_output=True, text=True, timeout=60)
+        assert done.returncode == 0 and denied(json.loads(done.stdout)), done
     call = {"id": "call-1", "name": "run_command", "args": {"CommandLine": "ls"}}
     for scripts in [{}, *({"guard_bash": script} for script in BROKEN)]:
         said, done = fire(base, "PreToolUse", hook=kit_with(base, **scripts), toolCall=call)
@@ -125,10 +134,10 @@ def a_hook_that_fails_does_not_pass_for_one_that_ran(base):
     for script in BROKEN:
         hook = kit_with(base, prompt_approvals=script, stop_checks=script)
         said, done = fire(base, "PreInvocation", hook=hook, invocationNum=0, lastUserInput="go on")
-        assert said and said["terminationBehavior"] == "terminate" and "still be in force" in json.dumps(said), (script, done)
+        assert done.returncode == 0 and said and said["terminationBehavior"] == "terminate" and "still be in force" in json.dumps(said), (script, done)
         ended = {"hook": hook, "terminationReason": "NO_TOOL_CALL"}
         said, done = fire(base, "Stop", continuationActive=False, **ended)
-        assert said and said["decision"] == "continue" and "didn't finish" in said["reason"], (script, done)
+        assert done.returncode == 0 and said and said["decision"] == "continue" and "didn't finish" in said["reason"], (script, done)
         assert fire(base, "Stop", continuationActive=True, **ended)[0] is None, "it was told once"
 
 
@@ -173,11 +182,13 @@ def the_users_message_approves_one_write(base):
         got = "deny" if tool(base, "call_mcp_tool", LINEAR) else "allow"
         assert got == want, (want, history)
 
-    write([user("yes"), entry("MODEL", "PLANNER_RESPONSE", "The tests are running."), offer])
+    write([user("yes"), entry("MODEL", "PLANNER_RESPONSE", "The tests are running."), offer, stop])
     message("yes", path)
     assert denied(tool(base, "call_mcp_tool", LINEAR)), "a turn a background task started isn't a yes to what came after it"
-    message("create the issue in Linear")
-    message("create the issue in Linear", path)
+    write([offer, user("yes"), stop])
+    message("yes", path)
+    write([offer, user("yes"), call])
+    message("yes", path)
     assert tool(base, "call_mcp_tool", LINEAR) is None, "nor does it take back what the user's message approved"
     write([offer, user("yes")])
     with open(path) as fh:

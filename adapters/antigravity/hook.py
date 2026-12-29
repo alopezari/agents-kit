@@ -23,16 +23,16 @@ def kit_call(tool):
     name, args = tool["name"], tool.get("args") or {}
     if name == "run_command":
         return "guard_bash.py", None, "Bash", {"command": args["CommandLine"]}
-    if name == "run_workflow" and args.get("Script"):  # Python, run outside any other tool
+    if name == "run_workflow" and "ScriptPath" not in args:  # Python, run outside any other tool
         return "guard_bash.py", None, "Bash", {"command": f"python3 -c {shlex.quote(args['Script'])}"}
-    if name == "manage_task" and args.get("Input"):  # typed into a running command, which may be a shell
+    if name == "manage_task" and args["Action"] == "send_input":  # typed into a running command, which may be a shell
         return "guard_bash.py", None, "Bash", {"command": args["Input"]}
     if name == "write_file":
-        return "guard_files.py", "post_edit.py", "Write", {"file_path": args["Path"], "content": args.get("Content")}
+        return "guard_files.py", "post_edit.py", "Write", {"file_path": args["Path"], "content": args["Content"]}
     if name == "edit_file":
-        edits = [args, *(args.get("Edits") or [])]
+        edits = args["Edits"] if "Edits" in args else [args]
         return "guard_files.py", "post_edit.py", "Edit", {
-            "file_path": args["Path"], "edits": [{"new_string": edit.get("Replacement")} for edit in edits]}
+            "file_path": args["Path"], "edits": [{"new_string": edit["Replacement"]} for edit in edits]}
     if name == "call_mcp_tool":
         server = re.sub(r"[^\w-]", "_", args["ServerName"])
         return "guard_mcp.py", "guard_mcp.py", f"mcp__{server}__{args['ToolName']}", args.get("Arguments") or {}
@@ -56,8 +56,8 @@ def user_started(event):
         return False
     try:
         with open(event["transcriptPath"], encoding="utf-8") as fh:
-            (last,) = collections.deque(fh, 1)
-        return json.loads(last)["source"] == "USER_EXPLICIT"
+            tail = [json.loads(line) for line in collections.deque(fh, 50) if line.strip()]
+        return next((entry["source"] for entry in reversed(tail) if entry["source"] != "SYSTEM"), "USER_EXPLICIT") == "USER_EXPLICIT"
     except (KeyError, TypeError, OSError, ValueError):  # prompt_approvals.py says so when it needs the transcript
         return True
 
@@ -117,7 +117,7 @@ def failure(event, error):
 def main():
     event = {}
     try:
-        event = json.load(sys.stdin)
+        event = dict(json.load(sys.stdin))
         said = answer(event)
     except Exception as error:
         traceback.print_exc()

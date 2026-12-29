@@ -63,7 +63,7 @@ except Exception as error:
 
 def classify(tool_name, tool_input):
     """Return (service, operation, object rules) for a write we guard, else None."""
-    m = re.match(r"^mcp__(\w+?)__(.+)$", tool_name)
+    m = re.match(r"^mcp__([\w-]+?)__(.+)$", tool_name)
     if m and m.group(1) in DIRECT_WRITE and DIRECT_WRITE[m.group(1)].match(m.group(2)):
         return m.group(1), m.group(2), DIRECT_OBJECTS.get(m.group(1), {})
     for gateway in GATEWAYS:

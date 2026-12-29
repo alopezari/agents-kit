@@ -135,7 +135,7 @@ def last_agent_message(transcript, prompt):
         if entry.get("type") == "PLANNER_RESPONSE" and not entry.get("tool_calls"):  # Antigravity
             texts.insert(0, str(entry.get("content") or ""))
             continue
-        if "source" in entry:  # Antigravity: a tool call, its result, a user's message
+        if "source" in entry and entry.get("type") != "system":  # Antigravity: a tool call, its result, a user's message
             said = re.match(r"<USER_REQUEST>\n(.*)\n</USER_REQUEST>", str(entry.get("content") or ""), re.S)
             if entry["source"] == "USER_EXPLICIT" and said and current_prompt(said.group(1)):
                 continue
