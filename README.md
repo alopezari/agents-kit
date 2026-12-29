@@ -18,7 +18,7 @@ git -C ~/.agents init &&
   ~/.agents/install.sh
 ```
 
-The installer links the instructions and skills into each agent it finds (Claude Code, Codex), registers the hooks next to the ones already there, fetches the third-party skills in `skills.external`, and offers to install missing programs with Homebrew. It is safe to re-run, and what it replaces goes to `~/.agents-backups`. The kit must live at `~/.agents`, and is only tested on macOS.
+The installer links the instructions and skills into each agent it finds (Claude Code, Antigravity, Codex), registers the hooks next to the ones already there, fetches the third-party skills in `skills.external`, and offers to install missing programs with Homebrew. It is safe to re-run, and what it replaces goes to `~/.agents-backups`. The kit must live at `~/.agents`, and is only tested on macOS.
 
 ```bash
 ~/.agents/install.sh --doctor   # say what is missing, change nothing
@@ -71,7 +71,7 @@ Git ignores all of that but the instructions, so nothing about an employer or a 
 
 ## Add another agent
 
-A hook reads a JSON event on stdin and prints a JSON decision, in the format Claude Code and Codex share. An agent with that format needs its function in `adapters/install.py`, an entry in `HARNESSES`, `EDITS` and `SHELLS`, and its paths in `uninstall()`. One with another format also needs an adapter that translates its events.
+A hook reads a JSON event on stdin and prints a JSON decision, in the format Claude Code and Codex share. An agent with that format needs its function in `adapters/install.py`, an entry in `HARNESSES`, `EDITS` and `SHELLS`, and its paths in `uninstall()`. One with another format also needs an adapter that translates its events, as `adapters/antigravity/hook.py` does.
 
 ## Tests
 

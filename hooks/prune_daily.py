@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SessionStart hook for Claude Code and Codex.
+"""SessionStart hook for every agent the installer knows.
 
 Once a day per repository, starts `bin/prune-merged --worktrees-only` in the background from the session's directory,
 so a worktree whose pull request merged goes away without anyone running it (that run keeps one git used in the last

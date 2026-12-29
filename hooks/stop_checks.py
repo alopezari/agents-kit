@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stop hook shared by Claude Code and Codex.
+"""Stop hook shared by every agent the installer knows.
 
 After a turn that edited files, looks at the lines the branch adds since it left its base (git_base.branch_base;
 committed or not) and asks the agent to continue, once, for a skipped or focused test, a deleted test file, a debug

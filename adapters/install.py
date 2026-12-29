@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """What install.sh and uninstall.sh run: links, hooks, settings, third-party skills and the programs the kit uses.
 
-Changes only what is the kit's: links into ~/.agents, and hooks whose command runs a script of ~/.agents/hooks. A file
-it edits or replaces is copied to ~/.agents-backups first.
+Changes only what is the kit's: links into ~/.agents, hooks whose command runs a script of ~/.agents/hooks, and
+Antigravity's `agents-kit` hooks. A file it edits or replaces is copied to ~/.agents-backups first.
 """
 import glob
 import json
@@ -33,6 +33,15 @@ def hooks_for(harness):
             ("PostToolUse", "mcp__.*", "guard_mcp.py", 10),
             ("Stop", "", "stop_checks.py", 660),
             ("SessionStart", "", "prune_daily.py", 10)]
+
+
+def antigravity_hooks():
+    handler = {"type": "command", "command": "python3 $HOME/.agents/adapters/antigravity/hook.py", "timeout": 40}
+    edits = "write_file|edit_file|call_mcp_tool"
+    return {"SessionStart": [handler], "PreInvocation": [handler],
+            "PreToolUse": [{"matcher": f"run_command|manage_task|run_workflow|{edits}", "hooks": [handler]}],
+            "PostToolUse": [{"matcher": edits, "hooks": [handler]}],
+            "Stop": [{**handler, "timeout": 680}]}
 
 
 # program, Homebrew formula (None: installed some other way), what needs it
@@ -252,7 +261,22 @@ def codex():
             return warn("Codex skips the kit's hooks until you approve them: open Codex and do it")
 
 
-HARNESSES = {"claude": claude, "codex": codex}
+def antigravity():
+    print("Antigravity")
+    folder = f"{HOME}/.gemini/config"
+    link(f"{KIT}/instructions.md", f"{folder}/AGENTS.md")
+    link_skills(f"{folder}/skills")
+    path = f"{folder}/hooks.json"
+    settings = read_settings(path)
+    if settings is None:
+        return
+    changes = [] if settings.get("agents-kit") == antigravity_hooks() else ["the kit's hooks"]
+    settings["agents-kit"] = antigravity_hooks()
+    save_settings(path, settings, changes)
+
+
+# program, the folder it leaves in HOME, what sets it up
+HARNESSES = [("claude", ".claude", claude), ("codex", ".codex", codex), ("agy", ".gemini/config", antigravity)]
 
 
 # --- everything else --------------------------------------------------------------------------
@@ -378,8 +402,8 @@ def profile_files():
 
 def uninstall():
     older_versions()
-    for path in [f"{HOME}/.claude/CLAUDE.md", f"{HOME}/.codex/AGENTS.md",
-                 *glob.glob(f"{HOME}/.claude/skills/*"), *glob.glob(f"{HOME}/.codex/skills/*")]:
+    for path in [f"{HOME}/.claude/CLAUDE.md", f"{HOME}/.codex/AGENTS.md", f"{HOME}/.gemini/config/AGENTS.md",
+                 *(path for _, folder, _ in HARNESSES for path in glob.glob(f"{HOME}/{folder}/skills/*"))]:
         unlink(path, "the kit's")
     for path in (f"{HOME}/.claude/settings.json", f"{HOME}/.codex/hooks.json"):
         settings = read_settings(path)
@@ -390,6 +414,11 @@ def uninstall():
             del settings["statusLine"]
             changes.append("removed the status line")
         save_settings(path, settings, changes)
+    path = f"{HOME}/.gemini/config/hooks.json"
+    settings = read_settings(path)
+    if settings and "agents-kit" in settings:
+        del settings["agents-kit"]
+        save_settings(path, settings, ["removed the kit's hooks"])
     if not doctor:
         print("The kit is still in ~/.agents. Programs installed with Homebrew and the settings it filled in stay too.")
 
@@ -401,8 +430,8 @@ def main():
         older_versions()
         profile_files()
         external_skills()
-        for name, wire in HARNESSES.items():
-            if shutil.which(name) or os.path.isdir(f"{HOME}/.{name}"):
+        for program, folder, wire in HARNESSES:
+            if shutil.which(program) or os.path.isdir(f"{HOME}/{folder}"):
                 wire()
         programs()
     if os.path.isdir(BACKUP):

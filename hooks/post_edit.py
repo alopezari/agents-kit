@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PostToolUse hook for file edits, shared by Claude Code and Codex.
+"""PostToolUse hook for file edits, shared by every agent the installer knows.
 
 Runs a fast syntax check on each edited file and records that the session
 edited files, so the Stop hook only runs its checks after real changes.

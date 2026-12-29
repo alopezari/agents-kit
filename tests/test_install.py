@@ -122,6 +122,38 @@ def codex_gets_the_same_guards(base):
     assert "hooks are turned off" in install(home).stdout
 
 
+def antigravity_gets_the_same_guards_through_its_adapter(base):
+    home = new_home(base, "agy")
+    path = f"{home}/.gemini/config/hooks.json"
+    write(path, {"theirs": {"Stop": [ORCA]}, "agents-kit": {"PreToolUse": []}})
+    install(home)
+    settings = json.loads(read(path))
+    assert settings["theirs"] == {"Stop": [ORCA]}, settings
+    ours = settings["agents-kit"]
+    assert set(ours) == {"SessionStart", "PreInvocation", "PreToolUse", "PostToolUse", "Stop"}, ours
+    (group,), (after,) = ours["PreToolUse"], ours["PostToolUse"]
+    writes = ["write_file", "edit_file", "call_mcp_tool"]
+    for name in ["run_command", "manage_task", "run_workflow", *writes]:
+        assert re.fullmatch(group["matcher"], name), f"{name} would run with no guard"
+        assert bool(re.fullmatch(after["matcher"], name)) is (name in writes), name
+    (handler,) = group["hooks"]
+    limits = dict(re.findall(r"(?m)^(GUARD_SECONDS|STOP_SECONDS) = (\d+)", read(f"{home}/.agents/adapters/antigravity/hook.py")))
+    assert handler["timeout"] > int(limits["GUARD_SECONDS"]) and ours["Stop"][0]["timeout"] > int(limits["STOP_SECONDS"]), \
+        "Antigravity lets a call through when it gives up on the hook first"
+    done = subprocess.run(["sh", "-c", handler["command"]], capture_output=True, text=True, env={**os.environ, "HOME": home}, input=json.dumps(
+        {"hookEventName": "PreToolUse", "conversationId": "c", "cwd": base, "toolCall": {"name": "run_command", "args": {"CommandLine": "sudo ls"}}}))
+    assert '"deny"' in done.stdout, done
+    assert os.readlink(f"{home}/.gemini/config/AGENTS.md") == f"{home}/.agents/instructions.md"
+    assert os.path.exists(f"{home}/.gemini/config/skills/kit-review/SKILL.md")
+    assert not os.path.exists(f"{home}/.claude") and not os.path.exists(f"{home}/.codex")
+    before = files(home)
+    assert "  fix" not in install(home).stdout and files(home) == before
+    os.symlink("/elsewhere/mine", f"{home}/.gemini/config/skills/mine")
+    install(home, script="uninstall.sh")
+    assert json.loads(read(path)) == {"theirs": {"Stop": [ORCA]}}
+    assert os.listdir(f"{home}/.gemini/config/skills") == ["mine"] and not os.path.lexists(f"{home}/.gemini/config/AGENTS.md")
+
+
 def the_doctor_says_what_is_missing_and_changes_nothing(base):
     home = new_home(base, "claude", "launchctl")
     write(f"{home}/.claude/settings.json", {"enabledPlugins": {"kit@agents-kit": True}})
@@ -216,6 +248,7 @@ def an_unknown_option_changes_nothing(base):
 
 
 kit_home.run([installs_for_the_agents_that_are_there_and_a_second_run_changes_nothing, codex_gets_the_same_guards,
+              antigravity_gets_the_same_guards_through_its_adapter,
               the_doctor_says_what_is_missing_and_changes_nothing, an_upgrade_takes_away_what_an_older_version_left,
               settings_it_cannot_read_are_left_alone, uninstall_takes_away_only_what_is_the_kits,
               homebrew_installs_only_when_asked_to, an_unknown_option_changes_nothing], "install")
