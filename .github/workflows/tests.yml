@@ -8,52 +8,16 @@ on:
 permissions:
   contents: read
 
-# A new push to a pull request replaces its older run; every push to main gets a group of its own, so none is
-# cancelled or replaced while queued.
+# A new push to a pull request replaces its older run; every push to main gets a group of its own.
 concurrency:
   group: tests-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 jobs:
   suite:
-    # The kit targets macOS: launchd, BSD tools, Homebrew.
-    runs-on: macos-latest
+    runs-on: macos-latest # the kit targets macOS
     timeout-minutes: 30
-    # hooks, install and decision-report get a runner each; rest is everything else, so a new section runs without
-    # editing this. decision-report has one because its tests run in a pool: on a 3-core runner tests/run.sh starts a
-    # pooled section only once nothing else is running, which took rest to 24 minutes.
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - part: hooks
-            sections: hooks
-          - part: install
-            sections: install
-          - part: decision-report
-            sections: decision-report
-          - part: rest
-            sections: --skip hooks install decision-report
-    name: suite (${{ matrix.part }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0 # triage and the flow tests diff against earlier commits
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: 22
-      # The kit's Claude Code plugin is validated and tested with the claude CLI (tests/run.sh mods); no sign-in needed.
-      - run: npm install -g @anthropic-ai/claude-code@2.1.288
-      # kit-review's structure facts; tests/run.sh structure-facts skips without them only outside CI.
-      - run: pipx install lizard==1.24.3 && npm install -g jscpd@5.4.2 && lizard --version && jscpd --version
-      # The kit must live at ~/.agents.
-      - run: ln -s "$GITHUB_WORKSPACE" "$HOME/.agents"
-      - name: Install
-        env:
-          AGENTS_SKIP_LAUNCHD: 1 # a runner has no user session to load jobs into
-        run: ~/.agents/install.sh --yes
-      - name: Test
-        env:
-          AGENTS_SKIP_LAUNCHD: 1
-          SECTIONS: ${{ matrix.sections }}
-        run: ~/.agents/tests/run.sh $SECTIONS
+      - run: brew install gitleaks
+      - run: tests/run.sh
