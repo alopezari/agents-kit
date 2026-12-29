@@ -1,1 +1,0 @@
-- In a repository other people work in, agents can't create PRODUCT.md, DESIGN.md or `.impeccable/`, gitignore them, or run Impeccable's `live` or `hooks on`/`reset` until the user's message names it; a profile lists personal owners in `personal-repos.txt`. File tools can no longer write into the kit's approvals folder, as the shell guard already refused.

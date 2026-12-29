@@ -1,2 +1,0 @@
-# One GitHub repository per line whose review comments the monthly job mines, e.g.:
-# your-org/example-plugin
