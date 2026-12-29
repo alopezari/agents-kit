@@ -15,11 +15,11 @@ Local rules that don't load, or an error while judging a call, block every MCP c
 the error: Claude Code and Codex let a call through when its hook crashes.
 
 This machine's own rules, which git ignores, go in ~/.agents/local/mcp-writes.json:
-  {"direct": {"<server, or the service its name ends in>": "<regex of the operations that write>"},
+  {"direct": {"<server's full name, or a word of it in lowercase>": "<regex of the operations that write>"},
    "gateways": [{"tool": "<tool-name regex>", "service_field": "provider",
                  "operation_fields": ["subtool", "tool"], "writes": {"<service>": ["<operation>", ...]},
                  "objects": {"<service>": OBJECT_RULES}}],
-   "direct_objects": {"<server>": OBJECT_RULES}}
+   "direct_objects": {"<the key the server has in direct, or linear, slack, gmail, calendar>": OBJECT_RULES}}
 where OBJECT_RULES is {"fields": ["<dotted input path>", ...], "created": {"<create operation>": "<response field>"}}.
 """
 import json
@@ -38,12 +38,12 @@ OBJECT_ID = re.compile(r"\w[\w.-]{0,199}")  # a file name of its own: never a pa
 LOCAL = os.environ.get("AGENTS_LOCAL_DIR") or os.path.expanduser("~/.agents/local")
 LOCAL_RULES = os.path.join(LOCAL, "mcp-writes.json")
 
+# An operation this doesn't know counts as a write, so a service's new one asks instead of passing.
+NOT_A_READ = re.compile(r"^(?!((google[_-])?(linear|slack|gmail|calendar)[_-])?"
+                        r"((get(?![_-]or[_-])|list|read|search|find|fetch|extract|download|suggest)[_-]|"
+                        r"(complete[_-])?authenticat))")
 # MCP servers called directly: mcp__<server>__<operation>
-NOT_A_READ = re.compile(r"^(?!(slack_)?(get|list|read|search|download|suggest)_|(complete_)?authenticat)")
-DIRECT_WRITE = {
-    "linear": re.compile(r"^(save|create|update|delete|share|unshare|merge|submit|mark|resolve|restore|retire|prepare)_"),
-    "slack": NOT_A_READ, "gmail": NOT_A_READ, "calendar": NOT_A_READ,
-}
+DIRECT_WRITE = {"linear": NOT_A_READ, "slack": NOT_A_READ, "gmail": NOT_A_READ, "calendar": NOT_A_READ}
 BROWSER_MCP = re.compile(r"^mcp__(playwright|chrome-devtools|claude-in-chrome)[\w-]*__")
 DIRECT_OBJECTS = {}
 GATEWAYS = []  # MCP tools that reach several services through one generic "execute" tool
@@ -68,9 +68,11 @@ def classify(tool_name, tool_input):
     m = re.match(r"^mcp__([\w-]+?)__(.+)$", tool_name)
     if m:
         server, operation = m.groups()
-        # One service has many server names: slack, claude_ai_Slack, plugin_slack_slack, claude_ai_Google_Calendar.
-        service = server if server in DIRECT_WRITE else re.split("[_-]", server)[-1].lower()
-        if service in DIRECT_WRITE and DIRECT_WRITE[service].match(operation):
+        # One service has many server names (slack, claude_ai_Slack, slack-mcp), and a server for several services
+        # names it in the operation (gmail_send_email).
+        words = re.split("[_-]", server.lower()) + re.findall(r"^(?:google[_-])?([a-z]+)[_-]", operation)
+        service = server if server in DIRECT_WRITE else next((word for word in words if word in DIRECT_WRITE), None)
+        if service and DIRECT_WRITE[service].match(operation):
             return service, operation, DIRECT_OBJECTS.get(service, {})
     for gateway in GATEWAYS:
         if re.search(gateway["tool"], tool_name):

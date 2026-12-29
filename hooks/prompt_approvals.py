@@ -3,19 +3,19 @@
 
 Asking for a write is approving it: when the user's message names a service guard_mcp.py guards
 (Linear, Slack, Gmail, Calendar, or one the local rules file declares), or one of Impeccable's project files
-design_files.py guards, writes to it are allowed until the user's next message. A DROP or TRUNCATE statement guard_bash.py refuses
-needs more than a mention: the message opens with the line `allow <statement>`, or does nothing but ask for it in
-plain words ("Sí, borra las bases de prueba", "drop the test databases"). The same holds for `gh pr merge` and a push
-to a protected branch: an opening `allow gh pr merge` or `allow git push main` line, or a plain request ("mergéalo",
-"push to main"), allows it until the next message (guard_bash.action_approval_names).
+design_files.py guards, writes to it are allowed until the user's next message. A DROP or TRUNCATE statement
+guard_bash.py refuses needs more than a mention: the message opens with the line `allow <statement>`, or does nothing
+but ask for it in plain words ("Sí, borra las bases de prueba", "drop the test databases"). The same holds for
+`gh pr merge` and a push to a protected branch: an opening `allow gh pr merge` or `allow git push main` line, or a
+plain request ("mergéalo", "push to main"), allows it until the next message (guard_bash.action_approval_names).
 A yes to the agent's offer approves too: when the agent's last message ends asking whether to write to a guarded
 service, naming it ("¿Quieres que la cree en Linear?"), and the user's message accepts it ("Sí, crea la tarea en
 WCCOM…", "dale", "go ahead"), that service is approved until the next message. Only the transcript's tail is read, and
 anything it can't show for sure (a missing or corrupt file, a turn that ended on a tool call) approves nothing.
 Only the user's own messages reach this hook, so an agent can't grant itself one: it can word the question, but the
-user has to accept it. Mentioning the service only to read from it approves writes for that turn too, but a link or an
-email address that contains its name doesn't mention it. Each message first clears the last one's approvals: a folder that can't be removed is moved aside, and one that can't be moved
-either blocks the message.
+user has to accept it. Mentioning the service only to read from it approves writes for that turn too, but a link, its
+label or an email address with its name in it doesn't mention it. Each message first clears the last one's approvals:
+a folder that can't be removed is moved aside, and one that can't be moved either blocks the message.
 The objects guard_mcp.py records a session's approved writes to outlast the user's messages: this hook only deletes
 the ones older than guard_mcp.OBJECT_APPROVAL_HOURS.
 """
@@ -45,20 +45,22 @@ SPANISH_OFFERS = {  # infinitive: first person present, first person subjunctive
     "apuntar": ("apunto", "apunte"), "editar": ("edito", "edite"), "cambiar": ("cambio", "cambie"),
     "borrar": ("borro", "borre"), "eliminar": ("elimino", "elimine"), "escribir": ("escribo", "escriba"),
     "marcar": ("marco", "marque"), "enlazar": ("enlazo", "enlace"), "adjuntar": ("adjunto", "adjunte"),
-    "enviar": (r"envio(?! de\b)", "envie"), "reenviar": ("reenvio", "reenvie"), "mandar": ("mando", "mande"),
-    "responder": ("respondo", "responda"), "contestar": ("contesto", "conteste"), "programar": ("programo", "programe"),
-    "invitar": ("invito", "invite"), "aceptar": ("acepto", "acepte"), "rechazar": ("rechazo", "rechace")}
+    "enviar": (r"envio(?! de (?!nuevo\b))", "envie"), "reenviar": (r"reenvio(?! de (?!nuevo\b))", "reenvie"),
+    "mandar": ("mando", "mande"), "responder": ("respondo", "responda"), "contestar": ("contesto", "conteste"),
+    "programar": ("programo", "programe"), "agendar": ("agendo", "agende")}
 NOUNS = ("archivo", "cambio", "registro")  # as often nouns: "¿Archivo de Linear, lo reviso?"
 ENGLISH_OFFERS = ("create", "file", "add", "post", "update", "comment", "close", "reopen", "move", "assign", "archive",
                   "submit", "edit", "change", "delete", "remove", "write", "mark", "attach", "rename", "label", "raise",
-                  "send", "reply", "forward", "schedule", "share", "invite", "accept", "decline")
+                  "send", "reply", "respond", "forward", "schedule")
 SPANISH_ORDERS = ("crea", "publica", "sube", "registra", "apunta", "actualiza", "comenta", "cierra", "reabre",
-                  "asigna", "archiva", "borra", "elimina", "adjunta", "enlaza", "procede", "responde",
-                  "contesta", "programa", "invita", "acepta", "rechaza",
-                  "envia(?!me)", "reenvia(?!me)", "manda(?!me)")  # "envíame el texto" asks for it in the chat
+                  "asigna", "archiva", "borra", "elimina", "adjunta", "enlaza", "procede",
+                  # "envíame el texto" and "responde a mi pregunta" ask for it in the chat
+                  "envia(?!me|nos)", "reenvia(?!me|nos)", "manda(?!me|nos)", r"responde(?=les?\b)",
+                  r"contesta(?=les?\b)", r"programa(?=l[ao]s?\b)", r"agenda(?=l[ao]s?\b)")
+TO_ME = r"(?! (?:(?:it|them|that|this) to )?(?:me|us)\b)"
 ENGLISH_ORDERS = ("create", "file", "post", "submit", "update", "comment", "close", "reopen", "assign", "archive",
-                  "delete", "attach", "proceed", r"send(?! me\b)", "reply", r"forward(?! me\b)", "schedule", "invite",
-                  "accept", "decline")
+                  "delete", "attach", "proceed", f"send{TO_ME}", f"forward{TO_ME}", "schedule",
+                  r"reply(?= to (?:him|her|them)\b)")
 CLITICS = r"(?:(?:me|te|se|nos|le|les)(?:la|lo|las|los)?|la|lo|las|los)?"
 PRONOUN = r"(?:(?:te|se|me) )?(?:(?:la|lo|las|los|le|les) )?"
 WRITE_OFFER = re.compile(
@@ -70,11 +72,15 @@ WRITE_OFFER = re.compile(
     rf"|(?:puedo|podria|debo|deberia|me dejas|voy a|vamos a) (?:{'|'.join(SPANISH_OFFERS)}){CLITICS}"
     r"|(?:(?:do you |would you )?(?:want|like) me to|should i|shall i|can i|could i|may i|i can|i could|let me) "
     rf"(?:go ahead and |just |now )?(?:{'|'.join(ENGLISH_OFFERS)}))\b")
+# "¿Te envío el hilo de Slack?", "want me to send you the thread?": the agent offers to show it in the chat.
+CHAT_OFFER = re.compile(r"\bte (?:(?:la|lo|las|los) )?(?:re)?(?:envi|mand)|\b(?:(?:re)?enviar|mandar)te|"
+                        r"\b(?:send|forward) (?:(?:it|them|that|this) to )?you\b")
 YES_WORDS = (r"si|sip|yes|yep|yeah|yup|ok|okay|okey|vale|claro|dale|venga|adelante|perfecto|perfect|genial|great|sure|"
              r"bien|good|hazlo|do it|go ahead|go for it|please do|de acuerdo|por supuesto|of course|sounds good|"
              r"let'?s do it|absolutely|exacto|correcto|procede|proceed")
 FILLERS = r"bueno|pues|please|por favor|gracias|thanks|thank you|m+|u+h?m+|oh|ah|y|and|entonces|so|then|ahora|now"
-LINK = re.compile(r"://|\w@\w|\w\.\w")  # a URL, an email address, slack.com
+MARKDOWN_LINK = re.compile(r"\[[^\[\]\n]{0,300}\]\([^()\s]*\)")
+LINK = re.compile(r"://|\w@\w|\w\.[a-z0-9]")  # a URL, an email address, slack.com; not "por Slack.Gracias"
 # The first clause is nothing but a yes: "si" with more after it is an if ("Si puedes, primero…").
 YES = re.compile(rf"(?:(?:{FILLERS}) )*(?:{YES_WORDS})(?: (?:{YES_WORDS}|{FILLERS}))*")
 WRITE_ORDER = re.compile(rf"(?:(?:{FILLERS}|{YES_WORDS}) )*"
@@ -83,10 +89,10 @@ WRITE_ORDER = re.compile(rf"(?:(?:{FILLERS}|{YES_WORDS}) )*"
 # urgente"), and the words that hold, retract or redirect wherever they are.
 REFUSAL_CLAUSE = re.compile(rf"(?:(?:{FILLERS}|{YES_WORDS}|pero|but|que|mejor|ya|hace falta) )*"
                             rf"(?:no|not|nope|nah|stop|para)(?: (?:{FILLERS}|hace falta|ahora|now|todavia|yet))*")
+SCHEDULED = re.compile(r"\b(programal[ao]s?|agendal[ao]s?|schedule (?:it|them)) (?:para|for) (?:manana|tomorrow)\b")
 HOLD = re.compile(
-    r"\?|^\W*(?:no|nope|nah|stop)\b|\b(?:no (?:la|lo|las|los|le|les|me|te|se|en)\b|no (?:crees|hagas|toques|publiques|"
-    r"subas|sigas)\b|don'?t|do not|not yet|not now|todavia|aun no|ahora no|mas tarde|manana|later|tomorrow|esper\w*|"
-    r"wait|hold|cancel\w*|dejalo|olvidalo|forget|never ?mind|skip|let'?s not|primero|antes|first|before|ensena\w*|"
+    r"\?|^\W*(?:no|nope|nah|stop)\b|\b(?:no (?:la|lo|las|los|le|les|me|te|se|en)\b|no \w{3,}[ae]s\b|don'?t|do not|"
+    r"not yet|not now|todavia|aun no|ahora no|mas tarde|manana|later|tomorrow|esper\w*|wait|hold|cancel\w*|dejalo|olvidalo|forget|never ?mind|skip|let'?s not|primero|antes|first|before|ensena\w*|"
     r"muestra\w*|show me|let me see|dejame ver|that'?s all|eso es todo|nada mas|instead|en vez|en lugar)\b")
 
 
@@ -98,7 +104,7 @@ def accepts(prompt):
     """The user's message says yes, or tells the agent to write: its first clause is nothing but a yes, or one of its
     clauses opens with an order to write ("En el equipo WCCOM, créala"). A question back, a refusal, a hold or a
     "show me first" accepts nothing, though a "no" in a detail doesn't refuse ("Sí, créala, pero no urgente")."""
-    said = plain(prompt).replace("’", "'").strip()
+    said = SCHEDULED.sub(r"\1", plain(prompt).replace("’", "'").strip())  # that "tomorrow" is a date, not a "not yet"
     clauses = [" ".join(re.findall(r"[\w']+", clause)) for clause in re.split(r"[,.;:!¡\n]", said)]
     clauses = [clause for clause in clauses if clause]
     if not clauses or HOLD.search(said) or any(REFUSAL_CLAUSE.fullmatch(clause) for clause in clauses):
@@ -177,6 +183,12 @@ def last_agent_message(transcript, prompt):
     return None if skipped else "\n\n".join(texts) or None  # the line the tail cut into could be more of this run
 
 
+def named_services(text, services):
+    """The services the text names, outside links and email addresses."""
+    words = " ".join(word for word in MARKDOWN_LINK.sub(" ", text).split() if not LINK.search(word))
+    return sorted(s for s in services if re.search(rf"(?<!\w){re.escape(s)}(?!\w)", words, re.I))
+
+
 def offered_services(message, services):
     """The services the agent's message ends offering to write to: its last sentence is a question, a clause of
     which opens with an offer to write, naming them; with a "no" or an alternative in it, it offers nothing."""
@@ -188,13 +200,11 @@ def offered_services(message, services):
     question = body[ends[-1] if ends else 0:]
     said = plain(question).replace("’", "'")
     said = said[said.rfind("¿") + 1:]
-    if re.search(r"\b(?:no|not|nunca|never|o|or)\b|n't\b", said) \
+    if re.search(r"\b(?:no|not|nunca|never|o|or)\b|n't\b", said) or CHAT_OFFER.search(said) \
             or not any(WRITE_OFFER.match(clause.strip(" \t*_#>-")) for clause in re.split(r"[,:;\n]", said)):
         return []
-    def named(text):
-        return sorted(s for s in services if re.search(rf"(?<!\w){re.escape(s)}(?!\w)", text, re.I))
     # "Como Linear está caído, ¿la creo en GitHub?" offers GitHub; "En Linear, ¿la creo?" still offers Linear.
-    return named(question[question.rfind("¿") + 1:]) or named(question)
+    return named_services(question[question.rfind("¿") + 1:], services) or named_services(question, services)
 
 
 def main():
@@ -250,8 +260,7 @@ def main():
             except OSError:
                 pass
     prompt = str(payload.get("prompt") or "")
-    words = " ".join(word for word in prompt.split() if not LINK.search(word))
-    named = sorted(s for s in guard_mcp.guarded_services() if re.search(rf"(?<!\w){re.escape(s)}(?!\w)", words, re.I))
+    named = named_services(prompt, guard_mcp.guarded_services())
     transcript = payload.get("transcript_path")
     if transcript and accepts(prompt):  # only then: most messages need no transcript
         try:
