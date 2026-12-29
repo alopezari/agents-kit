@@ -987,6 +987,9 @@ def guard_mcp_knows_a_service_under_every_name_its_server_has(base):
                           ("mcp__linear-server__linear_create_issue", "linear"), ("mcp__slack_work__post_message", "slack"),
                           ("mcp__gmail-mcp__get_or_create_label", "gmail"), ("mcp__google-calendar-mcp__create-event", "calendar"),
                           ("mcp__codex_apps__gmail_send_email", "gmail"), ("mcp__apps__gmail-send-email", "gmail"),
+                          ("mcp__composio__GMAIL_SEND_EMAIL", "gmail"), ("mcp__google_workspace__send_gmail_message", "gmail"),
+                          ("mcp__gmail__find_or_create_label", "gmail"), ("mcp__slack__fetch_or_create_channel", "slack"),
+                          ("mcp__gmail__find_and_delete_messages", "gmail"),
                           ("mcp__codex_apps__google_calendar_create_event", "calendar")]:
         assert f"writes to {service}." in denied(tool), tool
     for tool in [slack + "read_thread", slack + "search_public_and_private", slack + "list_user_channels",
@@ -995,12 +998,14 @@ def guard_mcp_knows_a_service_under_every_name_its_server_has(base):
                  calendar + "list_events", calendar + "suggest_time", "mcp__claude_ai_Linear__get_issue",
                  "mcp__linear__extract_images", "mcp__linear-server__linear_get_issue", "mcp__gmail-mcp__gmail_search_messages",
                  "mcp__google-calendar-mcp__list-events", "mcp__codex_apps__google_calendar_list_events",
-                 "mcp__slack__slack_authenticate", "mcp__slackers__send_message", "mcp__notes__send_to_slackers"]:
+                 "mcp__composio__GMAIL_FETCH_EMAILS", "mcp__google_workspace__search_gmail_messages",
+                 "mcp__codex_apps__gmail__list_labels", "mcp__slack__slack_authenticate", "mcp__slackers__send_message", "mcp__notes__send_to_slackers"]:
         assert not denied(tool), tool
-    json.dump({"direct": {"slack": "^slack_send_", "my_slack": "^purge_"}, "direct_objects": {"linear": {"fields": ["id"]}}},
+    json.dump({"direct": {"slack": "^slack_send_", "my_slack": "^purge_", "google": "^delete_"}, "direct_objects": {"linear": {"fields": ["id"]}}},
               open(os.path.join(local, "mcp-writes.json"), "w"))
     assert denied(slack + "send_message") and not denied(slack + "add_reaction"), "a local rule replaces the kit's"
     assert "writes to my_slack." in denied("mcp__my_slack__purge_channel"), "and one for a server's full name wins"
+    assert denied(calendar + "create_event"), "a rule for one word of the name doesn't hide another's"
     edit = {"tool_name": "mcp__claude_ai_Linear__save_issue", "tool_input": {"id": "ENG-1"}, "tool_use_id": "u1",
             "cwd": "/tmp", "session_id": "k1"}
     run_hook("prompt_approvals.py", {"prompt": "edit it in Linear", "session_id": "k1", "cwd": "/tmp"}, env=env)
@@ -1032,7 +1037,9 @@ def naming_a_connected_service_approves_it_but_a_link_to_it_does_not(base):
                            ("haz lo de https://acme.slack.com/archives/C1/p2", []), ("fix slack.com/archives/C1", []),
                            ("arregla [el hilo de Slack](https://acme.slack.com/archives/C1)", []),
                            ("fix [Slack thread on login](https://acme.slack.com/archives/C1)", []),
-                           ("Mándalo por Slack.Gracias", ["slack"]),
+                           ("fix [[Slack] login](https://linear.app/acme/issue/ENG-1)", []), ("fix SLACK.COM/archives/C1", []),
+                           ('fix [Slack thread](https://acme.slack.com/archives/C1 "thread")', []),
+                           ("read [Slack docs](https://example.com/Slack_(software))", []), ("Mándalo por Slack.Gracias", ["slack"]),
                            ("the account is ana@gmail.com", []), ("haz https://linear.app/acme/issue/ENG-1", [])]:
         assert approved(text) == services, text
     for offer, reply, services in [("¿Lo envío por Slack?", "sí", ["slack"]), ("¿Quieres que lo mande por Slack?", "mándalo", ["slack"]),
@@ -1047,8 +1054,21 @@ def naming_a_connected_service_approves_it_but_a_link_to_it_does_not(base):
                                    ("Should I reply in Gmail?", "reply to my question", []), ("Can I respond in Slack?", "ok", ["slack"]),
                                    ("¿Lo programo en Calendar?", "sí, prográmalo para mañana a las 10", ["calendar"]),
                                    ("Should I schedule it in Calendar?", "yes, schedule it for tomorrow at 10", ["calendar"]),
+                                   ("Should I schedule it in Calendar?", "schedule the call for tomorrow at 10", ["calendar"]),
+                                   ("¿La creo en Linear?", "prográmala para mañana", []), ("Should I create it in Linear?", "schedule it for tomorrow", []),
                                    ("¿Lo programo en Calendar?", "sí, pero mañana", []), ("¿Lo agendo en Calendar?", "agéndalo", ["calendar"]),
                                    ("¿Lo envío por Slack?", "vale, no envíes nada", []), ("¿Respondo en Slack?", "ok, no respondas a Juan", []),
+                                   ("¿Lo envío por Slack?", "vale, no uses ese canal", []), ("Should I send it in Slack?", "yes, no changes", ["slack"]),
+                                   ("¿La creo en Linear?", "sí, créala, no cambies nada", ["linear"]),
+                                   ("¿Respondo a Ana en Gmail?", "responde a Ana", ["gmail"]), ("Should I reply in Gmail?", "reply to Ana", ["gmail"]),
+                                   ("¿Lo envío por Slack?", "vale, envíame el texto", []), ("¿Respondo en Slack?", "vale, responde a mi pregunta", []),
+                                   ("Should I send it in Slack?", "ok, send it to me", []), ("Should I send it in Slack?", "send the text to me", []),
+                                   ("¿La creo en Linear?", "sí, y mándame el enlace", ["linear"]),
+                                   ("¿La creo en Linear?", "créala. Mándame el enlace", ["linear"]),
+                                   ("¿Creo la tarea en Linear y te mando el enlace?", "sí", ["linear"]),
+                                   ("Should I create the issue in Linear and send you the link?", "yes", ["linear"]),
+                                   ("Want me to send the Slack thread to you?", "yes", []),
+                                   ("¿Te escribo un resumen del hilo de Slack?", "sí", []), ("Want me to write you a summary of the Slack thread?", "yes", []),
                                    ("¿Lo envío por Slack?", "mándamelo", []), ("¿Lo reenvío desde Gmail?", "reenvíanos el texto", []),
                                    ("Should I send it in Slack?", "send it to me", []),
                                    ("Want me to send you the Slack thread?", "yes", []), ("¿Te envío el hilo de Slack?", "sí", []),
@@ -1057,7 +1077,7 @@ def naming_a_connected_service_approves_it_but_a_link_to_it_does_not(base):
                                    ("¿Creo un test para [el hilo de Slack](https://acme.slack.com/archives/C1)?", "sí", []),
                                    ("¿Lo envío por Slack a ana@gmail.com?", "sí", ["slack"])]:
         assert approved(reply, offer) == services, f"{reply!r} to {offer!r}"
-    for pasted in ("x", "[a](b", "[ ", "a."):
+    for pasted in ("x", "[a](b", "[ ", "[", "a.", "send ", "yes schedule "):
         started = child_cpu()
         approved(pasted * (1_000_000 // len(pasted)))
         assert child_cpu() - started < 4, f"{pasted!r} pasted a million characters long is read in linear time"

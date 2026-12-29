@@ -39,9 +39,9 @@ LOCAL = os.environ.get("AGENTS_LOCAL_DIR") or os.path.expanduser("~/.agents/loca
 LOCAL_RULES = os.path.join(LOCAL, "mcp-writes.json")
 
 # An operation this doesn't know counts as a write, so a service's new one asks instead of passing.
-NOT_A_READ = re.compile(r"^(?!((google[_-])?(linear|slack|gmail|calendar)[_-])?"
-                        r"((get(?![_-]or[_-])|list|read|search|find|fetch|extract|download|suggest)[_-]|"
-                        r"(complete[_-])?authenticat))")
+NOT_A_READ = re.compile(r"^(?!((google[_-])?(linear|slack|gmail|calendar)[_-]+)?"
+                        r"((get|list|read|search|find|fetch|extract|download|suggest)[_-](?!(or|and)[_-])|"
+                        r"(complete[_-])?authenticat))", re.I)
 # MCP servers called directly: mcp__<server>__<operation>
 DIRECT_WRITE = {"linear": NOT_A_READ, "slack": NOT_A_READ, "gmail": NOT_A_READ, "calendar": NOT_A_READ}
 BROWSER_MCP = re.compile(r"^mcp__(playwright|chrome-devtools|claude-in-chrome)[\w-]*__")
@@ -70,10 +70,10 @@ def classify(tool_name, tool_input):
         server, operation = m.groups()
         # One service has many server names (slack, claude_ai_Slack, slack-mcp), and a server for several services
         # names it in the operation (gmail_send_email).
-        words = re.split("[_-]", server.lower()) + re.findall(r"^(?:google[_-])?([a-z]+)[_-]", operation)
-        service = server if server in DIRECT_WRITE else next((word for word in words if word in DIRECT_WRITE), None)
-        if service and DIRECT_WRITE[service].match(operation):
-            return service, operation, DIRECT_OBJECTS.get(service, {})
+        names = [server] if server in DIRECT_WRITE else re.split("[_-]", f"{server}_{operation}".lower())
+        for service in names:
+            if service in DIRECT_WRITE and DIRECT_WRITE[service].match(operation):
+                return service, operation, DIRECT_OBJECTS.get(service, {})
     for gateway in GATEWAYS:
         if re.search(gateway["tool"], tool_name):
             service = tool_input.get(gateway["service_field"])
