@@ -151,7 +151,7 @@ def guard_blocks_irreversible(base):
     # A name the runner's pattern can't read, or an `evidence` that isn't the runner, must not hide the rest of the line.
     for cmd in ["evidence 'doesn'\\''t crash' sudo ls", "evidence step\\ 1 sudo ls", 'evidence "a"b sudo ls',
                 '"$HOME/.agents/bin/evidence" A1 sudo ls', "evidence A1 \\\n  sudo ls", "evidence \\\n  --video A1 sudo ls",
-                "rm -rf ~/.agents/evidence /opt/projects", "rm -rf evidence /opt/projects", "touch evidence ~/.agents/approvals/linear",
+                "rm -rf ~/.agents/evidence /opt/projects", "rm -rf evidence /opt/projects build", "touch evidence ~/.agents/approvals/linear",
                 "git push origin refs/heads/evidence main", "caffeinate -d -u rm -rf /opt/projects",
                 "caffeinate -d -u ~/.agents/bin/evidence A1 rm -rf /opt/projects", "caffeinate -- sudo ls",
                 "evidence $(date +%s) rm -rf /opt/projects", "evidence run-`date +%s` sudo ls", "FOO='a b' evidence A1 sudo ls",
