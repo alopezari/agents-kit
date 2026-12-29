@@ -125,12 +125,21 @@ def codex_gets_the_same_guards(base):
 def antigravity_gets_the_same_guards_through_its_adapter(base):
     home = new_home(base, "agy")
     path = f"{home}/.gemini/config/hooks.json"
-    write(path, {"theirs": {"Stop": [ORCA]}})
+    write(path, {"theirs": {"Stop": [ORCA]}, "agents-kit": {"PreToolUse": []}})
     install(home)
     settings = json.loads(read(path))
-    assert settings["theirs"] == {"Stop": [ORCA]} and set(settings["agents-kit"]) >= {"PreToolUse", "PreInvocation", "Stop"}, settings
-    (group,) = settings["agents-kit"]["PreToolUse"]
+    assert settings["theirs"] == {"Stop": [ORCA]}, settings
+    ours = settings["agents-kit"]
+    assert set(ours) == {"SessionStart", "PreInvocation", "PreToolUse", "PostToolUse", "Stop"}, ours
+    (group,), (after,) = ours["PreToolUse"], ours["PostToolUse"]
+    writes = ["write_file", "edit_file", "call_mcp_tool"]
+    for name in ["run_command", "manage_task", "run_workflow", *writes]:
+        assert re.fullmatch(group["matcher"], name), f"{name} would run with no guard"
+        assert bool(re.fullmatch(after["matcher"], name)) is (name in writes), name
     (handler,) = group["hooks"]
+    limits = dict(re.findall(r"(?m)^(GUARD_SECONDS|STOP_SECONDS) = (\d+)", read(f"{home}/.agents/adapters/antigravity/hook.py")))
+    assert handler["timeout"] > int(limits["GUARD_SECONDS"]) and ours["Stop"][0]["timeout"] > int(limits["STOP_SECONDS"]), \
+        "Antigravity lets a call through when it gives up on the hook first"
     done = subprocess.run(["sh", "-c", handler["command"]], capture_output=True, text=True, env={**os.environ, "HOME": home}, input=json.dumps(
         {"hookEventName": "PreToolUse", "conversationId": "c", "cwd": base, "toolCall": {"name": "run_command", "args": {"CommandLine": "sudo ls"}}}))
     assert '"deny"' in done.stdout, done

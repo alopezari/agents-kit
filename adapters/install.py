@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """What install.sh and uninstall.sh run: links, hooks, settings, third-party skills and the programs the kit uses.
 
-Changes only what is the kit's: links into ~/.agents, and hooks whose command runs a script of ~/.agents. A file
-it edits or replaces is copied to ~/.agents-backups first.
+Changes only what is the kit's: links into ~/.agents, hooks whose command runs a script of ~/.agents/hooks, and
+Antigravity's `agents-kit` hooks. A file it edits or replaces is copied to ~/.agents-backups first.
 """
 import glob
 import json
@@ -37,9 +37,10 @@ def hooks_for(harness):
 
 def antigravity_hooks():
     handler = {"type": "command", "command": "python3 $HOME/.agents/adapters/antigravity/hook.py", "timeout": 40}
-    tools = "run_command|manage_task|write_file|edit_file|call_mcp_tool"
+    edits = "write_file|edit_file|call_mcp_tool"
     return {"SessionStart": [handler], "PreInvocation": [handler],
-            "PreToolUse": [{"matcher": tools, "hooks": [handler]}], "PostToolUse": [{"matcher": tools, "hooks": [handler]}],
+            "PreToolUse": [{"matcher": f"run_command|manage_task|run_workflow|{edits}", "hooks": [handler]}],
+            "PostToolUse": [{"matcher": edits, "hooks": [handler]}],
             "Stop": [{**handler, "timeout": 680}]}
 
 
@@ -415,7 +416,8 @@ def uninstall():
         save_settings(path, settings, changes)
     path = f"{HOME}/.gemini/config/hooks.json"
     settings = read_settings(path)
-    if settings and settings.pop("agents-kit", None):
+    if settings and "agents-kit" in settings:
+        del settings["agents-kit"]
         save_settings(path, settings, ["removed the kit's hooks"])
     if not doctor:
         print("The kit is still in ~/.agents. Programs installed with Homebrew and the settings it filled in stay too.")
