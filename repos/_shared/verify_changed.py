@@ -49,11 +49,11 @@ def on_changed_line(changes, path, line):
     return lines is None or line in lines
 
 
-def execute(args, cwd=None, timeout=600, env=None):
+def execute(args, cwd=None, timeout=600):
     """Run a tool; a missing binary or a timeout comes back as a failed run, so callers report it as NOT RUN."""
     try:
         # Own process group: on a timeout the runner's children (npm -> jest -> workers) die with it.
-        proc = subprocess.Popen(args, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        proc = subprocess.Popen(args, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 text=True, errors="replace", start_new_session=True)
     except FileNotFoundError as e:
         return subprocess.CompletedProcess(args, 127, "", f"{e.filename or args[0]}: not found")

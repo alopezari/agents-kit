@@ -3,13 +3,16 @@
 import kit_home  # first: sets HOME
 import json
 import os
+import re
 import shutil
 import subprocess
 
 ORCA = {"type": "command", "command": "/opt/orca/orca-hook"}
 OLD_KIT = {"type": "command", "command": "python3 $HOME/.agents/hooks/session_brief.py", "timeout": 10}
 KIT_FILES = ("adapters", "bin", "hooks", "skills", "repos", "instructions.md", "install.sh", "uninstall.sh")
-STUB = '#!/bin/sh\necho "$(basename "$0") $*" >> "$HOME/calls"\n'
+# launchctl answers `list` with a failure for a job that isn't loaded.
+STUB = ('#!/bin/sh\necho "$(basename "$0") $*" >> "$HOME/calls"\n'
+        '[ "$(basename "$0") $1" != "launchctl list" ] || [ -e "$HOME/still-loaded" ]\n')
 
 
 def sh(cwd, *command):
@@ -108,6 +111,13 @@ def codex_gets_the_same_guards(base):
     assert os.readlink(f"{home}/.codex/AGENTS.md") == f"{home}/.agents/instructions.md"
     assert os.path.exists(f"{home}/.codex/skills/kit-review/SKILL.md")
     assert "skips the kit's hooks until you approve them" in done.stdout, done.stdout
+    events = {re.sub(r"(?<=[a-z])(?=[A-Z])", "_", event).lower(): groups for event, groups in settings["hooks"].items()}
+    write(f"{home}/.codex/config.toml", "".join(f'[hooks.state."{home}/.codex/hooks.json:{event}:{i}:0"]\n'
+                                                for event, groups in events.items() for i in range(len(groups))))
+    assert "until you approve them" not in install(home).stdout, "every hook is approved"
+    settings["hooks"]["Stop"].insert(0, {"hooks": [OLD_KIT]})
+    write(f"{home}/.codex/hooks.json", settings)
+    assert "until you approve them" in install(home).stdout, "an approval is by position, and a hook before it went"
     write(f"{home}/.codex/config.toml", "hooks = false\n")
     assert "hooks are turned off" in install(home).stdout
 
@@ -119,7 +129,7 @@ def the_doctor_says_what_is_missing_and_changes_nothing(base):
     before = files(home)
     done = install(home, "--doctor")
     assert done.returncode == 0 and files(home) == before and not os.path.exists(f"{home}/calls"), done
-    for said in ("added Stop → stop_checks.py", "theirs is missing", "old plugin is still installed", "com.me.agents-health is still there",
+    for said in ("added Stop → stop_checks.py", "theirs is missing", "old Claude Code plugin is still installed", "com.me.agents-health is still there",
                  "CLAUDE.md should link to"):
         assert said in done.stdout, (said, done.stdout)
 
@@ -135,6 +145,13 @@ def an_upgrade_takes_away_what_an_older_version_left(base):
     os.makedirs(f"{home}/.claude/skills")
     os.symlink(f"{home}/.agents/skills/kit-ship", f"{home}/.claude/skills/kit-ship")
     os.symlink("/elsewhere/mine", f"{home}/.claude/skills/mine")
+    write(f"{home}/.agents/skills/old-one/notes.txt", "an untracked file keeps the folder of a skill git removed\n")
+    os.symlink(f"{home}/.agents/skills/old-one", f"{home}/.claude/skills/old-one")
+    write(f"{home}/still-loaded", "")
+    done = install(home)
+    assert "couldn't stop the old scheduled job" in done.stdout and len(os.listdir(f"{home}/Library/LaunchAgents")) == 2, done.stdout
+    assert not os.path.lexists(f"{home}/.claude/skills/old-one"), done.stdout
+    os.remove(f"{home}/still-loaded")
     done = install(home)
     calls = read(home, "calls")
     assert "claude plugin marketplace remove agents-kit" in calls and f"launchctl bootout gui/{os.getuid()}/com.me.agents-health" in calls, calls
@@ -143,10 +160,17 @@ def an_upgrade_takes_away_what_an_older_version_left(base):
     assert not os.path.lexists(f"{home}/.claude/skills/kit-ship") and os.path.lexists(f"{home}/.claude/skills/mine"), done.stdout
     assert "hooksPath" not in read(home, ".agents/.git/config"), done.stdout
 
+    write(f"{home}/.agents/profiles/home/mcp-writes.json", "{}")
+    write(f"{home}/.agents/profiles/work/mcp-writes.json", "{}")
+    done = install(home)
+    assert "profiles/home/mcp-writes.json and" in done.stdout and not os.path.exists(f"{home}/.agents/local/mcp-writes.json"), \
+        f"which of two files to keep is the user's to say: {done.stdout}"
+
 
 def settings_it_cannot_read_are_left_alone(base):
     home = new_home(base, "claude")
-    for broken in ('{"hooks": {', '{"hooks": []}', "[]", '{"hooks": {"Stop": [{"hooks": ["text"]}]}}'):
+    for broken in ('{"hooks": {', '{"hooks": []}', "[]", '{"hooks": {"Stop": [{"hooks": ["text"]}]}}',
+                   '{"hooks": {"Stop": [{"hooks": [{"command": 5}]}]}}', '{"statusLine": "text"}', '{"enabledPlugins": ["x"]}'):
         write(f"{home}/.claude/settings.json", broken)
         for script in ("install.sh", "uninstall.sh"):
             done = install(home, script=script)
@@ -159,6 +183,10 @@ def uninstall_takes_away_only_what_is_the_kits(base):
     write(f"{home}/.claude/settings.json", {"model": "mine", "hooks": {"Stop": [{"hooks": [ORCA]}]}})
     install(home)
     os.symlink("/elsewhere/mine", f"{home}/.claude/skills/mine")
+    before = files(home)
+    done = install(home, "--doctor", script="uninstall.sh")
+    assert done.returncode == 0 and files(home) == before, "asked only to look"
+    assert install(home, "--dry-run", script="uninstall.sh").returncode == 1 and files(home) == before
     done = install(home, script="uninstall.sh")
     assert done.returncode == 0, done
     settings = json.loads(read(home, ".claude", "settings.json"))

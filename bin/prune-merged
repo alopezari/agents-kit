@@ -303,8 +303,14 @@ def main():
                 print(f"kept branch {branch}: {error}")
                 failed = True
                 continue
-            shutil.rmtree(os.path.join(evidence, branch), ignore_errors=True)
             print(f"deleted branch {branch}")
+            try:
+                shutil.rmtree(os.path.join(evidence, branch))
+            except FileNotFoundError:
+                pass
+            except OSError as error:
+                print(f"kept the evidence of {branch}: {error}")
+                failed = True
     except GitFailed as error:
         print(f"prune-merged: {error}", file=sys.stderr)
         return 1

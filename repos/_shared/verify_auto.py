@@ -7,8 +7,8 @@ and only runs tests related to them, never full suites. Output follows verify_ch
 checks that don't apply or whose tool is missing, and `not run: <check> (<reason>)` for a
 related test run that gave no verdict (its runner is missing, it did not start, it timed
 out), with what the tool printed indented below it. Exit 1 only for findings on changed
-lines or failing related tests; a skipped or not-run check never fails the run, and the
-stop hook reads a `not run:` line as a pass in which not every check ran.
+lines or failing related tests; a skipped or not-run check never fails the run, so the
+stop hook says nothing about it: `stop_checks.py verify` prints them all.
 """
 import importlib.util
 import json

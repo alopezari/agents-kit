@@ -10,8 +10,8 @@ is less than a day old; a start stamp dated in the future counts as old. The sta
 directory, which the main checkout and every worktree share.
 
 The run shares no stdin, stdout or stderr with the harness, can't prompt for credentials, and is stopped after
-RUN_LIMIT seconds with everything it started. The hook prints nothing and exits 0 whatever happens; a run's
-own trouble is in its `prune-daily.log`.
+RUN_LIMIT seconds with everything it started. The hook exits 0 whatever happens, and says on stderr
+why it couldn't start a run; a run's own trouble is in its `prune-daily.log`.
 
 `prune_daily.py --run` is that background run: it is what the hook starts.
 """

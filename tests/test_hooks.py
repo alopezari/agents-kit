@@ -148,7 +148,15 @@ def guard_blocks_irreversible(base):
         assert guard(f"~/.agents/bin/evidence --video {name} true") == "deny", name
     for wrapped in ["  evidence A1 rm -rf /opt/projects", 'evidence "A1" rm -rf /opt/projects']:
         assert guard(wrapped) == "deny", wrapped
+    # A name the runner's pattern can't read, or an `evidence` that isn't the runner, must not hide the rest of the line.
+    for cmd in ["evidence 'doesn'\\''t crash' sudo ls", "evidence step\\ 1 sudo ls", 'evidence "a"b sudo ls',
+                '"$HOME/.agents/bin/evidence" A1 sudo ls', "evidence A1 \\\n  sudo ls", "evidence \\\n  --video A1 sudo ls",
+                "rm -rf ~/.agents/evidence /opt/projects", "rm -rf evidence /opt/projects", "touch evidence ~/.agents/approvals/linear",
+                "git push origin refs/heads/evidence main", "caffeinate -d -u rm -rf /opt/projects",
+                "caffeinate -d -u ~/.agents/bin/evidence A1 rm -rf /opt/projects"]:
+        assert guard(cmd) == "deny", f"should deny: {cmd}"
     assert guard("~/.agents/bin/evidence A1 git status") == "allow"
+    assert guard("~/.agents/bin/evidence 'doesn'\\''t crash' git status") == "allow"
     assert guard("~/.agents/bin/evidence --video 'git state' git status") == "allow"
     # `git checkout -q -- .` slipped past and took uncommitted fixes with it.
     for cmd in ["git checkout -q -- .", "git checkout -f .", "git restore --worktree .", "git restore --source=HEAD~1 .",
@@ -1545,9 +1553,10 @@ def a_first_push_to_an_empty_remote_needs_no_approval(base):
     stalled = socket.create_server(("127.0.0.1", 0))  # accepts the connection and never answers
     git("remote", "add", "stalled", f"git://127.0.0.1:{stalled.getsockname()[1]}/x.git", cwd=work)
     for command in ["git push -u origin main", "git push origin main", "git push --set-upstream origin HEAD:main",
-                    f"git push {empty} main", f"cd {work} && git push -u origin main"]:
-        assert guard_in(command, cwd=work if "cd " not in command else "/tmp") == "allow", \
+                    f"git push {empty} main", f"cd {work} && git push -u origin main", f"git -C {work} push origin main"]:
+        assert guard_in(command, cwd=work if work not in command else "/tmp") == "allow", \
             f"nothing to review against: {command}"
+    assert guard_in(f"(cd {work}) && git push origin main", cwd="/tmp") != "allow", "the subshell's cd ends with it"
     for command in ["git push -u used main", "git push dead main", "git push nowhere main",
                     "git push origin main && git push used main", "git push origin main; git push origin develop",
                     "git push --force origin main", "git push main", "git push other main",
@@ -1596,6 +1605,16 @@ def broken_local_rules_block_mcp_calls_instead_of_letting_them_through(base):
             assert denied_because(got, "mcp-writes.json"), (broken, tool, got)
         assert call("mcp__playwright-headless__browser_navigate") is None, "browser calls are never blocked"
         assert call("mcp__linear__save_issue", "PostToolUse") is None, "after the call there is nothing to block"
+    os.remove(rules)
+    os.symlink("/gone/mcp-writes.json", rules)
+    assert denied_because(call("mcp__tracker__get_issue"), "mcp-writes.json"), "a dangling link is a broken file, not an absent one"
+    os.rename(env["AGENTS_LOCAL_DIR"], env["AGENTS_LOCAL_DIR"] + "-kept")
+    assert call("mcp__tracker__get_issue") is None, "no folder is no rules"
+    os.symlink("/gone/local", env["AGENTS_LOCAL_DIR"])
+    assert denied_because(call("mcp__tracker__get_issue"), "mcp-writes.json"), "nor is a dangling link to its folder"
+    os.remove(env["AGENTS_LOCAL_DIR"])
+    os.rename(env["AGENTS_LOCAL_DIR"] + "-kept", env["AGENTS_LOCAL_DIR"])
+    os.remove(rules)
     # Rules that load, and a call that makes judging it raise: a tool input that isn't an object.
     json.dump({"gateways": [{"tool": "gateway__execute$", "service_field": "provider", "operation_fields": ["tool"],
                              "writes": {"tracker": ["create-issue"]}}]}, open(rules, "w"))
@@ -2127,7 +2146,7 @@ def stop_asks_about_changed_expected_values_only_beside_code(base):
     for path, old, new in expected:
         assert any(q.startswith(f"Expected value{'s' * (path == 'tests/test_units.py')} changed in {path}")
                    and f"`{old}` became `{new}`" in q
-                   and "spec" in q for q in questions), (path, questions)
+                   and "the request asks for" in q for q in questions), (path, questions)
 
 
 def stop_asks_about_each_weakened_test_once(base):
@@ -2550,7 +2569,7 @@ def a_stacked_branch_is_measured_against_its_parent(base):
 
     def base_of():
         done = subprocess.run(["python3", "-c", f"import sys; sys.path.insert(0, {H!r}); import git_base; "
-                               "print(git_base.branch_base()[0])"], cwd=repo, capture_output=True, text=True)
+                               "print(git_base.branch_base())"], cwd=repo, capture_output=True, text=True)
         assert done.returncode == 0, done.stdout + done.stderr
         return done.stdout.strip()
 
@@ -2567,6 +2586,9 @@ def a_stacked_branch_is_measured_against_its_parent(base):
     git(repo, "push", "-q", "origin", "parent")
     assert base_of() == "origin/parent", "a pushed branch in this branch's history is its parent"
     assert not leftover("k2"), "so the stop hook doesn't read the parent's lines"
+
+    left_at = subprocess.run(["python3", H + "git_base.py"], cwd=repo, capture_output=True, text=True, check=True).stdout.strip()
+    assert left_at == subprocess.check_output(["git", "rev-parse", "parent"], cwd=repo, text=True).strip(), "run as a command"
 
     git(repo, "push", "-q", "-u", "origin", "child")
     commit("child2.py", "d = 1\n")
@@ -2587,6 +2609,10 @@ def a_stacked_branch_is_measured_against_its_parent(base):
         if ignored == "island":
             git(repo, "switch", "-q", "--orphan", "island")
             commit("island.py", "i = 1\n")
+            done = subprocess.run(["python3", H + "git_base.py"], cwd=repo, capture_output=True, text=True)
+            assert done.returncode == 1 and done.stderr.startswith("git_base.py: ") and "Traceback" not in done.stderr, done
+            said = stop(RUN + "k9", repo, [os.path.join(repo, "island.py")])
+            assert "Couldn't finish checking" in said.get("reason", ""), f"no base is not an empty change: {said}"
             git(repo, "switch", "-q", "child")
         git(repo, "config", "branch.child.agentsBase", ignored)
         assert base_of() == "origin/parent", f"a record that {why} is ignored, and detection applies"

@@ -2,15 +2,17 @@
 """Run a check and keep the proof of it: its log and, with --video, a recording.
 
   evidence [--video] "<what it proves>" <command> [args...]
-  evidence --add "<what it shows>" <file>...    keep a screenshot or a video made elsewhere
+  evidence --add "<what it shows>" <file>...    keep a screenshot or a video made elsewhere, next to what the name has
   evidence --dir                                print the folder
 
 Everything goes to ~/.agents/evidence/<repository>/<branch>/ (or $EVIDENCE_DIR), with one line per check in its index.md.
-Running a name again replaces its files. Exits with the command's own code; the command gets no stdin. The video replays
+Running a check again replaces its files. Exits with the command's own code; the command gets no stdin. The video replays
 the saved log in a terminal once the command is done, so it suits a check of any length; without vhs there is only the log.
 """
+import contextlib
 import datetime
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -32,8 +34,9 @@ VIDEO_LINES = 60  # a line every 0.75 s: the recording stays under a minute
 VIDEO_WIDTH = 240
 RESULT_LINE = re.compile(r"^\s*(FAIL|not ok|Error|✗|✘|PASS|ok|step:|note:|✓|✔)")
 FAILED_LINE = re.compile(r"^\s*(FAIL|not ok|Error|✗|✘)")
-# What moves the cursor or sets a title (a progress bar) would overwrite the replay's screen; colours stay.
-CONTROL = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?]*[@-ln-~]|\x1b(?!\[)|[\x00-\x08\x0b-\x1a\x1c-\x1f\x7f]")
+# What moves the cursor or sets a title (a progress bar) would overwrite the replay's screen, and a colour would hide a
+# result line from the patterns above.
+CONTROL = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?]*[@-~]|[\x00-\x08\x0b-\x1f\x7f]")
 
 
 def fail(message, code=64):
@@ -55,17 +58,32 @@ def folder():
 
 
 def file_name(name):
-    return re.sub(r"[^\w.]+", "-", name.lower()).strip("-.")[:80] or fail("the name needs a letter or a digit")
+    name = " ".join(name.lower().split())
+    readable = re.sub(r"[^\w.]+", "-", name).strip("-.")[:80] or fail("the name needs a letter or a digit")
+    if re.fullmatch(r"[\w. -]{1,80}", name):
+        return readable
+    return f"{readable}-{hashlib.sha256(name.encode()).hexdigest()[:6]}"  # `x > 1` and `x < 1` read the same
 
 
-def index(directory, name, result, files):
-    """One line per name in index.md, the newest last."""
-    links = " · ".join(f"[{os.path.splitext(f)[1].lstrip('.') or 'file'}]({f})" for f in files)
+def index(directory, name, result, files, add=False):
+    """One line per name in index.md, the newest last. A check run again takes away the files it had; `add` keeps them."""
     label = " ".join(name.split()).replace("|", "\\|")
     with open(os.path.join(directory, "index.md"), "a+", encoding="utf-8") as fh:
         fcntl.flock(fh, fcntl.LOCK_EX)
         fh.seek(0)
-        rows = [line for line in fh.read().splitlines()[2:] if not line.startswith(f"| {label} |")]
+        rows, had = [], ""
+        for line in fh.read().splitlines()[2:]:
+            if line.startswith(f"| {label} |"):
+                had = line
+            else:
+                rows.append(line)
+        old_files = re.findall(r"\]\(([^)]+)\)", had.rpartition(" | ")[2])  # not from the name
+        if add and had:
+            result, files = had.split(" | ")[-2], list(dict.fromkeys(old_files + files))
+        for old in set(old_files) - set(files):
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(os.path.join(directory, old))
+        links = " · ".join(f"[{os.path.splitext(f)[1].lstrip('.') or 'file'}]({f})" for f in files)
         fh.truncate(0)
         fh.write("\n".join(["| What it proves | Result | Evidence |", "| --- | --- | --- |", *rows,
                             f"| {label} | {result} | {links} |"]) + "\n")
@@ -81,8 +99,10 @@ def run(command, log):
         sys.stderr.buffer.write(message)
         return 127 if isinstance(error, FileNotFoundError) else 126
 
+    ended = threading.Event()
+
     def copy():
-        while chunk := process.stdout.read1(65536):
+        while (chunk := process.stdout.read1(65536)) and not ended.is_set():
             log.write(chunk)
             log.flush()
             sys.stdout.buffer.write(chunk)
@@ -94,6 +114,7 @@ def run(command, log):
     except KeyboardInterrupt:
         code = process.wait() or 130
     copier.join(5)  # a server the command left running holds the pipe open: don't wait for it
+    ended.set()
     return 128 - code if code < 0 else code
 
 
@@ -173,7 +194,7 @@ def main():
             if os.path.realpath(path) != os.path.realpath(target):
                 shutil.copyfile(path, target)
             print(target)
-        index(directory, args[1], "added", kept)
+        index(directory, args[1], "added", kept, add=True)
         return 0
     video = args[:1] == ["--video"]
     name, command = (args[video:] or [""])[0], args[video + 1:]

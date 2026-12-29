@@ -138,8 +138,9 @@ def refuses_before_running_with_the_fix(base):
     for wrong in ("soon", "0", "\u00b2", "-5"):
         done, called = ask(base, path, "--timeout", wrong)
         assert done.returncode == 2 and called is None and "--timeout" in done.stderr, (wrong, done)
-    done, called = ask(base, path, "--with", "gemini")
-    assert done.returncode == 2 and called is None and "agy, codex, claude" in done.stderr, done
+    for wrong in ("gemini", ":opus"):
+        done, called = ask(base, path, "--with", wrong)
+        assert done.returncode == 2 and called is None and "agy, codex, claude" in done.stderr, (wrong, done)
 
 
 def asks_the_first_installed_reviewer_and_says_when_there_is_none(base):
@@ -149,6 +150,19 @@ def asks_the_first_installed_reviewer_and_says_when_there_is_none(base):
     assert done.returncode == 3 and called is None and "`codex` isn't on PATH" in done.stderr, done
     done, called = ask(base, stubs(os.path.join(base, "none"), clis=()))
     assert done.returncode == 3 and called is None and "no reviewer is installed" in done.stderr, done
+
+
+def prefers_another_provider_than_the_agent_asking(base):
+    path = stubs(base, clis=("codex", "claude"))
+    in_codex = {"CODEX_THREAD_ID": "t1", "CLAUDECODE": "1"}  # a Codex run started from Claude Code
+    done, called = ask(base, path, env=in_codex)
+    assert "asking claude" in done.stderr and "warning:" not in done.stderr, done.stderr
+    done, called = ask(base, path, env={"CLAUDECODE": "1"})
+    assert "asking codex" in done.stderr and "warning:" not in done.stderr, done.stderr
+    done, called = ask(base, path, env={**in_codex, "SECOND_OPINION": "codex"})
+    assert done.returncode == 0 and "warning: codex is the agent asking" in done.stderr, done.stderr
+    done, called = ask(base, stubs(os.path.join(base, "alone"), clis=("claude",)), env={"CLAUDECODE": "1"})
+    assert done.returncode == 0 and "warning: claude is the agent asking" in done.stderr, "the only one installed still answers"
 
 
 def reports_each_reviewer_failure_with_the_fix(base):
@@ -243,5 +257,6 @@ def a_killed_run_removes_the_prompt(base):
 
 
 kit_home.run([runs_each_reviewer_with_its_own_read_only_command, refuses_before_running_with_the_fix,
-              asks_the_first_installed_reviewer_and_says_when_there_is_none, reports_each_reviewer_failure_with_the_fix,
+              asks_the_first_installed_reviewer_and_says_when_there_is_none,
+              prefers_another_provider_than_the_agent_asking, reports_each_reviewer_failure_with_the_fix,
               a_timeout_kills_the_reviewers_process_group, a_killed_run_removes_the_prompt], "second-opinion")

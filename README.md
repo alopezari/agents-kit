@@ -71,7 +71,7 @@ Git ignores all of that but the instructions, so nothing about an employer or a 
 
 ## Add another agent
 
-A hook reads a JSON event on stdin and prints a JSON decision, in the format Claude Code and Codex share. An agent with that format needs one function in `adapters/install.py` and its entry in `HARNESSES`. One with another format also needs an adapter that translates its events.
+A hook reads a JSON event on stdin and prints a JSON decision, in the format Claude Code and Codex share. An agent with that format needs its function in `adapters/install.py`, an entry in `HARNESSES`, `EDITS` and `SHELLS`, and its paths in `uninstall()`. One with another format also needs an adapter that translates its events.
 
 ## Tests
 

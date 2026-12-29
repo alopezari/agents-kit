@@ -155,7 +155,7 @@ TAMPER_QUESTIONS = {
     "loosened": ("Assertion loosened in {path}", "Assertions loosened in {path}",
                  "Say why the looser check is enough, or put the strict one back."),
     "changed": ("Expected value changed in {path} while the branch also changes code", "Expected values changed in "
-                "{path} while the branch also changes code", "Confirm the spec asks for the new value, or put the old one back."),
+                "{path} while the branch also changes code", "Confirm the request asks for the new value, or put the old one back."),
 }
 
 

@@ -7,7 +7,7 @@ description: Review a change from several angles before a person reads it - solu
 
 Find what a demanding colleague would find, before they have to.
 
-**Read** the goal (`goal.md` in `~/.agents/bin/evidence --dir`, or the request), your notes on the repository (`~/.agents/repos/<repo>/review.md` or `notes.md`, when there are any), and the whole diff from where the branch left its base, uncommitted and new files included.
+**Read** the goal (`goal.md` in `~/.agents/bin/evidence --dir`, or the request), your notes on the repository (`~/.agents/repos/<repo>/review.md` or `notes.md`, when there are any), and the whole diff from where the branch left its base, uncommitted and new files included (`python3 ~/.agents/hooks/git_base.py` prints that commit).
 
 ## The angles
 
@@ -34,8 +34,8 @@ Then have another model attack the whole change. It runs no commands, so give it
 
 ```bash
 { echo "Review this change as an adversary: find where it breaks, what it misses and where the approach itself is wrong. For each finding give the file and line, what goes wrong and how to reproduce it. No praise, no style notes."
-  echo "## Goal"; cat goal.md
-  echo "## Diff"; git diff "$(git merge-base HEAD origin/HEAD)"
+  echo "## Goal"; cat "$(~/.agents/bin/evidence --dir)/goal.md"
+  echo "## Diff"; git diff "$(python3 ~/.agents/hooks/git_base.py)"
   echo "## Files around it"; cat path/to/what/the/diff/relies/on; } | ~/.agents/bin/second-opinion
 ```
 

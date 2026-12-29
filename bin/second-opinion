@@ -4,7 +4,7 @@
   second-opinion [--with <cli>[:<model>[:<effort>]]] [--timeout <seconds>] < prompt
 
 <cli> is agy (Antigravity), codex or claude; $SECOND_OPINION names the usual one. With neither, the first installed one
-in that order answers. The reviewer runs no commands, so the prompt holds everything it needs.
+in that order answers, the agent this runs in last. The reviewer runs no commands, so the prompt holds everything it needs.
 
 Exits 0 with the answer; 2 on a usage error or an empty prompt; 3 when none is installed; 1 on anything else (signed
 out, the timeout, no answer), with the fix on stderr.
@@ -146,11 +146,17 @@ def review(cli, model, effort, prompt, timeout):
             shutil.rmtree(folder, ignore_errors=True)
 
 
+def own_cli():
+    """The CLI of the agent this runs in, as far as its environment tells."""
+    # Codex before Claude Code: a Codex run started from Claude Code inherits CLAUDECODE.
+    return "codex" if os.environ.get("CODEX_THREAD_ID") else "claude" if os.environ.get("CLAUDECODE") else None
+
+
 def chosen(named):
     """(cli, model, effort) of the reviewer to ask."""
     cli, _, rest = named.partition(":")
-    if not cli:
-        cli = next((name for name in CLIS if shutil.which(name)), None)
+    if not named:
+        cli = next((name for name in sorted(CLIS, key=lambda name: name == own_cli()) if shutil.which(name)), None)
         if not cli:
             fail(f"no reviewer is installed ({', '.join(CLIS)}): carry on without it and say so.", NOT_INSTALLED)
     elif cli not in CLIS:
@@ -175,6 +181,8 @@ def main():
         fail("nothing on stdin: pipe the prompt in, as `... | ~/.agents/bin/second-opinion`.", 2)
     cli, model, effort = chosen(args.reviewer)
     print(f"second-opinion: asking {cli} ({model})", file=sys.stderr)
+    if cli == own_cli():
+        print(f"warning: {cli} is the agent asking, so this isn't another provider's opinion", file=sys.stderr)
     for sig in (signal.SIGTERM, signal.SIGHUP):  # through review()'s cleanup: the prompt and the reviewer go too
         signal.signal(sig, lambda signum, frame: sys.exit(128 + signum))
     started = time.monotonic()

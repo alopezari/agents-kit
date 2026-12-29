@@ -60,7 +60,7 @@ The mistakes reviewers catch most:
 - Tell me the scope, the profile and the budget before starting: profile `quick` and at most 20 agents unless I say otherwise. Ask before spending more, and call an unfinished audit incomplete.
 - Read the code, don't run it, unless I approve a sandbox. Note where a secret is, never its value, and never open a public issue about a finding.
 
-Third-party skills are pinned to a commit I reviewed: never update them on your own.
+Never update a third-party skill on your own: I review each version first.
 
 ## Talking to me
 

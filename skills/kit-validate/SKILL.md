@@ -23,7 +23,7 @@ It all lands in one folder per branch, with an `index.md` that lists it (`~/.age
 
 Keep secrets and personal data out of what you record.
 
-**When a check fails,** find the cause before changing anything. Fix the code, not the test, and run the check again under the same name, so the evidence is the final code's.
+**When a check fails,** find the cause before changing anything. Fix the code, not the test, and run the check again under the same name, so the evidence is the final code's. `--add` keeps what the name already had, for a log and a screenshot of the same thing.
 
 **What you can't run** (no access, no environment, production only) is not a pass. Say so, and write the steps for the user: the command or the clicks, with real values, and what they should see.
 

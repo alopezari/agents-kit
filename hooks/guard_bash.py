@@ -33,6 +33,7 @@ import design_files  # noqa: E402
 # exponentially on a long env line and runs past the hook's timeout.
 ASSIGNMENT = r"""\w+=(?:"[^"]*"|'[^']*'|[^\s"';&|])*\s+"""
 PREFIXES = (r"(?:" + ASSIGNMENT + r"|command\s+(?:-p\s+|--\s+)*|nohup\s+(?:--\s+)?"
+            r"|caffeinate\s+(?:-[dimsu]*[tw](?:\s+\S+|\S+)\s+|-[dimsu]+\s+)*"
             r"|exec\s+(?:-a(?:\s+\S+|\S+)\s+|-[cl]+\s+|--\s+)*"
             r"|time\s+(?:-[fo](?:\s+\S+|\S+)\s+|--(?:output|format)(?:=|\s+)\S+\s+|-[pva]+\s+|--(?:portability|verbose|append)\s+|--\s+)*"
             r"|env\s+(?:-[i0v]*[uCS](?:\s+\S+|\S+)\s+|--(?:unset|chdir|split-string)(?:=|\s+)\S+\s+|-[i0v]+\s+"
@@ -150,7 +151,7 @@ def touches_approvals(command, cwd, runs=False):
             redirected, read_from = ">" in word, "<" in word and ">" not in word
             continue
         if program is None and not redirected and not read_from and not re.fullmatch(r"\w+=.*", word) \
-                and word not in ("command", "builtin", "env", "time", "nohup", "exec"):
+                and word not in ("command", "builtin", "env", "time", "nohup", "caffeinate", "exec"):
             program = os.path.basename(word)
         code = [w for w in words[max(0, i - 2):i] if w != "--"][-1:]
         runs_word = (code and re.fullmatch(r"-\w*[ce]|--eval|eval", code[0])) or "$(" in word or "`" in word
@@ -761,7 +762,7 @@ REMOTE_RUNNERS = {"ssh", "docker", "podman", "kubectl", "vagrant", "ansible"}
 PROCESS_QUOTE = re.compile(r"(?:%x|\bqx\s*)(?:\(([^)]*)\)|\{([^}]*)\}|\[([^\]]*)\]|([/|])(.*?)\4)|`([^`]*)`")
 # Wrappers that run the rest of their words, with their options that take a value (`env -u NAME`, `exec -a NAME`).
 # PREFIXES reads the same wrappers for the regex rules: keep the two in step.
-WRAPPER_VALUE_OPTIONS = {"env": "uCS", "time": "fo", "exec": "a", "command": "", "nohup": ""}
+WRAPPER_VALUE_OPTIONS = {"env": "uCS", "time": "fo", "exec": "a", "command": "", "nohup": "", "caffeinate": "tw"}
 WRAPPER_LONG_VALUE_OPTIONS = ("--unset", "--chdir", "--split-string", "--output", "--format")
 
 
@@ -1132,7 +1133,7 @@ READERS = {"cat", "head", "tail", "less", "grep", "rg", "ls", "stat", "test", "[
 READ_ONLY_IMPECCABLE = {"context", "detect", "doctor", "help", "version", "live-status"}
 IMPECCABLE_FLAGS_ONLY = {"--help", "-h", "--schema", "--version"}
 # What can stand before the program a segment runs: shell keywords, wrappers, runners, their flags, VAR=value.
-LEADING = re.compile(r"-\S*|\w+=\S*|if|then|else|elif|do|while|until|\{|!|time|env|\S*/env|command|exec|nohup|"
+LEADING = re.compile(r"-\S*|\w+=\S*|if|then|else|elif|do|while|until|\{|!|time|env|\S*/env|command|exec|nohup|caffeinate|"
                      r"npx|bunx|pnpm|dlx|yarn|npm|sudo")
 # Quotes split words too: `sh -c 'touch PRODUCT.md'` names PRODUCT.md, and a path with spaces is rare here.
 WORD = re.compile(r"[^\s\"'<>;&|()]+")
@@ -2330,13 +2331,15 @@ def impeccable_run(rest, folder, session):
 
 # `evidence [--video] <name> <command…>` runs the rest of its line. A one-character lookbehind, with its path cut in
 # Python: a path pattern tried after every separator was quadratic on a long line.
-EVIDENCE_RUNNER = re.compile(r"(?<![^\s;&|(`/])evidence(?:\s+--video)?\s+"
-                             r"(?P<name>'[^']*'|\"(?:[^\"\\]|\\.)*\"|[^\s'\"\\;&|()<>-][^\s'\"\\;&|()<>]*)\s+")
+GAP = r"(?:\s|\\\n)+"
+EVIDENCE_RUNNER = re.compile(rf"(?<![^\s;&|(`/])evidence['\"]?{GAP}(?:--video{GAP})?(?!-)"
+                             rf"(?P<name>(?:'[^']*'|\"(?:[^\"\\]|\\.)*\"|\\.|[^\s'\"\\;&|()<>])+){GAP}")
 
 
 def without_evidence_runner(command):
     """The command as the shell runs it once bin/evidence steps aside: the checks that look for a command at the start
-    of one must see it there."""
+    of one must see it there. `evidence` may be an argument here (`rm -rf evidence /etc`), so judge the command as it
+    was written too."""
     kept, last = [], 0
     for match in EVIDENCE_RUNNER.finditer(command):
         start = match.start()
@@ -2348,6 +2351,28 @@ def without_evidence_runner(command):
             kept.append(f": {match.group('name')}; ")
         last = match.end()
     return "".join(kept) + command[last:]
+
+
+def why_blocked(command, cwd, session):
+    """The reason to stop the command, or None."""
+    reason = dangerous_rm(command, cwd) or impeccable_files(command, cwd, session) or touches_approvals(command, cwd)
+    if reason:
+        return reason
+    code = code_text(command)
+    action_approved = None
+    for pattern, why in RULES:
+        # A SQL client or driver runs the quoted statements and scripts every other rule reads as text.
+        if not re.search(pattern, command if pattern == DATABASE_DESTROY and SQL_USED.search(without_prose(command)) else code):
+            continue
+        if pattern == DATABASE_DESTROY and approved_database_grants(command, session):
+            continue
+        if pattern in (MERGE, PROTECTED_PUSH):
+            if action_approved is None:  # both rules can match one command; git runs once
+                action_approved = approved_action_grants(command, session, cwd)
+            if action_approved:
+                continue
+        return why if re.search(pattern, bare_code(command)) else f"{why} {TEXT_HINT}"
+    return None
 
 
 def main():
@@ -2362,28 +2387,11 @@ def main():
         command = " ".join(command)
     if not command:
         return 0
-    command = without_evidence_runner(command)
-    cwd = payload.get("cwd") or ""
-    action_approved = None
+    reason = None
     try:
-        cwd = os.path.realpath(cwd or os.getcwd())  # getcwd raises when the directory was deleted
-        reason = (dangerous_rm(command, cwd) or impeccable_files(command, cwd, payload.get("session_id"))
-                  or touches_approvals(command, cwd))
-        if not reason:
-            code = code_text(command)
-            for pattern, why in RULES:
-                # A SQL client or driver runs the quoted statements and scripts every other rule reads as text.
-                if re.search(pattern, command if pattern == DATABASE_DESTROY and SQL_USED.search(without_prose(command)) else code):
-                    if pattern == DATABASE_DESTROY:
-                        if approved_database_grants(command, payload.get("session_id")):
-                            continue
-                    if pattern in (MERGE, PROTECTED_PUSH):
-                        if action_approved is None:  # both rules can match one command; git runs once
-                            action_approved = approved_action_grants(command, payload.get("session_id"), cwd)
-                        if action_approved:
-                            continue
-                    reason = why if re.search(pattern, bare_code(command)) else f"{why} {TEXT_HINT}"
-                    break
+        cwd = os.path.realpath(payload.get("cwd") or os.getcwd())  # getcwd raises when the directory was deleted
+        for form in dict.fromkeys([command, without_evidence_runner(command)]):
+            reason = reason or why_blocked(form, cwd, payload.get("session_id"))
     except Exception as error:  # every harness lets a command through when its hook crashes or times out
         reason = (f"The guard failed ({type(error).__name__}: {error}), so it can't tell whether this command is safe. "
                   "Say so when you report it.")

@@ -3,12 +3,12 @@
 Use `agent-browser` from the shell (`agent-browser skills get core` explains it). Any other browser tool will do when it can't: what matters is the recording.
 
 ```bash
-dir=$(~/.agents/bin/evidence --dir); b="agent-browser --session coupon"
-$b open http://localhost:3000/cart && $b wait '#coupon'
-$b record start "$dir/expired-coupon.webm" --cursor
-$b fill '#coupon' EXPIRED && $b click '#apply' && $b wait '.notice-error'
-$b screenshot "$dir/expired-coupon.png"
-$b record stop && $b close
+dir=$(mktemp -d); b() { agent-browser --session coupon "$@"; }
+b open http://localhost:3000/cart && b wait '#coupon'
+b record start "$dir/expired-coupon.webm" --cursor
+b fill '#coupon' EXPIRED && b click '#apply' && b wait '.notice-error'
+b screenshot "$dir/expired-coupon.png"
+b record stop && b close
 ~/.agents/bin/evidence --add "an expired coupon shows an error" "$dir/expired-coupon.webm" "$dir/expired-coupon.png"
 ```
 

@@ -51,7 +51,7 @@ def a_check_leaves_its_log_and_a_line_in_the_index_and_keeps_its_exit_code(base)
     missing = evidence(base, "Not there", "no-such-program")
     assert missing.returncode == 127 and "No such file" in read(base, "not-there.txt"), missing
     rows = read(base, "index.md").splitlines()[2:]
-    assert rows == ["| Adds two numbers | passed | [txt](adds-two-numbers.txt) |", r"| Refuses a \| b | exit 7 | [txt](refuses-a-b.txt) |",
+    assert rows == ["| Adds two numbers | passed | [txt](adds-two-numbers.txt) |", r"| Refuses a \| b | exit 7 | [txt](refuses-a-b-13277d.txt) |",
                     "| Dies | exit 143 | [txt](dies.txt) |", "| Not there | exit 127 | [txt](not-there.txt) |"], rows
 
 
@@ -65,6 +65,27 @@ def running_a_name_again_replaces_what_it_left(base):
     assert "second" in log and "first" not in log, log
     assert index.count("| Works |") == 1 and "| Works | passed | [txt](works.txt) |" in index and "| Another |" in index, index
     assert not os.path.exists(os.path.join(base, "ev", "works.webm")), "the first run's video isn't the second's"
+
+
+def names_that_differ_only_in_signs_keep_a_log_each(base):
+    for name in ("total > 1", "total < 1", "x" * 90 + "a", "x" * 90 + "b"):
+        evidence(base, name, "echo", "said " + name)
+    logs = [read(base, name) for name in os.listdir(os.path.join(base, "ev")) if name.endswith(".txt")]
+    assert len(logs) == 4 and read(base, "index.md").count("| passed |") == 4, logs
+
+
+def a_file_added_to_a_check_joins_its_line_until_the_check_runs_again(base):
+    with open(os.path.join(base, "shot.png"), "w") as fh:
+        fh.write("shot")
+    evidence(base, "Pays", "sh", "-c", "exit 3")
+    evidence(base, "--add", "Pays", "shot.png")
+    assert "| Pays | exit 3 | [txt](pays.txt) · [png](pays.png) |" in read(base, "index.md"), read(base, "index.md")
+    evidence(base, "Pays", "true")
+    assert "| Pays | passed | [txt](pays.txt) |" in read(base, "index.md"), read(base, "index.md")
+    assert not os.path.exists(os.path.join(base, "ev", "pays.png")), "a picture of the failed run isn't evidence of this one"
+    for _ in range(2):
+        evidence(base, "Links to [the total](pays.txt)", "true")
+    assert "# Pays" in read(base, "pays.txt"), "a link in the name isn't a file of the check"
 
 
 def a_check_gets_no_input_and_never_waits_for_what_it_leaves_running(base):
@@ -103,7 +124,7 @@ def without_a_folder_named_it_uses_the_repository_and_branch(base):
 
 def the_video_replays_the_log_and_is_never_uploaded(base):
     path = with_vhs(base)
-    done = evidence(base, "--video", "Lists items", "sh", "-c", r"printf 'ok one\n\033[2Jbar\rdone\nFAIL two\n'; exit 3", PATH=path, VHS_PUBLISH="true")
+    done = evidence(base, "--video", "Lists items", "sh", "-c", r"printf 'ok one\n\033[2Jbar\rdone\n\033[1;31mFAIL\033[0m two\n'; exit 3", PATH=path, VHS_PUBLISH="true")
     assert done.returncode == 3 and "| Lists items | exit 3 | [txt](lists-items.txt) · [webm](lists-items.webm) |" in read(base, "index.md"), done
     with open(os.path.join(base, "seen.lines")) as fh:
         lines = fh.read()
@@ -144,6 +165,7 @@ def real_vhs_makes_a_video(base):
 
 
 kit_home.run([a_check_leaves_its_log_and_a_line_in_the_index_and_keeps_its_exit_code, running_a_name_again_replaces_what_it_left,
+              names_that_differ_only_in_signs_keep_a_log_each, a_file_added_to_a_check_joins_its_line_until_the_check_runs_again,
               a_check_gets_no_input_and_never_waits_for_what_it_leaves_running, files_made_elsewhere_are_kept,
               a_call_it_cannot_understand_runs_nothing, without_a_folder_named_it_uses_the_repository_and_branch,
               the_video_replays_the_log_and_is_never_uploaded, a_check_with_no_video_still_counts_and_says_why,

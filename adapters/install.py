@@ -114,7 +114,7 @@ def link_skills(folder):
         skill = os.path.dirname(skill)
         link(skill, os.path.join(folder, os.path.basename(skill)))
     for path in glob.glob(f"{folder}/*"):  # glob lists a broken link too
-        if not os.path.exists(path):
+        if not os.path.isfile(f"{path}/SKILL.md"):  # a removed skill's folder stays when it holds an untracked file
             unlink(path, "that skill is gone")
 
 
@@ -130,7 +130,9 @@ def read_settings(path):
         for groups in settings.get("hooks", {}).values():
             for group in groups:
                 for hook in group.get("hooks", []):
-                    hook.get("command")
+                    (hook.get("command") or "").strip
+        (settings.get("enabledPlugins") or {}).keys
+        ((settings.get("statusLine") or {}).get("command") or "").strip
         return settings
     except (OSError, ValueError, AttributeError, TypeError) as error:
         warn(f"{path} can't be read ({error}), so its hooks and settings were left alone: fix it and run this again")
@@ -207,16 +209,6 @@ def claude():
     link_skills(f"{folder}/skills")
     path = f"{folder}/settings.json"
     settings = read_settings(path)
-    if settings and "kit@agents-kit" in settings.get("enabledPlugins", {}):
-        if doctor:
-            warn("the kit's old plugin is still installed")
-        else:  # before the settings are saved: claude edits the same file
-            done = run("claude", "plugin", "marketplace", "remove", "agents-kit")
-            if done and done.returncode == 0:
-                fixed("removed the kit's old plugin")
-            else:
-                warn("couldn't remove the kit's old plugin: run `claude plugin marketplace remove agents-kit`")
-            settings = read_settings(path)
     if settings is None:
         return
     changes = set_hooks(settings, hooks_for("claude"))
@@ -240,10 +232,12 @@ def codex():
     settings = read_settings(path)
     if settings is None:
         return
-    save_settings(path, settings, set_hooks(settings, hooks_for("codex")))
+    changes = set_hooks(settings, hooks_for("codex"))
+    save_settings(path, settings, changes)
     if not shutil.which("codex"):
         return
-    # Codex skips the hooks nobody approved without a word. It keys the approval by the hook's position.
+    # Codex skips the hooks nobody approved without a word. It keys the approval by the hook's position, which moves
+    # when a hook before it goes.
     try:
         with open(f"{folder}/config.toml", encoding="utf-8") as fh:
             config = fh.read()
@@ -253,7 +247,7 @@ def codex():
         warn(f"hooks are turned off in {folder}/config.toml, so no guard runs in Codex")
     for event, groups in settings.get("hooks", {}).items():
         event = re.sub(r"(?<=[a-z])(?=[A-Z])", "_", event).lower()
-        if any(KIT_HOOK.fullmatch(hook.get("command") or "") and f'hooks.json:{event}:{i}:{j}"]' not in config
+        if changes or any(KIT_HOOK.fullmatch(hook.get("command") or "") and f'hooks.json:{event}:{i}:{j}"]' not in config
                for i, group in enumerate(groups) for j, hook in enumerate(group.get("hooks", []))):
             return warn("Codex skips the kit's hooks until you approve them: open Codex and do it")
 
@@ -346,14 +340,22 @@ def older_versions():
         old, new = sorted(glob.glob(f"{KIT}/profiles/*/{name}")), f"{KIT}/local/{name}"
         if not old or os.path.exists(new):
             continue
-        if doctor:
-            warn(f"{old[0]} now goes in {new}")
+        if doctor or len(old) > 1:
+            warn(f"{' and '.join(old)} now {'go' if len(old) > 1 else 'goes'} in {new}: the hooks read only that one")
         else:
             os.makedirs(os.path.dirname(new), exist_ok=True)
             shutil.copyfile(old[0], new)
             fixed(f"{old[0]} copied to {new}")
-    if os.environ.get("AGENTS_SKIP_LAUNCHD"):  # jobs are the user's, whatever HOME says: a test must not touch them
-        return
+    settings = read_settings(f"{HOME}/.claude/settings.json") or {}
+    if "kit@agents-kit" in (settings.get("enabledPlugins") or {}):
+        if doctor:
+            warn("the kit's old Claude Code plugin is still installed")
+        else:
+            done = run("claude", "plugin", "marketplace", "remove", "agents-kit")
+            if done and done.returncode == 0:
+                fixed("removed the kit's old Claude Code plugin")
+            else:
+                warn("couldn't remove the kit's old plugin: run `claude plugin marketplace remove agents-kit`")
     for job in OLD_JOBS:
         label = f"com.{os.environ.get('USER') or os.path.basename(HOME)}.{job}"
         path = f"{HOME}/Library/LaunchAgents/{label}.plist"
@@ -363,11 +365,16 @@ def older_versions():
             warn(f"the old scheduled job {label} is still there")
         else:
             run("launchctl", "bootout", f"gui/{os.getuid()}/{label}")  # fails when it isn't loaded
+            loaded = run("launchctl", "list", label)
+            if not loaded or loaded.returncode == 0:
+                warn(f"couldn't stop the old scheduled job {label}: run `launchctl bootout gui/$(id -u)/{label}`, then this again")
+                continue
             back_up(path, move=True)
             fixed(f"removed the old scheduled job {label}")
 
 
 def uninstall():
+    older_versions()
     for path in [f"{HOME}/.claude/CLAUDE.md", f"{HOME}/.codex/AGENTS.md", *(f"{HOME}/{old}" for old in OLD_LINKS),
                  *glob.glob(f"{HOME}/.claude/skills/*"), *glob.glob(f"{HOME}/.codex/skills/*")]:
         unlink(path, "the kit's")
@@ -380,7 +387,8 @@ def uninstall():
             del settings["statusLine"]
             changes.append("removed the status line")
         save_settings(path, settings, changes)
-    print("The kit is still in ~/.agents. Programs installed with Homebrew and the settings it filled in stay too.")
+    if not doctor:
+        print("The kit is still in ~/.agents. Programs installed with Homebrew and the settings it filled in stay too.")
 
 
 def main():

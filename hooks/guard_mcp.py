@@ -46,17 +46,18 @@ BROWSER_MCP = re.compile(r"^mcp__(playwright|chrome-devtools|claude-in-chrome)[\
 DIRECT_OBJECTS = {}
 GATEWAYS = []  # MCP tools that reach several services through one generic "execute" tool
 LOAD_ERROR = None  # local rules that didn't load: main() denies every call, and each importer decides for itself
-if os.path.lexists(LOCAL_RULES):  # a dangling link is a broken file, not an absent one
-    try:
-        with open(LOCAL_RULES) as fh:
-            rules = json.load(fh)
-        DIRECT_WRITE.update({server: re.compile(rx) for server, rx in rules.get("direct", {}).items()})
-        DIRECT_OBJECTS.update(rules.get("direct_objects", {}))
-        for gateway in rules.get("gateways", []):  # checked here, so a broken one is a LOAD_ERROR, not a crash on a call
-            re.compile(gateway["tool"])
-            gateway["service_field"], gateway["operation_fields"], gateway["writes"].items()
-        GATEWAYS += rules.get("gateways", [])
-    except Exception as error:
+try:
+    with open(LOCAL_RULES) as fh:
+        rules = json.load(fh)
+    DIRECT_WRITE.update({server: re.compile(rx) for server, rx in rules.get("direct", {}).items()})
+    DIRECT_OBJECTS.update(rules.get("direct_objects", {}))
+    for gateway in rules.get("gateways", []):  # checked here, so a broken one is a LOAD_ERROR, not a crash on a call
+        re.compile(gateway["tool"])
+        gateway["service_field"], gateway["operation_fields"], gateway["writes"].items()
+    GATEWAYS += rules.get("gateways", [])
+except Exception as error:
+    # No file is no rules; a dangling link, to the file or to its folder, is a broken file.
+    if not isinstance(error, FileNotFoundError) or os.path.islink(LOCAL_RULES) or os.path.islink(LOCAL) and not os.path.exists(LOCAL):
         LOAD_ERROR = f"{LOCAL_RULES}: {type(error).__name__}: {error}"
 
 

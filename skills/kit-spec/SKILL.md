@@ -16,7 +16,7 @@ The most expensive mistake is building the wrong thing well. Spend a few minutes
 - What happens when it fails, when there is nothing to show, when it runs twice?
 - What will this change not do?
 
-**Write it down** for anything that isn't small, in free text and under a page: the goal, how you'll know it's done, the assumptions you made, and what stays out. Save it as `goal.md` in the evidence folder (`~/.agents/bin/evidence --dir`), where the review reads it. Update it when the work teaches you something.
+**Write it down** for anything that isn't small, in free text and under a page: the goal, how you'll know it's done, the assumptions you made, and what stays out. Save it as `goal.md` in the evidence folder (`~/.agents/bin/evidence --dir`), where the review reads it. There is one folder per branch, so be on the change's branch first. Update it when the work teaches you something.
 
 **Questions.** With the user there, ask only what changes the work, with a recommendation. Working alone, choose the most reasonable option that can be undone and write it as an assumption.
 

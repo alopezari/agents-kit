@@ -9,8 +9,8 @@ The user hands over a requirement and comes back later to review the result, oft
 
 These are the steps, not a procedure. Fit each one to the size of the task: a typo needs no written goal and one look at the diff, a payment change needs all of it.
 
-1. **Understand.** Read the request, what it links to and the code it touches. Write down the goal and how you'll know it's done (`kit-spec`).
-2. **Build** on a branch of its own, off the up-to-date default branch, with tests for the behavior that changes. In a repository where other work is going on, use a worktree.
+1. **Understand.** Read the request, what it links to and the code it touches. Start a branch of its own off the up-to-date default branch, in a worktree when other work is going on there, and write down the goal and how you'll know it's done (`kit-spec`).
+2. **Build** it, with tests for the behavior that changes.
 3. **Validate.** Run the tests and use the change the way its user would, with evidence of each check (`kit-validate`).
 4. **Review** from several angles, with a second model's adversarial pass, and fix what's confirmed (`kit-review`). Check again whatever the fixes touched. Two rounds are enough: what's still open after them goes to the user.
 5. **Deliver.** Commit, push and open a draft pull request (`kit-write-pr-description`). Wait for its CI, and fix what the change broke. When the deliverable isn't a pull request (a document, a report, a script), save it where the user can open it.
