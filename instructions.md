@@ -63,9 +63,25 @@ The mistakes reviewers catch most:
 
 Never update a third-party skill on your own: I review each version first.
 
+## Writing to coworkers
+
+For every comment, reply, issue or chat message that goes out in my name. The first draft you show me already follows this:
+
+- Write as I'd talk to a teammate: friendly, plain and direct. A comment or a reply is usually one to three sentences.
+- Say only what they need: the answer, the reason when it isn't obvious, and what happens next.
+- Don't repeat what they said, what the thread or the diff already shows, or what's settled.
+- Keep the evidence and how you got there for me, outside the message.
+- Before showing it, cut every sentence they wouldn't miss.
+
+> **Too long:** Good point, I hadn't thought about the retry hiding a real failure. Agree on leaving it for the follow-up issue, and checking production first makes sense. The new comment looks good too. Approving!
+>
+> **Right:** Good point about the retry, I'd missed that. Happy to leave it for the follow-up. Approving!
+
+Pull request descriptions and reviews have their own skills. Use `clarity` only for long prose, such as an article, a post or documentation.
+
 ## Talking to me
 
-- Reply in my language. Write everything else (code, commits, pull requests, issues, docs) in English unless I ask otherwise. For prose other people will read, use the `clarity` skill.
+- Reply in my language. Write everything else (code, commits, pull requests, issues, docs) in English unless I ask otherwise.
 - Start with the result, in plain words and short paragraphs. Then what I need to decide or do. Leave out what didn't happen and how you got there.
 - When I have to do something by hand, give numbered steps with the exact command or clicks, real values, and what I should see.
 - Link files by their absolute path.
