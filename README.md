@@ -60,10 +60,10 @@ These commands do the parts a model can't:
 While it's on, your Mac looks on GitHub every two minutes. When someone asks you to review a pull request, Claude Code reviews and tests it with `kit-review` and `kit-validate`, in a clone of its own, and one short comment goes on the pull request, signed as your agent's. How it reviews and what the comment is like are in [requested.md](skills/kit-review/requested.md).
 
 - It never approves or requests changes: you stay as the pending reviewer.
-- Being asked again gets a new review. A pull request where you commented after being asked gets none.
+- To get a new review after changes, the author removes you as a reviewer and adds you again. A pull request where you commented after being asked gets none.
 - Only requests on github.com made to you count, not those to your teams.
-- The agent can't write to GitHub or reach your Slack or mail. When the author is from outside the repository, it reads the code and never runs it.
-- A review that fails is tried three times. After that you get a notification, and `status` says why. Each review's evidence is in `~/.agents/evidence/<repository>/pr-<number>-<commit>/`.
+- The agent is kept from writing to GitHub, and has no access to your Slack or mail. When the author is from outside the repository, it reads the code and never runs it.
+- A review that fails is tried three times, and `status` says why it failed. Each review's evidence is in `~/.agents/evidence/<repository>/pr-<number>-<commit>/`.
 
 To review one now, `~/.agents/bin/review-requests review <url>` prints the comment, and `--post` leaves it there.
 

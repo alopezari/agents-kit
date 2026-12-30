@@ -4,7 +4,7 @@
 
 **Review it** with `~/.agents/skills/kit-review/SKILL.md`. The goal is what the description, its linked issues and the discussion say, so read what others already said and don't repeat it. Read the repository's own `AGENTS.md`, `CLAUDE.md` or contributing guide too. Check every finding yourself before it goes in the comment: a wrong one costs a coworker their time and the user their credit.
 
-**Test it** with `~/.agents/skills/kit-validate/SKILL.md`: what the description promises, the ways it could go wrong, its own testing instructions, and the repository's tests around the change. `~/.agents/repos/<repo>/notes.md` says how to run things here. When a test fails, find out whether it also fails on the base branch. Install what's missing inside the checkout, and wait for everything you start: nothing runs after you answer.
+**Test it** with `~/.agents/skills/kit-validate/SKILL.md`: what the description promises, the ways it could go wrong, its own testing instructions, and the repository's tests around the change. `~/.agents/repos/<repo>/notes.md` says how to run things here. When a test fails, find out whether it also fails on the base branch. Install what's missing inside the checkout, and stop every server or process you start before you answer: it would keep running.
 
 **Leave everything else alone.** You are here to look, not to change anything:
 

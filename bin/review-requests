@@ -8,7 +8,7 @@
                            review one now and print the comment; --post leaves it on the pull request
 
 Only github.com, and only requests made to you, not to your teams. The agent is Claude Code; it follows
-skills/kit-review/requested.md and can't write to GitHub: this script posts the comment. It never approves, so your own
+skills/kit-review/requested.md and is kept from writing to GitHub: this script posts the comment. It never approves, so your own
 review stays pending, and it leaves alone a pull request where you commented after being asked. Someone from outside the
 repository gets a review that reads the code and never runs it. The evidence of each review is in
 ~/.agents/evidence/<repository>/pr-<number>-<commit>/.
@@ -40,13 +40,11 @@ JOB = f"gui/{os.getuid()}/{LABEL}"
 EVERY = 120
 AGENT_TIMEOUT = 90 * 60
 TRIES, RETRY_AFTER = 3, 30 * 60
-KEPT = 50  # reviews remembered in STATE
 TRUSTED = ("OWNER", "MEMBER", "COLLABORATOR")
 COMMENT_MAX = 2500
-ANSWERED = "not posted: you had already commented"
 SCHEMA = {"type": "object", "properties": {"comment": {"type": "string"}}, "required": ["comment"]}
 EMOJI = re.compile(r"[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B50\u2B55\uFE0F]|(?<![\w:]):[a-z_]+:(?!\w)")
-LOCAL_PATH = re.compile(rf"{re.escape(os.path.expanduser('~'))}\b|/private/tmp/|/var/folders/|\.agents/|\.cache/agents-kit")
+LOCAL_PATH = re.compile(rf"{re.escape(os.path.expanduser('~'))}\b|/private/tmp/|/var/folders/|~/\.agents/|\.cache/agents-kit")
 
 PULL_REQUEST = """fragment Fields on PullRequest {
   url number title body state authorAssociation baseRefName author { login }
@@ -59,7 +57,9 @@ PULL_REQUEST = """fragment Fields on PullRequest {
 WAITING = PULL_REQUEST + """ query { viewer { login name }
   search(type: ISSUE, first: 50, query: "is:pr is:open archived:false user-review-requested:@me sort:created-desc") {
     nodes { ...Fields } } }"""
-ONE = PULL_REQUEST + " query($url: URI!) { viewer { login name } resource(url: $url) { ...Fields } }"
+ONE = PULL_REQUEST + """ query($url: URI!) { viewer { login name }
+  resource(url: $url) { ...Fields ... on PullRequest { reviews(last: 50) { nodes {
+    body state author { login } comments(first: 50) { nodes { path line body author { login } } } } } } } }"""
 
 
 class Problem(Exception):
@@ -136,18 +136,26 @@ def check_out(pr):
     head = f"refs/remotes/origin/pr-{pr['number']}"
     git("fetch", "--quiet", "origin", f"+refs/heads/{pr['baseRefName']}:refs/remotes/origin/{pr['baseRefName']}",
         f"+refs/pull/{pr['number']}/head:{head}")
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(f"{folder}/.git/index.lock")  # left when the last review was cut short; only one runs at a time
     git("checkout", "--quiet", "--force", "--detach", head)
-    git("clean", "-ffdq")  # what git ignores stays: the dependencies installed for the last review
+    # What git ignores stays, as the dependencies installed for the last review. A review for an outsider needs none, and
+    # their text could ask for what is there.
+    git("clean", "-ffdq" if pr["authorAssociation"] in TRUSTED else "-ffdqx")
     return folder, git("rev-parse", "HEAD")
 
 
 def write_inputs(pr, folder, evidence):
     """What the reviewer reads first: it can't ask GitHub when the pull request isn't trusted."""
     os.makedirs(evidence, exist_ok=True)
-    discussion = "\n\n".join(f"{(c['author'] or {}).get('login', 'someone')}: {c['body']}" for c in pr["comments"]["nodes"])
+    said = [("", comment) for comment in pr["comments"]["nodes"]]
+    for one in pr["reviews"]["nodes"]:
+        said += [(f" ({one['state'].lower()})", one)] if one["body"] else []
+        said += [(f" on {comment['path']}:{comment['line'] or 'an older line'}", comment) for comment in one["comments"]["nodes"]]
+    discussion = "\n\n".join(f"{(it['author'] or {}).get('login', 'someone')}{where}: {it['body']}" for where, it in said)
     with open(f"{evidence}/pull-request.md", "w") as fh:
         fh.write(f"# {pr['title']}\n\n{pr['body']}\n\n## Comments\n\n{discussion or 'None.'}\n")
-    diff = run("git", "diff", f"origin/{pr['baseRefName']}...HEAD", cwd=folder, timeout=900)
+    diff = run("git", "diff", "--no-ext-diff", "--no-color", f"origin/{pr['baseRefName']}...HEAD", cwd=folder, timeout=900)
     with open(f"{evidence}/change.diff", "w") as fh:
         fh.write(diff)
 
@@ -181,7 +189,10 @@ def ask_agent(pr, folder, evidence, text, session=None):
         command = ["caffeinate", "-d", "-u", *command]  # with the display off, macOS slows the tests down
     # Started from another Claude Code session, it would take itself for a part of that one.
     env = {name: value for name, value in os.environ.items() if name == "CLAUDE_CONFIG_DIR" or not name.startswith("CLAUDE")}
-    env.update(EVIDENCE_DIR=evidence, AGENTS_READ_ONLY_GITHUB="1")  # hooks/guard_bash.py reads the second one
+    env.update(EVIDENCE_DIR=evidence, AGENTS_READ_ONLY_GITHUB="1",  # hooks/guard_bash.py reads the second one
+               # It answers again when a command in the background ends, and that answer would be the comment. So nothing
+               # goes there, and a long test gets the time it needs.
+               CLAUDE_CODE_DISABLE_BACKGROUND_TASKS="1", BASH_DEFAULT_TIMEOUT_MS="1800000", BASH_MAX_TIMEOUT_MS="3600000")
     agent = subprocess.Popen(command, cwd=folder, env=env, text=True, errors="replace", start_new_session=True,
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
@@ -189,7 +200,7 @@ def ask_agent(pr, folder, evidence, text, session=None):
     except subprocess.TimeoutExpired:
         raise Problem(f"the agent didn't finish in {AGENT_TIMEOUT // 60} minutes") from None
     finally:
-        process_group.stop_group(agent, 10)  # what it left running goes too
+        process_group.stop_group(agent, 10)
     try:
         answer = json.loads(out)
         return answer["structured_output"]["comment"].strip(), answer["session_id"]
@@ -203,8 +214,9 @@ def unfit(comment):
         return "it is empty"
     if len(comment) > COMMENT_MAX:
         return f"it is {len(comment)} characters long, and {COMMENT_MAX} is the most"
-    if EMOJI.search(comment):
-        return f"it has an emoji ({EMOJI.search(comment).group()})"
+    emoji = EMOJI.search(re.sub(r"`[^`]*`", "", comment))  # `:param:` is code
+    if emoji:
+        return f"it has an emoji ({emoji.group()})"
     if LOCAL_PATH.search(comment):
         return "it names a path of this machine"
     if json.loads(run("gitleaks", "stdin", "--no-banner", "--redact", "--report-format", "json", "--report-path", "-",
@@ -215,6 +227,7 @@ def unfit(comment):
 
 def review(pr):
     """The comment for the pull request, signed."""
+    started = time.time()
     folder, commit = check_out(pr)
     evidence = f"{KIT}/evidence/{pr['repository']['name']}/pr-{pr['number']}-{commit[:7]}"
     write_inputs(pr, folder, evidence)
@@ -224,8 +237,9 @@ def review(pr):
         comment, _ = ask_agent(pr, folder, evidence, f"The comment can't be posted: {problem}. Answer with it again, "
                                                      "with that fixed and the rest as it was.", session)
         problem = unfit(comment)
-    # The signature says "tested" only when a test left its evidence.
-    did = "Reviewed and tested" if os.path.exists(f"{evidence}/index.md") else "Reviewed"
+    # The signature says "tested" only when a test of this review left its evidence.
+    index = f"{evidence}/index.md"
+    did = "Reviewed and tested" if os.path.exists(index) and os.path.getmtime(index) >= started else "Reviewed"
     name = (pr["viewer"]["name"] or pr["viewer"]["login"]).split()[0]
     comment = f"{comment}\n\n_{did} by {name}'s agent, on {name}'s behalf, at {commit[:7]}._\n"
     with open(f"{evidence}/comment.md", "w") as fh:
@@ -250,8 +264,6 @@ def load():
 
 
 def save(state):
-    recent = sorted(state["reviews"].items(), key=lambda item: item[1]["asked"])[-KEPT:]
-    state["reviews"] = dict(recent)
     os.makedirs(os.path.dirname(STATE), exist_ok=True)
     with open(f"{STATE}.new", "w") as fh:
         json.dump(state, fh, indent=1)
@@ -277,17 +289,20 @@ def notify(text):
             "-e", "end run", text)
 
 
-def answer(pr):
+def answer(url, asked):
     """Review the pull request and post the comment. What became of it, in a line."""
-    comment = review(pr)
-    latest = fetch(pr["url"])  # a review takes a while
-    if latest["state"] != "OPEN" or not latest["asked"]:
-        return "not posted: the review wasn't needed any more"
-    if latest["asked"] != pr["asked"]:
-        return "not posted: they asked again meanwhile"  # the next look starts over, on what there is now
-    if latest["answered"]:
-        return ANSWERED
-    return f"posted {post(pr, comment)}"
+    comment = None
+    while True:  # looked at before the review and after it: both this one and those before it take a while
+        pr = fetch(url)
+        if pr["state"] != "OPEN" or not pr["asked"]:
+            return "not posted: the review wasn't needed any more"
+        if pr["asked"] != asked:
+            return "not posted: they asked again meanwhile"  # the next look starts over, on what there is now
+        if pr["answered"]:
+            return "not posted: you had already commented"
+        if comment:
+            return f"posted {post(pr, comment)}"
+        comment = review(pr)
 
 
 def check(since):
@@ -314,7 +329,7 @@ def check(since):
         entry.update(tries=entry["tries"] + 1, retry=time.time() + RETRY_AFTER, outcome="failed: it was cut short")
         save(state)
         try:
-            entry["outcome"] = ANSWERED if pr["answered"] else answer(pr)
+            entry["outcome"] = answer(pr["url"], pr["asked"])
         except Exception as error:  # noqa: BLE001 - one pull request doesn't keep the others waiting
             entry["outcome"] = f"failed: {error if isinstance(error, Problem) else f'{type(error).__name__}: {error}'}"
             entry["retry"] = time.time() + RETRY_AFTER
@@ -332,8 +347,9 @@ def loaded():
 
 def off():
     if loaded():
-        run("launchctl", "bootout", JOB)
-        deadline = time.monotonic() + 30  # it returns before the job, and a review it was doing, has ended
+        with contextlib.suppress(Problem):  # it fails, "in progress", while a review it was doing is ending
+            run("launchctl", "bootout", JOB)
+        deadline = time.monotonic() + 30
         while loaded():
             if time.monotonic() > deadline:
                 raise Problem(f"the job is still there: run `launchctl bootout {JOB}`")
@@ -357,7 +373,8 @@ def on():
     os.makedirs(os.path.dirname(PLIST), exist_ok=True)
     with open(PLIST, "wb") as fh:
         plistlib.dump({"Label": LABEL, "ProgramArguments": ["/usr/bin/env", "python3", f"{KIT}/bin/review-requests", "check", since],
-                       "EnvironmentVariables": {"PATH": os.environ["PATH"]},  # launchd's own has no Homebrew
+                       "EnvironmentVariables": {name: os.environ[name] for name in  # launchd's PATH has no Homebrew
+                                                ("PATH", "SECOND_OPINION", "CLAUDE_CONFIG_DIR") if name in os.environ},
                        "StartInterval": EVERY, "RunAtLoad": True, "ProcessType": "Interactive",
                        "StandardOutPath": log, "StandardErrorPath": log}, fh)
     run("launchctl", "bootstrap", f"gui/{os.getuid()}", PLIST)

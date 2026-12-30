@@ -956,11 +956,14 @@ def guard_only_reads_github_while_reviewing_for_a_coworker(base):
                           env={"AGENTS_READ_ONLY_GITHUB": "1"})
         return "deny" if denied else "allow"
     for cmd in ["gh pr view 7", "gh -R acme/shop pr diff 7", "gh pr checks 7 --json name", "gh api repos/acme/shop/pulls/7/comments --paginate",
+                'gh api "repos/acme/shop/pulls?state=all&page=2" | head -5',
                 "gh issue view 3 | head -5", "gh run view 9 --log-failed", "gh search code coupon", "git fetch origin", "npm test"]:
         assert reviewing(cmd) == "allow", f"reading: {cmd}"
     for cmd in ["gh pr comment 7 -b hi", "gh pr review 7 --approve", "gh -R acme/shop pr close 7", "gh pr edit 7 --add-label x",
                 "gh api repos/acme/shop/issues/7/comments -f body=hi", "gh api -X DELETE repos/acme/shop/issues/comments/1",
                 "gh api graphql --input query.json", "gh pr view 7 && gh issue comment 3 -b hi", "bash -c 'gh pr comment 7 -b hi'",
+                "gh api repos/acme/shop/issues/7/comments \\\n  -f body=hi", 'gh api "repos/acme/shop/comments?a=1&b=2" -f body=hi',
+                "gh api -if body=hi repos/acme/shop/issues/7/comments", "gh auth status --show-token",
                 "gh auth token", "git push origin HEAD:refs/heads/fix"]:
         assert reviewing(cmd) == "deny", f"a write, or the user's token: {cmd}"
     assert guard("gh pr comment 7 -b hi") == "allow" and guard("git push origin my-branch") == "allow", "only in those reviews"

@@ -30,7 +30,7 @@ if os.path.exists(f"{fake}/down"):
     sys.exit("could not connect to github.com")
 if args[:2] == ["api", "graphql"]:
     url = next((arg[4:] for arg in args if arg.startswith("url=")), None)
-    if url and os.path.exists(f"{fake}/meanwhile.json"):  # what changed during the review
+    if os.path.exists(f"{fake}/runs") and os.path.exists(f"{fake}/meanwhile.json"):  # what changed during the review
         github = json.load(open(f"{fake}/meanwhile.json"))
     data = {"viewer": {"login": "me", "name": "Alex Doe"}, "search": {"nodes": github}}
     data["resource"] = next((pr for pr in github if pr["url"] == url), None)
@@ -84,7 +84,10 @@ def request(asked=ASKED, number=7, association="MEMBER", **fields):
     return {"url": f"https://github.com/acme/shop/pull/{number}", "number": number, "title": "Expire coupons", "body": "They expire now.",
             "state": "OPEN", "authorAssociation": association, "baseRefName": "main", "author": {"login": "sam"},
             "repository": {"name": "shop", "nameWithOwner": "acme/shop", "visibility": "PRIVATE"},
-            "reviewRequests": {"nodes": [me]}, "asked": {"nodes": [{"createdAt": asked, **me}]}, "comments": {"nodes": []}, **fields}
+            "reviewRequests": {"nodes": [me]}, "asked": {"nodes": [{"createdAt": asked, **me}]}, 
+            "comments": {"nodes": [{"createdAt": LATER, "body": "Any news?", "viewerDidAuthor": False, "author": {"login": "sam"}}]},
+            "reviews": {"nodes": [{"body": "", "state": "COMMENTED", "author": {"login": "kim"},
+                                   "comments": {"nodes": [{"path": "coupon.txt", "line": 1, "body": "UTC?", "author": None}]}}]}, **fields}
 
 
 def write(path, value):
@@ -159,12 +162,14 @@ def a_request_gets_one_signed_comment(base):
     assert "CLAUDE_CODE_SESSION_ID" not in run["env"] and run["env"]["AGENTS_READ_ONLY_GITHUB"], "the guard reads it"
     evidence = run["env"]["EVIDENCE_DIR"]
     assert evidence.endswith(f"/evidence/shop/pr-7-{commit[:7]}") and "+expires" in open(f"{evidence}/change.diff").read()
-    assert "They expire now." in open(f"{evidence}/pull-request.md").read() and open(f"{evidence}/comment.md").read() == comment
+    told = open(f"{evidence}/pull-request.md").read()
+    assert "They expire now." in told and "sam: Any news?" in told and "someone on coupon.txt:1: UTC?" in told, told
+    assert open(f"{evidence}/comment.md").read() == comment
 
     check()
     assert len(runs(base)) == 1, "once"
     os.remove(requests.STATE)  # as when the machine stops right after posting
-    assert check() == {URL: requests.ANSWERED} and len(runs(base)) == 1 and len(posted(base)) == 1
+    assert check() == {URL: "not posted: you had already commented"} and len(runs(base)) == 1 and len(posted(base)) == 1
 
     [pr] = json.load(open(f"{base}/github.json"))
     pr["asked"] = request(asked=LATER)["asked"]
@@ -173,10 +178,20 @@ def a_request_gets_one_signed_comment(base):
     assert len(runs(base)) == 2 and len(posted(base)) == 2, "asked again, so reviewed again"
 
 
+def what_happened_while_another_review_ran_counts(base):
+    new_world(base, request(), request(number=8, asked="2026-01-02T00:00:01Z"))
+    write(f"{base}/meanwhile.json", [request(), request(number=8, state="CLOSED")])
+    assert check()[f"{URL[:-1]}8"].startswith("not posted") and len(runs(base)) == 1
+
+
 def without_a_test_it_does_not_say_tested(base):
     new_world(base, request())
     check()
     assert "_Reviewed by Alex's agent, on Alex's behalf, at " in posted(base)[0], posted(base)
+    index = os.path.join(runs(base)[0]["env"]["EVIDENCE_DIR"], "index.md")
+    write(index, "| Check |")
+    os.utime(index, (1, 1))  # from an earlier review of the same commit
+    assert "_Reviewed by" in subprocess.run([SCRIPT, "review", URL], capture_output=True, text=True).stdout
 
 
 def only_new_requests_made_to_the_user_count(base):
@@ -196,7 +211,8 @@ def the_code_of_an_outsider_is_only_read(base):
         [run] = runs(folder)
         tools = run["args"][run["args"].index("--tools") + 1] if "--tools" in run["args"] else None
         assert tools == (None if trusted else "Read,Grep,Glob"), (association, tools)
-        assert ("didn't run it" in run["prompt"]) != trusted and ("dontAsk" in run["args"]) != trusted, association
+        assert ("didn't run it" in run["prompt"]) != trusted and run["args"][run["args"].index("--permission-mode") + 1] == (
+            "auto" if trusted else "dontAsk"), association
 
 
 def a_comment_that_cannot_be_posted_is_written_again_once(base):
@@ -215,7 +231,7 @@ def a_comment_that_cannot_be_posted_is_written_again_once(base):
         os.makedirs(f"{folder}/still")
         new_world(f"{folder}/still", request(), answers=(bad, bad))
         assert why in check()[URL] and "comment.md" in check()[URL] and posted(f"{folder}/still") == [], bad
-    for fine in ("`Session::fetch:` in a:b: is wrong", "see `~/.config/app` at 10:30:15", "it costs 5 € → fine"):
+    for fine in ("`Session::fetch:` in a:b: is wrong", "see `~/.config/app` at 10:30:15", ".agents/hooks/x.py:9: no `:param:`", "it costs 5 € → fine"):
         assert requests.unfit(fine) is None, (fine, requests.unfit(fine))
 
 
@@ -224,7 +240,7 @@ def nothing_is_posted_where_the_review_is_not_wanted_any_more(base):
                            "author": {"login": "me"}}]}
     for at, (meanwhile, outcome) in enumerate(((request(state="MERGED"), "not posted: the review wasn't"), (request(asked=LATER), "not posted: they asked again"),
                                                (request(reviewRequests={"nodes": []}), "not posted: the review wasn't"),
-                                               (request(comments=answered), requests.ANSWERED))):
+                                               (request(comments=answered), "not posted: you had already commented"))):
         folder = f"{base}/{at}"
         os.makedirs(folder)
         new_world(folder, request())
@@ -268,6 +284,7 @@ def each_review_starts_from_a_clean_checkout(base):
     clone = runs(base)[0]["cwd"]
     write(f"{clone}/coupon.txt", "left by the last review")
     write(f"{clone}/left.txt", "")
+    write(f"{clone}/.git/index.lock", "")
     write(f"{clone}/.git/info/exclude", "vendor/\n")
     os.makedirs(f"{clone}/vendor")
     write(f"{clone}/vendor/dependency", "")
@@ -277,6 +294,9 @@ def each_review_starts_from_a_clean_checkout(base):
     write(f"{base}/github.json", [request()])
     check()
     assert runs(base)[1]["files"] == [".git", "coupon.txt", "vendor"], runs(base)[1]["files"]
+    write(f"{base}/github.json", [request(asked=LATER, association="NONE")])
+    check()
+    assert runs(base)[2]["files"] == [".git", "coupon.txt"], "an outsider's text could ask for what is left there"
     assert open(f"{clone}/coupon.txt").read() == "expires\n" and not os.path.exists(f"{base}/hook-ran")
 
 
@@ -336,7 +356,8 @@ def turned_on_it_looks_from_then_on_and_off_ends_it(base):
     assert run("off").returncode == 0, "off already"
 
 
-kit_home.run([a_request_gets_one_signed_comment, without_a_test_it_does_not_say_tested, only_new_requests_made_to_the_user_count,
+kit_home.run([a_request_gets_one_signed_comment, what_happened_while_another_review_ran_counts,
+              without_a_test_it_does_not_say_tested, only_new_requests_made_to_the_user_count,
               the_code_of_an_outsider_is_only_read, a_comment_that_cannot_be_posted_is_written_again_once,
               nothing_is_posted_where_the_review_is_not_wanted_any_more, a_failed_review_is_tried_again_later_and_said,
               an_agent_that_takes_too_long_is_stopped, each_review_starts_from_a_clean_checkout, one_review_at_a_time,
