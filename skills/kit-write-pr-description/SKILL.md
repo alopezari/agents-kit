@@ -34,7 +34,9 @@ Two or three sentences: the problem, and what happens now. Link the issue (`Fixe
 Write the body to a file outside the repository and open the pull request with it:
 
 ```bash
-gh pr create --draft --title "<title>" --body-file <file>
+gh pr create --title "<title>" --body-file <file>
 ```
+
+Add `--draft` only when the change isn't finished, reviewed and tested yet, and say in the description what's missing.
 
 Read it once more as someone who has never seen the change, and cut what they don't need. When updating one, change only what's no longer true, and keep what other people wrote.

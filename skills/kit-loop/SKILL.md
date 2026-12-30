@@ -1,6 +1,6 @@
 ---
 name: kit-loop
-description: Take a requirement all the way to a reviewable deliverable without stopping to ask - understand it, build it with tests, keep evidence of every test, review it from several angles, open a draft pull request and get its CI green. Use when asked to do a task end to end, to work through a list of tasks unattended or overnight, or to follow up on an open pull request's CI and review comments.
+description: Take a requirement all the way to a reviewable deliverable without stopping to ask - understand it, build it with tests, keep evidence of every test, review it from several angles, open a pull request ready for review and get its CI green. Use when asked to do a task end to end, to work through a list of tasks unattended or overnight, or to follow up on an open pull request's CI and review comments.
 ---
 
 # From a requirement to a deliverable
@@ -13,7 +13,7 @@ These are the steps, not a procedure. Fit each one to the size of the task: a ty
 2. **Build** it, with tests for the behavior that changes.
 3. **Validate.** Run the tests and use the change the way its user would, with evidence of each check (`kit-validate`).
 4. **Review** from several angles, with a second model's adversarial pass, and fix what's confirmed (`kit-review`). Check again whatever the fixes touched. Two rounds are enough: what's still open after them goes to the user.
-5. **Deliver.** Commit, push and open a draft pull request (`kit-write-pr-description`). Wait for its CI, and fix what the change broke. When the deliverable isn't a pull request (a document, a report, a script), save it where the user can open it.
+5. **Deliver.** Commit, push and open a pull request ready for review (`kit-write-pr-description`), or a draft when something is left undone. Wait for its CI, and fix what the change broke. When the deliverable isn't a pull request (a document, a report, a script), save it where the user can open it.
 6. **Write the decision page** (`decision-page.md`, next to this file), once the CI has finished. It's what the user opens first.
 7. **Report**, as below.
 

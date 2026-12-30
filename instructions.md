@@ -37,7 +37,7 @@ The mistakes reviewers catch most:
 - **Prove it works by running it,** and keep evidence of every test: a log, a screenshot or a video. Reading the diff proves nothing. A bug fix comes with a test that fails without it.
 - **Say what you ran and what you didn't.** Never claim a result you haven't seen, a merge or a deploy included.
 - **Give me the decision page** (`~/.agents/bin/decision-page`) for work I didn't follow: the result, the tests and what I must decide. `kit-loop` says how to write it.
-- Open pull requests as drafts. Merging and deploying are mine unless I ask for them.
+- Open pull requests ready for review, once the change is reviewed and tested. Use a draft only when it isn't finished, and say what's missing. Merging and deploying are mine unless I ask for them.
 
 ## Working on your own
 
