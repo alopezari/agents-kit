@@ -10,10 +10,10 @@ screenshots and videos inside, runs no scripts and loads nothing from the networ
 """
 import base64
 import collections
+import contextlib
 import datetime
 import html
 import json
-import mimetypes
 import os
 import pathlib
 import re
@@ -29,17 +29,17 @@ NOTES_MAX = 200_000
 EMBED_MAX = 25_000_000  # bytes of pictures and videos inside the page; past it, a link to the file
 LOG_LINES, LOG_TAIL = 40, 64_000
 GH_TIMEOUT = 30
-IMAGES, VIDEOS = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg"), (".webm", ".mp4", ".mov")
-SETTLED = ("fixed", "not real", "rejected", "dropped", "already")  # review findings nobody has to act on
-NOTHING = re.compile(r"\W*(none|nothing( \w+){0,3})\W*", re.I)  # the whole text: "None of the browsers…" is a gap
+MEDIA = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp",
+         ".svg": "image/svg+xml", ".webm": "video/webm", ".mp4": "video/mp4", ".mov": "video/quicktime"}
+NOTHING = re.compile(r"\W*(none|nothing( (left|to decide))?)\W*", re.I)  # the whole text: "Nothing was tested" is a gap
 LIST_ITEM = re.compile(r"( *)(?:[-*+]|(\d+)[.)]) +")
-LABEL = re.compile(r"\**([A-Z][\w' ]{2,24}):\**\s+")
+KIND = re.compile(r"\W*(?:still )?(open|fixed|not real|rejected|dropped)\b[\s:*.—–-]*", re.I)  # how a review finding or its heading starts
 INLINE = re.compile(r"(?P<ticks>`+)(?P<code>.+?)(?P=ticks)|(?P<image>!)?\[(?P<label>[^\[\]]*)\]\((?P<target>[^()\s]+)\)"
                     r"|\*\*(?P<bold>.+?)\*\*|(?<![\w*])\*(?P<italic>[^*\s][^*]*)\*(?![\w*])|(?P<url>https?://[^\s<>)\]]*[^\s<>)\].,;:])", re.S)
 CONTROL = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?]*[@-~]|[\x00-\x08\x0b-\x1f\x7f]")
 
 Check = collections.namedtuple("Check", "name result files stale")
-Log = collections.namedtuple("Log", "command started finished lines cut")
+Log = collections.namedtuple("Log", "command started code lines cut")
 esc = html.escape
 
 
@@ -56,9 +56,9 @@ class Markdown:
         self.folders, self.left = [folder, root], EMBED_MAX
 
     def find(self, target):
-        """The local file a link names, or None. `path:12` names the file."""
+        """The local file a link names, or None. `path:12` and `path#L12` name the file."""
         path = os.path.expanduser(target.removeprefix("file://"))
-        for path in (path, re.sub(r":\d+(-\d+)?$", "", path)):
+        for path in (path, re.sub(r"(:\d+(-\d+)?|#L\d.*)$", "", path)):
             for folder in self.folders:
                 if os.path.exists(os.path.join(folder, path)):
                     return os.path.realpath(os.path.join(folder, path))
@@ -72,13 +72,13 @@ class Markdown:
 
     def media(self, path, label):
         """A picture or a video inside the page while they fit, else a link."""
-        kind, size = os.path.splitext(path)[1].lower(), os.path.getsize(path)
-        if kind not in IMAGES + VIDEOS or not size or size > self.left:
+        kind, size = media_type(path), os.path.getsize(path)
+        if not kind or not size or size > self.left:
             return self.link(f"{esc(label)} ({esc(os.path.basename(path))})", path)
         self.left -= size
         with open(path, "rb") as fh:
-            data = f"data:{mimetypes.guess_type(path)[0] or 'video/webm'};base64,{base64.b64encode(fh.read()).decode()}"
-        if kind in VIDEOS:
+            data = f"data:{kind};base64,{base64.b64encode(fh.read()).decode()}"
+        if kind.startswith("video"):
             return f'<video controls preload="metadata" aria-label="{esc(label)}" src="{data}"></video>'
         return f'<img alt="{esc(label)}" src="{data}">'
 
@@ -91,7 +91,7 @@ class Markdown:
                 out.append(f"<code>{esc(found['code'].strip())}</code>")
             elif found["target"]:
                 path = found["image"] and self.find(found["target"])
-                out.append(self.media(path, found["label"]) if path else self.link(self.inline(found["label"]), found["target"]))
+                out.append(self.media(path, found["label"]) if path else self.link(unlinked(self.inline(found["label"])), found["target"]))
             elif found["url"]:
                 out.append(self.link(esc(found["url"]), found["url"]))
             else:
@@ -103,13 +103,12 @@ class Markdown:
         lines, out, at = text.split("\n"), [], 0
         while at < len(lines):
             line = lines[at]
-            fence = re.match(r" *(```+|~~~+)", line)
+            block_end = fence_end(lines, at)
             if not line.strip():
                 at += 1
-            elif fence:
-                end = next((i for i in range(at + 1, len(lines)) if lines[i].strip().startswith(fence[1])), len(lines))
-                out.append(f'<pre tabindex="0">{esc(chr(10).join(lines[at + 1:end]))}</pre>')
-                at = end + 1
+            elif block_end:
+                out.append(f'<pre tabindex="0">{esc(chr(10).join(lines[at + 1:block_end]))}</pre>')
+                at = block_end + 1
             elif heading := re.match(r"(#{1,6}) +(.*)", line):
                 level = min(max(len(heading[1]), 3), 6)
                 out.append(f"<h{level}>{self.inline(heading[2])}</h{level}>")
@@ -127,7 +126,7 @@ class Markdown:
                 out.append(f"<{tag}>{''.join(f'<li>{self.item(item)}</li>' for item in items)}</{tag[:2]}>")
             else:
                 end = next((i for i in range(at + 1, len(lines)) if not lines[i].strip() or LIST_ITEM.match(lines[i])
-                            or re.match(r"#{1,6} | *(```|~~~)", lines[i]) or is_table(lines, i)), len(lines))
+                            or re.match(r"#{1,6} ", lines[i]) or fence_end(lines, i) or is_table(lines, i)), len(lines))
                 out.append(f"<p>{self.inline(chr(10).join(lines[at:end]))}</p>")
                 at = end
         return "\n".join(out)
@@ -135,6 +134,25 @@ class Markdown:
     def item(self, text):
         """A list item, its first paragraph without the <p> that would space it out."""
         return re.sub(r"\A<p>(.*?)</p>", r"\1", self.render(text), count=1, flags=re.S)
+
+
+def media_type(path):
+    return MEDIA.get(os.path.splitext(path)[1].lower(), "")
+
+
+def unlinked(text):
+    """HTML without its links, to go inside another link."""
+    return re.sub(r"</?a\b[^>]*>", "", text)
+
+
+def fence_end(lines, at):
+    """The line that closes the block of code opening here (one past the end when none does), or None when none opens."""
+    fence = re.match(r"\s*(?:(```+)[^`]*|(~~~+).*)$", lines[at])
+    if not fence:
+        return None
+    mark = fence[1] or fence[2]
+    return next((i for i in range(at + 1, len(lines))
+                 if lines[i].strip().startswith(mark) and not lines[i].strip().strip(mark[0])), len(lines))
 
 
 def is_table(lines, at):
@@ -168,14 +186,40 @@ def dedent(item):
     return "\n".join([item[0], *(line[margin:] for line in item[1:])]).strip()
 
 
+def split_lists(text):
+    """(the text around the lists, [(the heading above, the item)] of every list) of a section."""
+    lines, prose, items, heading, at = (text or "").split("\n"), [], [], "", 0
+    while at < len(lines):
+        block_end = fence_end(lines, at)
+        if block_end:
+            prose += lines[at:block_end + 1]
+            at = block_end + 1
+            continue
+        if LIST_ITEM.match(lines[at]):
+            found, at = list_items(lines, at)
+            items += [(heading, item) for item in found if not NOTHING.fullmatch(item)]
+            continue
+        heading = lines[at] if lines[at].startswith("#") else heading
+        prose.append(lines[at])
+        at += 1
+    return "\n".join(prose).strip(), items
+
+
 def points(text):
-    """What a section asks the reader to take in, one by one: its list, else its text; nothing when it says there is none."""
-    lines = (text or "").strip().split("\n")
-    start = next((i for i, line in enumerate(lines) if LIST_ITEM.match(line)), None)
-    if start is not None:
-        return [item for item in list_items(lines, start)[0] if not NOTHING.fullmatch(item)]
-    whole = "\n".join(lines)
-    return [] if not whole or NOTHING.fullmatch(whole) else [whole]
+    """How many things a section asks the reader to take in: the items of its lists, else its text, else none."""
+    prose, items = split_lists(text)
+    said = re.sub(r"(?m)^#.*$", "", prose).strip()
+    return len(items) or int(bool(said) and not NOTHING.fullmatch(said))
+
+
+def read_review(text):
+    """(the text around the findings, {kind: findings}); the kind is how the finding or its heading starts, "" when neither says."""
+    prose, items = split_lists(text)
+    kinds = {}
+    for heading, item in items:
+        own, above = KIND.match(item), KIND.match(heading)
+        kinds.setdefault((own or above)[1].capitalize() if own or above else "", []).append(item[own.end():] if own else item)
+    return "\n".join(line for line in prose.split("\n") if not (line.startswith("#") and KIND.match(line))), kinds
 
 
 # --- What the page is made of -----------------------------------------------------------------------------------------
@@ -189,24 +233,25 @@ def read_notes(path):
         sys.exit(f"decision-page: write {path} first: ~/.agents/skills/kit-loop/decision-page.md says what goes in it")
     if len(text) > NOTES_MAX:
         sys.exit(f"decision-page: {path} is over {NOTES_MAX:,} characters: it has to be read in a few minutes")
-    title, lead, sections, current, fenced = "", [], {}, None, False
-    for line in text.splitlines():
-        fenced ^= bool(re.match(r" *(```|~~~)", line))
-        if not fenced and line.startswith("## "):
+    title, lead, sections, current, at, lines = "", [], {}, None, 0, text.splitlines()
+    while at < len(lines):
+        line, end = lines[at], fence_end(lines, at) or at
+        if line.startswith("## "):
             current = sections.setdefault(line[3:].strip(), [])
-        elif not fenced and not title and current is None and line.startswith("# "):
+        elif not title and current is None and line.startswith("# "):
             title = line[2:].strip()
         else:
-            (lead if current is None else current).append(line)
+            (lead if current is None else current).extend(lines[at:end + 1])
+        at = end + 1
     if not title:
         sys.exit(f"decision-page: {path} needs a `# title` that says what works now")
     return title, "\n".join(lead).strip(), {name: "\n".join(body).strip() for name, body in sections.items()}
 
 
 def take(sections, *names):
-    """The section under one of these names, out of the rest; None when there is none."""
+    """The section under one of these names, out of the rest; None when it isn't there or is empty."""
     key = next((key for key in sections if key.lower().removeprefix("the ").strip(": ") in names), None)
-    return sections.pop(key) if key else None
+    return sections.pop(key) or None if key else None
 
 
 def read_log(path):
@@ -217,13 +262,15 @@ def read_log(path):
         fh.seek(max(0, size - LOG_TAIL))
         tail = fh.read().decode("utf-8", "replace")
     header = re.match(r"# .*\n# \$ (.*)\n# in .*, (\S+ \S+ [+-]\d{4})\n\n", head)
-    if header and size <= LOG_TAIL:
-        tail = tail[header.end():]
+    command = started = None
+    if header:
+        with contextlib.suppress(ValueError):
+            command = json.loads(f'"{header[1]}"')
+            started = datetime.datetime.strptime(header[2], "%Y-%m-%d %H:%M:%S %z")
+        tail = tail[header.end():] if size <= LOG_TAIL else tail
     lines = CONTROL.sub("", tail).strip("\n").split("\n")
-    return Log(json.loads(f'"{header[1]}"') if header else None,
-               datetime.datetime.strptime(header[2], "%Y-%m-%d %H:%M:%S %z") if header else None,
-               not header or bool(re.match(r"# exit -?\d+ after ", lines[-1])),
-               lines[-LOG_LINES:], size > LOG_TAIL or len(lines) > LOG_LINES)
+    ended = re.match(r"# exit (-?\d+) after ", lines[-1])
+    return Log(command, started, int(ended[1]) if ended else None, lines[-LOG_LINES:], size > LOG_TAIL or len(lines) > LOG_LINES)
 
 
 def read_checks(folder, code_time):
@@ -238,10 +285,12 @@ def read_checks(folder, code_time):
         files = [os.path.join(folder, link) for link in re.findall(r"\]\(([^)]+)\)", links)]
         files = [path for path in files if os.path.isfile(path)]
         logs = [log for log in (read_log(path) for path in files if path.endswith(".txt")) if log.started]
-        if not all(log.finished for log in logs):
-            result = "exit unknown: its last run was cut short"
+        if result != "added":  # the log has the last word: index.md is only written when a check ends
+            code = logs[-1].code if logs else None
+            result = "passed" if code == 0 else f"exit {code}" if logs and code is not None else f"exit unknown: {'cut short' if logs else 'no log'}"
         times = [log.started.timestamp() for log in logs] or [os.path.getmtime(path) for path in files]
-        stale = bool(times and code_time) and max(times) < code_time
+        # The log's time has no fractions. A proof that the bug was there is older than its fix by nature.
+        stale = bool(times) and max(times) < int(code_time) and not name.lower().startswith("before the fix")
         checks.append(Check(name, result, files, stale))
     return sorted(checks, key=lambda check: not check.result.startswith("exit"))
 
@@ -259,7 +308,7 @@ def read_change():
     new = git_base.git("-c", "core.quotePath=false", "ls-files", "--others", "--exclude-standard", cwd=root).splitlines()
     files += [(path, "new", "") for path in new]
     times = [(os.path.getmtime(os.path.join(root, path)), path) for path, _, _ in files
-             if not git_base.NOT_BEHAVIOR.search(path) and os.path.isfile(os.path.join(root, path))]
+             if (git_base.TEST_FILE.search(path) or not git_base.NOT_BEHAVIOR.search(path)) and os.path.isfile(os.path.join(root, path))]
     when, last = max(times, default=(0, None))
     return files, last, when
 
@@ -274,7 +323,9 @@ def read_pull_request():
     except subprocess.TimeoutExpired:
         return None, "GitHub didn't answer"
     if done.returncode == 0:
-        return json.loads(done.stdout), None
+        pull = json.loads(done.stdout)
+        ended_before = pull["state"] != "OPEN" and pull["headRefOid"] != git_base.git("rev-parse", "HEAD")
+        return (None if ended_before else pull), None  # an old pull request of a branch that was used again
     if "no pull requests found" in done.stderr:
         return None, None
     return None, (done.stderr.strip().splitlines() or ["gh failed"])[-1][:200]
@@ -283,11 +334,14 @@ def read_pull_request():
 def ci(pull):
     """(tone, word, detail) of the pull request's checks."""
     failed, pending, runs = [], [], pull["statusCheckRollup"] or []
+    ended = {run.get("name") for run in runs if run.get("conclusion") != "CANCELLED"}
     for run in runs:
         name = run.get("name") or run.get("context") or "a check"
         result = (run.get("conclusion") or run.get("state") or "").upper()
         if run.get("status", "COMPLETED") != "COMPLETED" or result in ("", "PENDING", "EXPECTED"):
             pending.append(name)
+        elif result == "CANCELLED" and name in ended:
+            continue  # another run of the same check took its place, and is judged by itself
         elif result not in ("SUCCESS", "NEUTRAL", "SKIPPED"):
             failed.append(name)
     if failed:
@@ -320,11 +374,11 @@ def fold(title, body, count="", opened=False):
 
 def draw_check(check, md):
     failed = check.result.startswith("exit")
-    tone, word = ("fail", f"Failed, {check.result}") if failed else ("pass", "Passed") if check.result == "passed" else ("note", "Shown")
+    tone, word = ("fail", f"Failed, {esc(check.result)}") if failed else ("pass", "Passed") if check.result == "passed" else ("note", "Shown")
     body, seen = [], False
     for path in sorted(check.files, key=lambda path: path.endswith(".txt")):
         if not path.endswith(".txt"):
-            seen |= path.lower().endswith(IMAGES)
+            seen |= media_type(path).startswith("image")
             body.append(f"<div>{md.media(path, check.name)}</div>")
             continue
         log = read_log(path)
@@ -335,35 +389,24 @@ def draw_check(check, md):
     if not check.files:
         body.append('<p class="stale">Its files are gone.</p>')
     old = ' <b class="tag wait">older than the code</b>' if check.stale else ""
-    title = f'<b class="tag {tone}">{icon(tone)}{word}</b> <span>{md.inline(check.name)}</span>{old}'
+    title = f'<b class="tag {tone}">{icon(tone)}{word}</b> <span>{esc(check.name)}</span>{old}'
     return fold(title, "".join(body), opened=failed or seen)
 
 
-def draw_review(text, md):
+def draw_review(prose, kinds, md):
     """The review with what is still open in view and the settled findings folded by kind."""
-    lines = text.split("\n")
-    start = next((i for i, line in enumerate(lines) if LIST_ITEM.match(line)), len(lines))
-    items, end = list_items(lines, start) if start < len(lines) else ([], start)
-    settled, shown = {}, []
-    for item in items:
-        label = LABEL.match(item)
-        if label and label[1].lower().startswith(SETTLED):
-            settled.setdefault(label[1], []).append(item[label.end():])
-        else:
-            shown.append(item)
-    listed = lambda entries: "<ul>" + "".join(f"<li>{md.item(entry)}</li>" for entry in entries) + "</ul>"  # noqa: E731
-    return (md.render("\n".join(lines[:start])) + (listed(shown) if shown else "")
-            + "".join(fold(esc(label), listed(entries), len(entries)) for label, entries in settled.items())
-            + md.render("\n".join(lines[end:])))
+    listed = {kind: "<ul>" + "".join(f"<li>{md.item(item)}</li>" for item in items) + "</ul>" for kind, items in kinds.items()}
+    order = sorted(listed, key=lambda kind: (kind != "Open", kind != ""))
+    return md.render(prose) + "".join(fold(kind, listed[kind], len(kinds[kind]), kind == "Open") if kind else listed[kind] for kind in order)
 
 
 def card(ident, tone, title, text, md, none):
     """One of the two boxes that open the page. A section left out is said, never read as "nothing"."""
     found = points(text)
-    body = (f'<p class="stale">Not recorded: the notes have no “{title}” section.</p>' if text is None
+    body = (f'<p class="stale">Not recorded: the notes say nothing under “{title}”.</p>' if text is None
             else md.render(text) if found else f"<p>{none}</p>")
     return (f'<section class="box {tone if found or text is None else "pass"}" id="{ident}"><h2>{title}'
-            f'{f" <small>{len(found)}</small>" if found else ""}</h2>{body}</section>')
+            f'{f" <small>{found}</small>" if found else ""}</h2>{body}</section>')
 
 
 def build(folder):
@@ -384,9 +427,9 @@ def build(folder):
     failed = [check for check in checks if check.result.startswith("exit")]
     passed = [check for check in checks if check.result == "passed"]
     stale = [check for check in checks if check.stale]
-    findings = [LABEL.match(item) for item in points(review)]
-    fixed, still_open = (sum(1 for label in findings if label and label[1].lower().startswith(word)) for word in ("fixed", "open"))
-    asked, gaps = len(points(decisions)), len(points(untested))
+    about, findings = read_review(review)
+    fixed, still_open = len(findings.get("Fixed", [])), len(findings.get("Open", []))
+    asked, gaps = points(decisions), points(untested)
     ci_state = (ci(pull) if pull else ("wait", "unknown", pull_error) if pull_error
                 else ("wait", "no pull request", "so no CI") if files and remote else None)
 
@@ -415,7 +458,7 @@ def build(folder):
         calls.append(("these notes are older than the code", "change"))
     state = pull["state"] if pull else ""
     if state in ("MERGED", "CLOSED"):
-        tone, verdict = "note", state.capitalize()
+        tone, verdict = "fail" if stops else "note", state.capitalize()
     elif stops:
         tone, verdict = "fail", "Not ready to merge" if files or pull else "Not finished"
     elif calls:
@@ -447,7 +490,7 @@ def build(folder):
     if pull:
         facts.append(md.link(f"{'draft ' * (pull['isDraft'] and state == 'OPEN')}pull request #{pull['number']}", pull["url"]))
     facts.append(f"as of {now:%Y-%m-%d %H:%M}")
-    chips = "".join(f'<li><a class="chip" href="#{where}">{word}{md.inline(text)}</a></li>' for entries, word in
+    chips = "".join(f'<li><a class="chip" href="#{where}">{word}{unlinked(md.inline(text))}</a></li>' for entries, word in
                     ((stops, '<b class="fail">Blocks</b> '), (calls, "")) for text, where in entries)
     body = [f'<header><h1>{md.inline(title)}</h1><p class="facts">{" · ".join(filter(None, facts))}</p></header>',
             f'<div class="verdict {tone}" role="status"><p>{icon(tone)}<strong>{verdict}</strong></p>{f"<ul>{chips}</ul>" if chips else ""}</div>',
@@ -458,7 +501,7 @@ def build(folder):
                 f'<li class="{mark}"><a href="#{where}"><span class="dot">{icon(mark)}</span><b>{name}</b><span class="say">{esc(word)}</span>'
                 f'<span class="dim">{esc(detail)}</span></a></li>' for name, mark, word, detail, where in rail) + "</ol>"]
     if goal:
-        body.append(f'<div id="goal">{fold("What was asked, and how to know it’s done", md.render(re.sub(r"(?m)^#{1,2} ", "### ", goal)))}</div>')
+        body.append(f'<div id="goal">{fold("What was asked, and how to know it’s done", md.render(goal))}</div>')
     if problem or solution:
         body.append('<div class="two">' + "".join(f'<section class="box {mark}"><h2>{name}</h2>{md.render(text)}</section>' for name, mark, text in
                                                   (("The problem", "prob", problem), ("The solution", "pass", solution)) if text) + "</div>")
@@ -472,7 +515,7 @@ def build(folder):
             f'{datetime.datetime.fromtimestamp(code_time):%H:%M on %Y-%m-%d}. They may not hold for this version. (Switching branches also changes that time.)</p>' if stale else "")
     body.append(section("tests", "Tests", note + ("".join(draw_check(check, md) for check in checks)
                                                   or '<p class="stale">No evidence in this branch’s folder.</p>'), len(checks)))
-    body.append(section("review", "Review", '<p class="stale">Not recorded: the notes have no “Review” section.</p>' if review is None else draw_review(review, md)))
+    body.append(section("review", "Review", '<p class="stale">Not recorded: the notes say nothing under “Review”.</p>' if review is None else draw_review(about, findings, md)))
     if ci_state:
         where = f' {md.link("Open its checks", pull["url"] + "/checks")}.' if pull else ""
         body.append(section("ci", "CI", f'<p>{esc(ci_state[1].capitalize())}{": " if ci_state[2] else ""}{esc(ci_state[2])}, as of {now:%H:%M}.{where}</p>'))
