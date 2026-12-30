@@ -326,6 +326,8 @@ def the_code_of_an_outsider_is_only_read(base):
         assert tools == (None if trusted else "Read,Grep,Glob"), (association, tools)
         assert ("didn't run it" in run["prompt"]) != trusted and run["args"][run["args"].index("--permission-mode") + 1] == (
             "auto" if trusted else "dontAsk"), association
+        allowed = [arg for arg in run["args"] if arg.startswith("Read(")]
+        assert all(arg.endswith("/local/voice.md)") for arg in allowed) and bool(allowed) != trusted, (association, allowed)
 
 
 def an_agent_that_can_run_commands_gets_no_comment_of_an_outsider(base):

@@ -27,7 +27,7 @@ Two or three sentences: the problem, and what happens now. Link the issue (`Fixe
 
 **Add a line or a short section only when the reviewer needs it:** a risk, a migration, something that breaks, how to turn it off, a choice they'd question, what wasn't tested. For a visual change, a screenshot; `gh` can't upload one, so name the files for the user to drop in.
 
-**Tone:** a colleague explaining their work. Plain words, short sentences, no selling, no filler, nothing the diff already shows. Write it in English unless the repository uses another language.
+**Tone:** "Writing to coworkers" in `~/.agents/instructions.md`: a colleague explaining their work, with no selling and nothing the diff already shows. Write it in English unless the repository uses another language.
 
 **Leave out** local paths, the evidence folder, notes about the process (rounds, angles, models), AI attribution, and anything private in a public repository.
 

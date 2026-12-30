@@ -87,7 +87,7 @@ They stop a careless agent, not a determined one.
 
 - **Instructions:** `instructions.md`, plain Markdown that every agent reads.
 - **A repository:** `repos/<name>/notes.md`, and a `verify` script when the automatic checks aren't enough. See [repos/README.md](repos/README.md).
-- **This machine:** `local/notes.md` is for what every agent should know about it in any repository, such as how to reach a server behind a VPN. `local/github-hosts.json` is described above, `local/personal-repos.txt` lists the `host/owner` pairs that are yours alone, and `local/mcp-writes.json` adds services to guard (the format is at the top of `hooks/guard_mcp.py`).
+- **This machine:** `local/notes.md` is for what every agent should know about it in any repository, such as how to reach a server behind a VPN. `local/voice.md` has messages you wrote yourself, so that what goes out in your name sounds like you. `local/github-hosts.json` is described above, `local/personal-repos.txt` lists the `host/owner` pairs that are yours alone, and `local/mcp-writes.json` adds services to guard (the format is at the top of `hooks/guard_mcp.py`).
 
 Git ignores all of that but the instructions, so nothing about an employer or a client ends up in this repository.
 
