@@ -33,7 +33,10 @@ MEDIA = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif
          ".svg": "image/svg+xml", ".webm": "video/webm", ".mp4": "video/mp4", ".mov": "video/quicktime"}
 NOTHING = re.compile(r"\W*(none|nothing( (left|to decide))?)\W*", re.I)  # the whole text: "Nothing was tested" is a gap
 LIST_ITEM = re.compile(r"( *)(?:[-*+]|(\d+)[.)]) +")
-KIND = re.compile(r"\W*(?:still )?(open|fixed|not real|rejected|dropped)\b[\s:*.—–-]*", re.I)  # how a review finding or its heading starts
+KIND = r"\W*(?:still )?(open|fixed|not real|rejected|dropped)\b"
+HEADING_KIND = re.compile(KIND, re.I)
+# "Open: …", "**Open** …", "Open (since May) — …"; not "Open redirect…" or "Fixed-width…"
+ITEM_KIND = re.compile(KIND + r"(?:\s*\([^)]*\))?(?:\*\*|\s*[:.—–]|\s+-\s)[\s:*.—–-]*", re.I)
 INLINE = re.compile(r"(?P<ticks>`+)(?P<code>.+?)(?P=ticks)|(?P<image>!)?\[(?P<label>[^\[\]]*)\]\((?P<target>[^()\s]+)\)"
                     r"|\*\*(?P<bold>.+?)\*\*|(?<![\w*])\*(?P<italic>[^*\s][^*]*)\*(?![\w*])|(?P<url>https?://[^\s<>)\]]*[^\s<>)\].,;:])", re.S)
 CONTROL = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?]*[@-~]|[\x00-\x08\x0b-\x1f\x7f]")
@@ -187,8 +190,8 @@ def dedent(item):
 
 
 def split_lists(text):
-    """(the text around the lists, [(the heading above, the item)] of every list) of a section."""
-    lines, prose, items, heading, at = (text or "").split("\n"), [], [], "", 0
+    """(the text around the lists, [(whether text parts it from an earlier list, the item)] of every list) of a section."""
+    lines, prose, items, apart, at = (text or "").split("\n"), [], [], False, 0
     while at < len(lines):
         block_end = fence_end(lines, at)
         if block_end:
@@ -197,9 +200,9 @@ def split_lists(text):
             continue
         if LIST_ITEM.match(lines[at]):
             found, at = list_items(lines, at)
-            items += [(heading, item) for item in found if not NOTHING.fullmatch(item)]
+            items += [(apart, item) for item in found if not NOTHING.fullmatch(item)]
             continue
-        heading = lines[at] if lines[at].startswith("#") else heading
+        apart = apart or bool(items and lines[at].strip())
         prose.append(lines[at])
         at += 1
     return "\n".join(prose).strip(), items
@@ -212,14 +215,38 @@ def points(text):
     return len(items) or int(bool(said) and not NOTHING.fullmatch(said))
 
 
+def by_heading(text):
+    """[(heading, the text under it)] of a section, the first one without a heading."""
+    lines, parts, at = (text or "").split("\n"), [("", [])], 0
+    while at < len(lines):
+        end = fence_end(lines, at) or at
+        if lines[at].startswith("#"):
+            parts.append((lines[at], []))
+        else:
+            parts[-1][1].extend(lines[at:end + 1])
+        at = end + 1
+    return [(heading, "\n".join(body).strip()) for heading, body in parts]
+
+
 def read_review(text):
     """(the text around the findings, {kind: findings}); the kind is how the finding or its heading starts, "" when neither says."""
-    prose, items = split_lists(text)
-    kinds = {}
-    for heading, item in items:
-        own, above = KIND.match(item), KIND.match(heading)
-        kinds.setdefault((own or above)[1].capitalize() if own or above else "", []).append(item[own.end():] if own else item)
-    return "\n".join(line for line in prose.split("\n") if not (line.startswith("#") and KIND.match(line))), kinds
+    around, kinds = [], {}
+    for heading, body in by_heading(text):
+        above = HEADING_KIND.match(heading)
+        prose, items = split_lists(body)
+        if above and not items and points(body):
+            prose, items = "", [(False, body)]
+        elif not above and not any(ITEM_KIND.match(item) for _, item in items):
+            prose, items = f"{heading}\n{body}", []
+        elif not above:
+            prose = f"{heading}\n{prose}"
+        around.append(prose)
+        for apart, item in items:
+            own = ITEM_KIND.match(item)
+            # Past a paragraph, a list may be about something else: it still counts as open, never as settled.
+            kind = own or (above if above and (not apart or above[1].lower() == "open") else None)
+            kinds.setdefault(kind[1].capitalize() if kind else "", []).append(item[own.end():] if own else item)
+    return "\n\n".join(around).strip(), kinds
 
 
 # --- What the page is made of -----------------------------------------------------------------------------------------
@@ -265,8 +292,8 @@ def read_log(path):
     command = started = None
     if header:
         with contextlib.suppress(ValueError):
-            command = json.loads(f'"{header[1]}"')
             started = datetime.datetime.strptime(header[2], "%Y-%m-%d %H:%M:%S %z")
+            command = json.loads(f'"{header[1]}"')
         tail = tail[header.end():] if size <= LOG_TAIL else tail
     lines = CONTROL.sub("", tail).strip("\n").split("\n")
     ended = re.match(r"# exit (-?\d+) after ", lines[-1])
@@ -285,7 +312,7 @@ def read_checks(folder, code_time):
         files = [os.path.join(folder, link) for link in re.findall(r"\]\(([^)]+)\)", links)]
         files = [path for path in files if os.path.isfile(path)]
         logs = [log for log in (read_log(path) for path in files if path.endswith(".txt")) if log.started]
-        if result != "added":  # the log has the last word: index.md is only written when a check ends
+        if logs or result != "added":  # the log has the last word: index.md is only written when a check ends
             code = logs[-1].code if logs else None
             result = "passed" if code == 0 else f"exit {code}" if logs and code is not None else f"exit unknown: {'cut short' if logs else 'no log'}"
         times = [log.started.timestamp() for log in logs] or [os.path.getmtime(path) for path in files]
@@ -334,14 +361,14 @@ def read_pull_request():
 def ci(pull):
     """(tone, word, detail) of the pull request's checks."""
     failed, pending, runs = [], [], pull["statusCheckRollup"] or []
-    ended = {run.get("name") for run in runs if run.get("conclusion") != "CANCELLED"}
+    took_over = {(run.get("workflowName"), run.get("name")) for run in runs if run.get("conclusion") not in ("CANCELLED", "SKIPPED")}
+    # A cancelled run whose check ran again doesn't count: the other run is judged by itself.
+    runs = [run for run in runs if run.get("conclusion") != "CANCELLED" or (run.get("workflowName"), run.get("name")) not in took_over]
     for run in runs:
         name = run.get("name") or run.get("context") or "a check"
         result = (run.get("conclusion") or run.get("state") or "").upper()
         if run.get("status", "COMPLETED") != "COMPLETED" or result in ("", "PENDING", "EXPECTED"):
             pending.append(name)
-        elif result == "CANCELLED" and name in ended:
-            continue  # another run of the same check took its place, and is judged by itself
         elif result not in ("SUCCESS", "NEUTRAL", "SKIPPED"):
             failed.append(name)
     if failed:

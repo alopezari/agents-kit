@@ -97,6 +97,10 @@ def the_log_has_the_last_word_on_a_check(base):
             os.remove(log)
         shown = page(base)
         assert verdict(shown) == ("Not ready to merge", ["Blocks 1 check failed"]) and said in shown, said
+    write(base, "ev/coupon-refused.txt", text)
+    write(base, "api.txt", text.replace("# exit 0", "# exit 7"))
+    evidence(base, "--add", "The API", f"{base}/api.txt")
+    assert verdict(page(base)) == ("Not ready to merge", ["Blocks 1 check failed"]), "a failed log kept with --add"
 
 
 def what_is_missing_is_said_and_never_read_as_fine(base):
@@ -121,9 +125,15 @@ def decisions_gaps_and_open_findings_are_counted(base):
 
 def an_open_finding_counts_however_it_is_written(base):
     branch(base)
-    for review in ("- open — slow", "Text.\n\n- Fixed: a\n\nMore.\n\n- **Still open**: slow", "### Fixed\n- a\n### Open\n- slow", "1. Open: slow"):
+    for review in ("- open — slow", "Text.\n\n- Fixed: a\n\nMore.\n\n- **Still open**: slow", "### Fixed\n- a\n### Open\n- slow", "1. Open: slow",
+                   "### Open\n- Dropped connections are never retried.", "### Open\n- Fixed-width table overflows", "### Open\nSlow past 50 items.\n### Fixed\n- a",
+                   "- Open (since May): slow", "### Open\n- None\n\n### Fixed\n- **Open** slow"):
         write(base, "ev/decision.md", GOOD.partition("Two passes")[0] + review)
         assert verdict(page(base))[1] == ["1 finding open"], review
+    for review in ("### Fixed\n- Open redirect on /login", "### Open\nNone\n### Fixed\n- a", "### Fixed\n- a\n\nNobody looked at:\n- the open tab"):
+        write(base, "ev/decision.md", GOOD.partition("Two passes")[0] + review)
+        shown = page(base)
+        assert verdict(shown) == ("Ready to merge", []) and ">1 fixed<" in shown, review
     write(base, "ev/decision.md", GOOD + "- Not real: the opening\n- Nobody looked at translations\n")
     assert verdict(page(base)) == ("Ready to merge", []) and "Nobody looked" in page(base)
 
@@ -135,6 +145,10 @@ def ci_counts_only_for_the_code_that_is_here(base):
         branch_pull = json.load(fh)
     write(base, "pull.json", json.dumps({**branch_pull, "statusCheckRollup": [{**GREEN[0], "conclusion": "CANCELLED"}, *GREEN]}))
     assert verdict(page(base)) == ("Ready to merge", []), "a newer run took the place of the cancelled one"
+    assert ">2 checks<" in page(base), "and it isn't counted"
+    for other in ({"conclusion": "SKIPPED"}, {"workflowName": "nightly"}):
+        write(base, "pull.json", json.dumps({**branch_pull, "statusCheckRollup": [{**GREEN[0], "conclusion": "CANCELLED"}, {**GREEN[0], **other}]}))
+        assert verdict(page(base))[1] == ["Blocks CI failed: tests"], other
     write(base, "pull.json", json.dumps({**branch_pull, "statusCheckRollup": []}))
     assert verdict(page(base))[1] == ["CI: no checks"]
     write(base, "pull.json", json.dumps({**branch_pull, "statusCheckRollup": [{**GREEN[0], "conclusion": "CANCELLED"}] * 2}))
