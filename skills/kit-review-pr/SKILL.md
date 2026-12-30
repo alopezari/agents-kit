@@ -32,7 +32,7 @@ In doubt between two, take the milder one, and never approve what you doubt. A c
 
 Write it as "Writing to coworkers" in `~/.agents/instructions.md` says, in the language the pull request is written in. You've just spent a long while inside this change and the author hasn't followed you there, so once you know what to say, write it from scratch for them instead of shortening your notes.
 
-**On the lines** go the findings, each on the line that causes it: what goes wrong and when, and what you'd do about it, in two or three sentences. Leave out matters of taste. When the fix is small, complete and you're sure of it, add it as a suggestion the author can apply with a click. It replaces exactly the lines you comment on, indentation included, and works only on the new version of the file:
+**On the lines** go the findings, each on the line that causes it: what goes wrong and when, and what you'd do about it, in two or three sentences. When some have to be fixed before merging and others don't, each says which it is. Leave out matters of taste. When the fix is small, complete and you're sure of it, add it as a suggestion the author can apply with a click. It replaces exactly the lines you comment on, indentation included, and works only on the new version of the file:
 
     This compares in the server's timezone, so a coupon that expires today stops working hours early for a shop in Los Angeles.
 
@@ -42,13 +42,13 @@ Write it as "Writing to coworkers" in `~/.agents/instructions.md` says, in the l
 
 GitHub takes comments only on lines the diff shows, and one on several lines only within one part of it. A finding about anything else goes in the text, with its `path:line`.
 
-**The text** is one to three sentences: something specific you liked or a thank you, and how it went when you tried it, without listing what you tried. Say if something has to change before merging, but not the verdict, since GitHub shows it, nor what the notes say. When a question or a finding isn't about a line, it gets a short paragraph of its own.
+**The text** is one to three sentences: something specific you liked or a thank you, and how it went when you tried it, without listing what you tried. When you don't approve, say in a few words what's missing for that. Otherwise don't announce the verdict, since GitHub shows it, nor repeat what the notes say. When a question or a finding isn't about a line, it gets a short paragraph of its own.
 
-Your tests are for the user. "Tested it locally and it works well" is enough when that's what happened, plus the one thing you couldn't try if it could change whether to merge. Counts, names of tests, linters and failures that were there before stay in the evidence folder, with the log of every test and why you dropped each finding you dropped.
+Your tests are for the user. "Tested it locally and it works well" is enough when that's what happened, plus what you couldn't try, when it could change whether to merge. Counts, names of tests, linters and failures that were there before stay in the evidence folder, with the log of every test and why you dropped each finding you dropped.
 
-> **Like a report:** The expiry check holds up well: I couldn't get an expired coupon through the cart or the API. Nothing blocks; the note on the line can wait. `Test_Coupon_Expiry` (31) passes and phpcs is clean. Not tested: a real payment.
+> **Like a report:** The expiry check holds up well: I couldn't get an expired coupon through the cart or the API. Nothing blocks; the note about timezones can wait. `Test_Coupon_Expiry` (31) passes and phpcs is clean. Not tested: a real payment.
 >
-> **Like a coworker:** Thanks for adding the check on the server too! I tried a few ways to sneak in an expired coupon and none worked. I just left a small question about timezones.
+> **Like a coworker:** Thanks for adding the check on the server too! I tried a few ways to sneak in an expired coupon and none worked. I couldn't try it with a real payment, so I'd keep an eye on that one after the deploy.
 
 No headings, no emojis, no summary of what the change does. Everyone who can see the pull request reads it, so say only what they can see for themselves: no paths of this machine, no other repositories, notes, tools or names of models, and no secrets or personal data.
 

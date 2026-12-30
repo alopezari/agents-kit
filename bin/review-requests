@@ -312,10 +312,7 @@ def ask_agent(pr, folder, evidence, text, session=None):
     if pr["authorAssociation"] in TRUSTED:
         command += ["--permission-mode", "auto"]
     else:
-        # The user's own messages, to sound like them. ~/.agents can be a link, and both of its names have to be allowed.
-        voice = f"{KIT}/local/voice.md"
-        command += ["--permission-mode", "dontAsk", "--tools", "Read,Grep,Glob",
-                    "--allowedTools", f"Read(/{voice})", f"Read(/{os.path.realpath(voice)})"]
+        command += ["--permission-mode", "dontAsk", "--tools", "Read,Grep,Glob"]
     if session:
         command += ["--resume", session]
     # Started from another Claude Code session, it would take itself for a part of that one.
