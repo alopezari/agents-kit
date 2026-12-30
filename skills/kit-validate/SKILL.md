@@ -9,7 +9,7 @@ Prove the change does what was asked, and leave proof someone can open without r
 
 **What to check.** Everything the goal says should work (`goal.md` in the evidence folder, or the request), used the way its user would: the command, the request, the page. Add the ways it can go wrong: bad input, nothing to show, no permission, a dependency that's down, running twice. Then the repository's own tests, lint and type checks. `python3 ~/.agents/hooks/stop_checks.py verify` runs the quick ones on the changed files; the full suite goes at the end, on the final code.
 
-**A bug fix** is shown twice: the check failing without the fix, for the reason the report gives, and passing with it.
+**A bug fix** is shown twice: the check failing without the fix, for the reason the report gives, and passing with it. Give each its own name, and turn the first one around so it counts as passed: `evidence "the bug is there without the fix" bash -c '! npm test -- coupon'`.
 
 **Evidence of every test.** Whatever shows it best:
 

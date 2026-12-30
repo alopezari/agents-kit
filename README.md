@@ -1,6 +1,6 @@
 # agents-kit
 
-One setup for every coding agent: the same instructions, the same few skills, and hooks that stop what can't be undone. Hand an agent a requirement, and come back to a pull request that was tested, reviewed from several angles and is ready to read.
+One setup for every coding agent: the same instructions, the same few skills, and hooks that stop what can't be undone. Hand an agent a requirement, and come back to a pull request that was tested, reviewed from several angles and is ready to read, with one page that tells you what was done and what you have to decide.
 
 ## Install
 
@@ -38,12 +38,14 @@ Ask for a task end to end ("take this issue to a pull request", "work through th
 | Validate | `kit-validate` | Evidence of every test: a log, a screenshot or a video |
 | Review | `kit-review` | A review from several angles and by another provider's model, with every finding checked |
 | Deliver | `kit-write-pr-description` | A draft pull request with green CI: description, changes added, testing instructions |
+| Decide | `kit-loop` | The decision page: the verdict, your decisions, what wasn't tested, and every test with its evidence |
 
 The skills say what a good result looks like and leave the rest to the agent. Nothing is stamped or numbered, and no step blocks the next one.
 
-Three commands do the parts a model can't:
+Four commands do the parts a model can't:
 
 - `bin/evidence "<what it proves>" <command>` runs a check and keeps its log, and with `--video` a recording. Everything lands in `~/.agents/evidence/<repository>/<branch>/`, listed in its `index.md`.
+- `bin/decision-page` turns the agent's notes (`decision.md`), that evidence, the files changed and the pull request's CI into `decision.html`, one local file. The verdict comes from the results, not from the notes.
 - `bin/second-opinion < prompt` asks another provider's model: Antigravity, Codex or Claude, whichever is installed. `$SECOND_OPINION` names the one you want.
 - `bin/prune-merged` removes the worktrees and branches whose work is merged. A session start runs it for the worktrees once a day.
 
