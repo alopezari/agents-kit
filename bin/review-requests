@@ -128,7 +128,9 @@ def check_out(pr):
         partial = f"{folder}.partial"
         shutil.rmtree(partial, ignore_errors=True)
         os.makedirs(os.path.dirname(folder), exist_ok=True)
-        run("gh", "repo", "clone", pr["repository"]["nameWithOwner"], partial, "--", "--quiet", "--filter=blob:none", timeout=1800)
+        # Git tidies a clone up in the background when it ends, which would go on writing in the folder's old name.
+        run("gh", "repo", "clone", pr["repository"]["nameWithOwner"], partial, "--", "--quiet", "--filter=blob:none",
+            "--config", "maintenance.autoDetach=false", "--config", "gc.autoDetach=false", timeout=1800)
         os.rename(partial, folder)
 
     def git(*args):
