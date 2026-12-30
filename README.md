@@ -37,7 +37,7 @@ Ask for a task end to end ("take this issue to a pull request", "work through th
 | Build | | The change on its own branch, with tests |
 | Validate | `kit-validate` | Evidence of every test: a log, a screenshot or a video |
 | Review | `kit-review` | A review from several angles and by another provider's model, with every finding checked |
-| Deliver | `kit-write-pr-description` | A draft pull request with green CI: description, changes added, testing instructions |
+| Deliver | `kit-write-pr-description` | A pull request ready for review, with green CI: description, changes added, testing instructions |
 | Decide | `kit-loop` | The decision page: the verdict, your decisions, what wasn't tested, and every test with its evidence |
 
 The skills say what a good result looks like and leave the rest to the agent. Nothing is stamped or numbered, and no step blocks the next one.
