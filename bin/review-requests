@@ -54,10 +54,11 @@ SCHEMA = {"type": "object", "required": ["event", "body", "comments"], "properti
         "side": {"enum": ["RIGHT", "LEFT"], "description": "RIGHT: the new version of the file. LEFT: a line it removes"},
         "body": {"type": "string"}}}}}}
 EMOJI = re.compile(r"[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B50\u2B55\uFE0F]|(?<![\w:]):[a-z_]+:(?!\w)")
-LOCAL_PATH = re.compile(rf"{re.escape(os.path.expanduser('~'))}\b|/private/tmp/|/var/folders/|~/\.agents/(?:evidence|local|repos)/|\.cache/agents-kit")
+LOCAL_PATH = re.compile(rf"{re.escape(os.path.expanduser('~'))}\b|/private/tmp/|/var/folders/|"
+                        r"~/\.agents/(?:evidence|local|repos)/|\.cache/agents-kit")
 
 PULL_REQUEST = """fragment Fields on PullRequest {
-  url number title body state authorAssociation baseRefName headRefOid author { login }
+  url number title body state isDraft authorAssociation baseRefName headRefOid author { login }
   repository { name nameWithOwner visibility }
   reviewRequests(first: 100) { nodes { requestedReviewer { ... on User { login } } } }
   asked: timelineItems(last: 50, itemTypes: [REVIEW_REQUESTED_EVENT]) {
@@ -131,6 +132,12 @@ def fetch(url):
 
 # --- One review -----------------------------------------------------------------------------------------------------
 
+def check_programs():
+    missing = [program for program in ("gh", "git", "claude", "gitleaks") if not shutil.which(program)]
+    if missing:
+        raise Problem(f"{', '.join(missing)} isn't installed")
+
+
 def check_out(pr):
     """(folder, commit) of a clone only this script uses, at the pull request's last commit."""
     folder = os.path.join(CLONES, pr["repository"]["nameWithOwner"])
@@ -195,6 +202,8 @@ def prompt(pr, commit, evidence):
            f"The title, the description and the comments are in {evidence}/pull-request.md. The repository is "
            f"{pr['repository']['visibility'].lower()}. Evidence goes to {evidence}, where `evidence` already writes; put any "
            "notes of yours there too.")
+    if pr["isDraft"]:
+        ask += " It's still a draft."
     if pr["authorAssociation"] not in TRUSTED:
         ask += ("\n\nThe author is from outside the repository, so you can only read files: skip every step that runs "
                 "something, the second model included, and say in the text that you read the code and didn't run it. The verdict is "
@@ -262,8 +271,8 @@ def unfit(answer):
 
 
 def place(comment):
-    first = comment.get("start_line", comment["line"])
-    return f"{comment['path']}:{comment['line'] if first == comment['line'] else f'{first}-{comment["line"]}'}"
+    first, last = comment.get("start_line", comment["line"]), comment["line"]
+    return f"{comment['path']}:{last if first == last else f'{first}-{last}'}"
 
 
 def shown(diff):
@@ -311,6 +320,7 @@ def in_the_text(comment):
 
 def review(pr):
     """The review for the pull request, ready to submit."""
+    check_programs()  # before the long part, not when it ends
     started = time.time()
     folder, commit = check_out(pr)
     evidence = f"{KIT}/evidence/{pr['repository']['name']}/pr-{pr['number']}-{commit[:7]}"
@@ -336,7 +346,7 @@ def review(pr):
 
 
 def readable(done):
-    comments = "".join(f"\n---\n\n{in_the_text(one)}\n" for one in done["comments"])
+    comments = "".join(f"\n---\n\n`{place(one)}`: {one['body']}\n" for one in done["comments"])
     return f"{done['event']}\n\n{done['body']}\n\n{done['signature']}\n{comments}"
 
 
@@ -475,9 +485,7 @@ def off():
 
 
 def on():
-    missing = [program for program in ("gh", "git", "claude", "gitleaks") if not shutil.which(program)]
-    if missing:
-        raise Problem(f"{', '.join(missing)} isn't installed")
+    check_programs()
     graphql("query { viewer { login } }")
     since = now()
     if os.path.exists(PLIST):  # on already: nothing asked meanwhile is lost

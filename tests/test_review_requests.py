@@ -95,7 +95,7 @@ def git(folder, *args):
 def request(asked=ASKED, number=7, association="MEMBER", **fields):
     me = {"requestedReviewer": {"login": "me"}}
     return {"url": f"https://github.com/acme/shop/pull/{number}", "number": number, "title": "Expire coupons", "body": "They expire now.",
-            "state": "OPEN", "authorAssociation": association, "baseRefName": "main", "headRefOid": "0" * 40, "author": {"login": "sam"},
+            "state": "OPEN", "isDraft": False, "authorAssociation": association, "baseRefName": "main", "headRefOid": "0" * 40, "author": {"login": "sam"},
             "repository": {"name": "shop", "nameWithOwner": "acme/shop", "visibility": "PRIVATE"},
             "reviewRequests": {"nodes": [me]}, "asked": {"nodes": [{"createdAt": asked, **me}]}, 
             "comments": {"nodes": [{"createdAt": LATER, "body": "Any news?", "viewerDidAuthor": False,
@@ -448,9 +448,12 @@ def one_review_at_a_time(base):
 
 
 def by_hand_it_submits_only_when_told_to(base):
-    new_world(base, request(asked="2025-01-01T00:00:00Z"))
+    new_world(base, request(asked="2025-01-01T00:00:00Z", isDraft=True))
+    bare = {**os.environ, "PATH": f"{base}/bin:/usr/bin:/bin"}  # with macOS's own Python, which is an old one
+    done = subprocess.run([SCRIPT, "review", URL], capture_output=True, text=True, env=bare)
+    assert "gitleaks isn't installed" in done.stderr and runs(base) == [], ("said before the review, not after it", done)
     done = subprocess.run([SCRIPT, "review", URL], capture_output=True, text=True)
-    assert "Nothing blocking." in done.stdout and submitted(base) == [], done
+    assert "Nothing blocking." in done.stdout and submitted(base) == [] and "a draft" in runs(base)[0]["prompt"], done
     done = subprocess.run([SCRIPT, "review", URL, "--post"], capture_output=True, text=True)
     assert f"{URL}#review" in done.stdout and len(submitted(base)) == 1, done
     done = subprocess.run([SCRIPT, "review", URL + "9"], capture_output=True, text=True)
