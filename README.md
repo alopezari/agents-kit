@@ -52,7 +52,7 @@ Three commands do the parts a model can't:
 | Hook | What it does |
 | --- | --- |
 | `guard_bash.py` | Stops commands that can't be undone or that reach other people: recursive deletes outside the working directory, discarded work, force pushes, pushes to a protected branch, merges, publishing, dropped databases, deploys, `sudo` |
-| `guard_mcp.py` | Stops writes to Linear, and to the services you add |
+| `guard_mcp.py` | Stops writes to Linear, Slack, Gmail and Google Calendar, and to the services you add |
 | `guard_files.py` | Asks before the design skill's own files (`PRODUCT.md`, `DESIGN.md`, `.impeccable/`) go into a repository other people work in |
 | `prompt_approvals.py` | Lets one through when your message asks for it ("merge it", "create the issue in Linear") |
 | `post_edit.py` | Checks each edited file's syntax |
