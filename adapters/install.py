@@ -349,6 +349,16 @@ def programs():
                 warn("agent-browser has no browser yet: run `agent-browser install`")
 
 
+def review_requests():
+    """Reviewing what others ask the user to review is the user's to turn on: only say how it's doing."""
+    print("Review requests")
+    done = run(f"{KIT}/bin/review-requests", "status")
+    first, *reviews = (done.stdout if done else "").splitlines() or ["`~/.agents/bin/review-requests status` said nothing"]
+    (ok if done and done.returncode == 0 else warn)(first)
+    for line in reviews:
+        print(f"      {line}")
+
+
 def older_versions():
     """Take away what an older version of the kit set up and this one doesn't have."""
     for path in OLD_LINKS:
@@ -402,6 +412,10 @@ def profile_files():
 
 def uninstall():
     older_versions()
+    if not doctor and os.path.exists(f"{HOME}/Library/LaunchAgents/com.agents-kit.review-requests.plist"):
+        done = run(f"{KIT}/bin/review-requests", "off")
+        if not done or done.returncode:
+            warn(f"couldn't stop the review requests: {done.stderr.strip() if done else 'no answer'}")
     for path in [f"{HOME}/.claude/CLAUDE.md", f"{HOME}/.codex/AGENTS.md", f"{HOME}/.gemini/config/AGENTS.md",
                  *(path for _, folder, _ in HARNESSES for path in glob.glob(f"{HOME}/{folder}/skills/*"))]:
         unlink(path, "the kit's")
@@ -434,6 +448,7 @@ def main():
             if shutil.which(program) or os.path.isdir(f"{HOME}/{folder}"):
                 wire()
         programs()
+        review_requests()
     if os.path.isdir(BACKUP):
         print(f"What was replaced is in {BACKUP}")
     return 0

@@ -42,12 +42,31 @@ Ask for a task end to end ("take this issue to a pull request", "work through th
 
 The skills say what a good result looks like and leave the rest to the agent. Nothing is stamped or numbered, and no step blocks the next one.
 
-Four commands do the parts a model can't:
+These commands do the parts a model can't:
 
 - `bin/evidence "<what it proves>" <command>` runs a check and keeps its log, and with `--video` a recording. Everything lands in `~/.agents/evidence/<repository>/<branch>/`, listed in its `index.md`.
 - `bin/decision-page` turns the agent's notes (`decision.md`), that evidence, the files changed and the pull request's CI into `decision.html`, one local file. The verdict comes from the results, not from the notes.
 - `bin/second-opinion < prompt` asks another provider's model: Antigravity, Codex or Claude, whichever is installed. `$SECOND_OPINION` names the one you want.
 - `bin/prune-merged` removes the worktrees and branches whose work is merged. A session start runs it for the worktrees once a day.
+
+## When someone asks you for a review
+
+```bash
+~/.agents/bin/review-requests on      # from now on
+~/.agents/bin/review-requests status  # what it did
+~/.agents/bin/review-requests off
+```
+
+While it's on, your Mac looks on GitHub every two minutes. When someone asks you to review a pull request, Claude Code reviews and tests it in a clone of its own and submits a GitHub review, signed as your agent's, with its findings and suggestions on the lines they're about. The [`kit-review-pr`](skills/kit-review-pr/SKILL.md) skill says how: it uses `kit-review` and `kit-validate`, and decides the verdict. It also works in a session, where you see the review before it's submitted.
+
+- It approves what comes out well of the review from several angles, the second model's attack and the tests. It requests changes when something has to be fixed, and comments on the rest. GitHub counts it as yours. Where one approval is enough to merge, nobody else may look at the change.
+- It only comments when the author is from outside the repository, when the pull request is yours, and instead of approving when the branch changed meanwhile.
+- After changes, the author gets a new review with GitHub's "Re-request review". A pull request where you commented after being asked, or have a review started, gets none.
+- Only requests on github.com made to you count, not those to your teams.
+- The agent is kept from writing to GitHub, and has no access to your Slack or mail. When the author is from outside the repository, it reads the code and never runs it. In a public repository, it gets only the comments of people who belong to it.
+- A review that fails is tried three times. Then you get a notification, and `status` says why. Each review's evidence is in `~/.agents/evidence/<repository>/pr-<number>-<commit>/`.
+
+To review one now, `~/.agents/bin/review-requests review <url>` prints the review, and `--post` submits it.
 
 ## What the hooks do
 
