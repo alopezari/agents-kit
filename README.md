@@ -62,8 +62,8 @@ While it's on, your Mac looks on GitHub every two minutes. When someone asks you
 - It never approves or requests changes: you stay as the pending reviewer.
 - To get a new review after changes, the author removes you as a reviewer and adds you again. A pull request where you commented after being asked gets none.
 - Only requests on github.com made to you count, not those to your teams.
-- The agent is kept from writing to GitHub, and has no access to your Slack or mail. When the author is from outside the repository, it reads the code and never runs it.
-- A review that fails is tried three times, and `status` says why it failed. Each review's evidence is in `~/.agents/evidence/<repository>/pr-<number>-<commit>/`.
+- The agent is kept from writing to GitHub, and has no access to your Slack or mail. When the author is from outside the repository, it reads the code and never runs it. In a public repository, it gets only the comments of people who belong to it.
+- A review that fails is tried three times. Then you get a notification, and `status` says why. Each review's evidence is in `~/.agents/evidence/<repository>/pr-<number>-<commit>/`.
 
 To review one now, `~/.agents/bin/review-requests review <url>` prints the comment, and `--post` leaves it there.
 

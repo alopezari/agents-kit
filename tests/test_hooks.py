@@ -20,6 +20,7 @@ import threading
 import time
 import traceback
 
+os.environ.pop("AGENTS_READ_ONLY_GITHUB", None)  # set when bin/review-requests has this suite run in a review
 KIT = kit_home.CHECKOUT
 H = os.path.join(KIT, "hooks") + "/"
 RESULTS = []

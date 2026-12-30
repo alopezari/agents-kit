@@ -42,6 +42,7 @@ AGENT_TIMEOUT = 90 * 60
 TRIES, RETRY_AFTER = 3, 30 * 60
 TRUSTED = ("OWNER", "MEMBER", "COLLABORATOR")
 COMMENT_MAX = 2500
+CUT_SHORT = "failed: it was cut short"
 SCHEMA = {"type": "object", "properties": {"comment": {"type": "string"}}, "required": ["comment"]}
 EMOJI = re.compile(r"[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B50\u2B55\uFE0F]|(?<![\w:]):[a-z_]+:(?!\w)")
 LOCAL_PATH = re.compile(rf"{re.escape(os.path.expanduser('~'))}\b|/private/tmp/|/var/folders/|~/\.agents/|\.cache/agents-kit")
@@ -52,14 +53,15 @@ PULL_REQUEST = """fragment Fields on PullRequest {
   reviewRequests(first: 100) { nodes { requestedReviewer { ... on User { login } } } }
   asked: timelineItems(last: 50, itemTypes: [REVIEW_REQUESTED_EVENT]) {
     nodes { ... on ReviewRequestedEvent { createdAt requestedReviewer { ... on User { login } } } } }
-  comments(last: 50) { nodes { createdAt body viewerDidAuthor author { login } } }
+  comments(last: 50) { nodes { createdAt body viewerDidAuthor authorAssociation author { login } } }
 }"""
 WAITING = PULL_REQUEST + """ query { viewer { login name }
-  search(type: ISSUE, first: 50, query: "is:pr is:open archived:false user-review-requested:@me sort:created-desc") {
+  search(type: ISSUE, first: 50, query: "is:pr is:open archived:false user-review-requested:@me sort:updated-desc") {
     nodes { ...Fields } } }"""
 ONE = PULL_REQUEST + """ query($url: URI!) { viewer { login name }
   resource(url: $url) { ...Fields ... on PullRequest { reviews(last: 50) { nodes {
-    body state author { login } comments(first: 50) { nodes { path line body author { login } } } } } } } }"""
+    body state authorAssociation author { login }
+    comments(first: 50) { nodes { path line body authorAssociation author { login } } } } } } } }"""
 
 
 class Problem(Exception):
@@ -152,6 +154,13 @@ def write_inputs(pr, folder, evidence):
     for one in pr["reviews"]["nodes"]:
         said += [(f" ({one['state'].lower()})", one)] if one["body"] else []
         said += [(f" on {comment['path']}:{comment['line'] or 'an older line'}", comment) for comment in one["comments"]["nodes"]]
+    if pr["authorAssociation"] in TRUSTED and pr["repository"]["visibility"] == "PUBLIC":
+        # This agent can run commands, and anyone can write there.
+        kept = [(where, it) for where, it in said if it["authorAssociation"] in TRUSTED]
+        if len(kept) < len(said):
+            kept.append(("", {"author": {"login": "review-requests"}, "body": f"{len(said) - len(kept)} comments of people from "
+                              "outside the repository, or of bots, are left out. Don't go and read them."}))
+        said = kept
     discussion = "\n\n".join(f"{(it['author'] or {}).get('login', 'someone')}{where}: {it['body']}" for where, it in said)
     with open(f"{evidence}/pull-request.md", "w") as fh:
         fh.write(f"# {pr['title']}\n\n{pr['body']}\n\n## Comments\n\n{discussion or 'None.'}\n")
@@ -323,10 +332,14 @@ def check(since):
             continue
         if not entry or entry["asked"] != pr["asked"]:
             entry = state["reviews"][pr["url"]] = {"asked": pr["asked"], "tries": 0, "retry": 0, "outcome": None}
+        if entry["tries"] >= TRIES and entry["outcome"] == CUT_SHORT:  # so nothing could say it then
+            entry["outcome"] = f"{CUT_SHORT} the last time"
+            save(state)
+            notify(f"{pr['url']} got no review: it was cut short")
         if entry["tries"] >= TRIES or entry["retry"] > time.time() or (entry["outcome"] and not entry["outcome"].startswith("failed")):
             continue
         # Written down before it starts: a review the machine cut short counts as a failed try.
-        entry.update(tries=entry["tries"] + 1, retry=time.time() + RETRY_AFTER, outcome="failed: it was cut short")
+        entry.update(tries=entry["tries"] + 1, retry=time.time() + RETRY_AFTER, outcome=CUT_SHORT)
         save(state)
         try:
             entry["outcome"] = answer(pr["url"], pr["asked"])
@@ -382,7 +395,7 @@ def on():
 
 
 def status():
-    """0 when it's working or off, 1 when something needs the user."""
+    """0 when it's off or looking for requests, 1 when it can't. A review that failed is only listed: `check` notified it."""
     if not os.path.exists(PLIST):
         print("Off. `~/.agents/bin/review-requests on` starts it.")
         return 0
@@ -394,9 +407,12 @@ def status():
         print(f"On, but it can't ask GitHub: {state['problem']}. It last could at {state['looked'] or 'no time yet'}.")
     else:
         print(f"On. It last looked at {state['looked'] or 'no time yet'}.")
+    with alone() as free:
+        for entry in state["reviews"].values():
+            if not free and entry["outcome"] == CUT_SHORT:
+                entry["outcome"] = "under way"
     for url, entry in list(state["reviews"].items())[-10:]:
         print(f"  {entry['asked']}  {url}  {entry['outcome']}")
-        wrong = wrong or entry["outcome"].startswith("failed") and entry["tries"] >= TRIES
     return 1 if wrong else 0
 
 

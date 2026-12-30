@@ -85,9 +85,10 @@ def request(asked=ASKED, number=7, association="MEMBER", **fields):
             "state": "OPEN", "authorAssociation": association, "baseRefName": "main", "author": {"login": "sam"},
             "repository": {"name": "shop", "nameWithOwner": "acme/shop", "visibility": "PRIVATE"},
             "reviewRequests": {"nodes": [me]}, "asked": {"nodes": [{"createdAt": asked, **me}]}, 
-            "comments": {"nodes": [{"createdAt": LATER, "body": "Any news?", "viewerDidAuthor": False, "author": {"login": "sam"}}]},
-            "reviews": {"nodes": [{"body": "", "state": "COMMENTED", "author": {"login": "kim"},
-                                   "comments": {"nodes": [{"path": "coupon.txt", "line": 1, "body": "UTC?", "author": None}]}}]}, **fields}
+            "comments": {"nodes": [{"createdAt": LATER, "body": "Any news?", "viewerDidAuthor": False,
+                                    "authorAssociation": "MEMBER", "author": {"login": "sam"}}]},
+            "reviews": {"nodes": [{"body": "", "state": "COMMENTED", "authorAssociation": "NONE", "author": {"login": "kim"},
+                                   "comments": {"nodes": [{"path": "coupon.txt", "line": 1, "body": "UTC?", "authorAssociation": "NONE", "author": None}]}}]}, **fields}
 
 
 def write(path, value):
@@ -215,6 +216,16 @@ def the_code_of_an_outsider_is_only_read(base):
             "auto" if trusted else "dontAsk"), association
 
 
+def an_agent_that_can_run_commands_gets_no_comment_of_an_outsider(base):
+    for visibility, association, told in (("PUBLIC", "MEMBER", False), ("PRIVATE", "MEMBER", True), ("PUBLIC", "NONE", True)):
+        folder = f"{base}/{visibility}-{association}"
+        os.makedirs(folder)
+        new_world(folder, request(association=association, repository={"name": "shop", "nameWithOwner": "acme/shop", "visibility": visibility}))
+        check()
+        discussion = open(os.path.join(runs(folder)[0]["env"]["EVIDENCE_DIR"], "pull-request.md")).read()
+        assert ("UTC?" in discussion) == told and ("1 comments of" in discussion) != told and "Any news?" in discussion, discussion
+
+
 def a_comment_that_cannot_be_posted_is_written_again_once(base):
     token = "ghp_" + "aB3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW3xY5"
     for at, (bad, why) in enumerate((("Nice \U0001F389", "an emoji"), ("Nice :tada: work", "an emoji"), ("x" * 3000, "characters long"),
@@ -261,11 +272,18 @@ def a_failed_review_is_tried_again_later_and_said(base):
         check()
         assert len(runs(base)) == tries
     assert URL in open(f"{base}/notified").read() and len(open(f"{base}/notified").readlines()) == 1
+    state = requests.load()
+    state["reviews"][URL]["outcome"] = requests.CUT_SHORT  # the third time the machine went off
+    requests.save(state)
+    check()
+    assert "cut short" in check()[URL] and len(open(f"{base}/notified").readlines()) == 2, "said once"
+    state["reviews"][URL]["outcome"] = "failed: You've hit your limit"
+    requests.save(state)
     os.makedirs(os.path.dirname(requests.PLIST), exist_ok=True)
     write(requests.PLIST, "")
     write(f"{base}/loaded", "")
     done = subprocess.run([SCRIPT, "status"], capture_output=True, text=True)
-    assert done.returncode == 1 and "hit your limit" in done.stdout, done
+    assert done.returncode == 0 and "hit your limit" in done.stdout, "said, and not a broken job for ever after"
 
 
 def an_agent_that_takes_too_long_is_stopped(base):
@@ -346,6 +364,7 @@ def turned_on_it_looks_from_then_on_and_off_ends_it(base):
     deadline = time.monotonic() + 20
     while not runs(base) and time.monotonic() < deadline:
         time.sleep(0.1)
+    assert "under way" in run("status").stdout and "cut short" not in run("status").stdout
     looking.send_signal(signal.SIGTERM)  # what launchd does to the job
     looking.wait(20)
     agent = runs(base)[0]["cwd"]
@@ -358,7 +377,8 @@ def turned_on_it_looks_from_then_on_and_off_ends_it(base):
 
 kit_home.run([a_request_gets_one_signed_comment, what_happened_while_another_review_ran_counts,
               without_a_test_it_does_not_say_tested, only_new_requests_made_to_the_user_count,
-              the_code_of_an_outsider_is_only_read, a_comment_that_cannot_be_posted_is_written_again_once,
+              the_code_of_an_outsider_is_only_read, an_agent_that_can_run_commands_gets_no_comment_of_an_outsider,
+              a_comment_that_cannot_be_posted_is_written_again_once,
               nothing_is_posted_where_the_review_is_not_wanted_any_more, a_failed_review_is_tried_again_later_and_said,
               an_agent_that_takes_too_long_is_stopped, each_review_starts_from_a_clean_checkout, one_review_at_a_time,
               by_hand_it_posts_only_when_told_to, turned_on_it_looks_from_then_on_and_off_ends_it], "review-requests")
