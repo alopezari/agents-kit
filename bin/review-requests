@@ -10,16 +10,19 @@
 Only requests made to you, not to your teams, on github.com and on the GitHub Enterprise servers in
 ~/.agents/local/github-hosts.json:
 
-  {"github.example.com": {"proxy": "socks5h://127.0.0.1:18080", "tunnel": ["ssh", "-N", "-D", "127.0.0.1:18080", "..."]}}
+  {"github.example.com": {
+    "proxy": "socks5h://127.0.0.1:18080",
+    "tunnel": ["ssh", "-N", "-D", "127.0.0.1:18080", "-o", "BatchMode=yes", "-o", "ExitOnForwardFailure=yes",
+               "-o", "ServerAliveInterval=30", "proxy.example.com"]}}
 
-Both are optional: the proxy it's reached through, and the command that opens that proxy when it isn't answering, which has to
-do it without asking anything. A server that can't be reached doesn't stop the others: its requests wait until it can.
+Both are optional: the proxy it's reached through, and the command that opens that proxy when it isn't answering. The command
+has to do it without asking anything, and end when the connection is lost, or nobody opens it again. A server that can't be
+reached doesn't stop the others: its requests wait until it can.
 
-The agent is Claude Code; it follows
-skills/kit-review-pr/SKILL.md and is kept from writing to GitHub: this script submits the review, which approves, requests
-changes or comments as yours. It leaves alone a pull request where you commented after being asked or have a review started.
-Someone from outside the repository gets a review that reads the code, never runs it and only comments. The evidence of each
-review is in ~/.agents/evidence/<repository>/pr-<number>-<commit>/.
+The agent is Claude Code; it follows skills/kit-review-pr/SKILL.md and is kept from writing to GitHub: this script submits
+the review, which approves, requests changes or comments as yours. It leaves alone a pull request where you commented after
+being asked or have a review started. Someone from outside the repository gets a review that reads the code, never runs it and
+only comments. The evidence of each review is in ~/.agents/evidence/<repository>/pr-<number>-<commit>/.
 """
 import contextlib
 import datetime
@@ -119,8 +122,9 @@ def hosts():
             mine = json.load(fh)
         for host, way in mine.items():
             proxy, tunnel = way.get("proxy"), way.get("tunnel")
-            if not re.fullmatch(r"[a-z0-9][a-z0-9.-]*", host) or set(way) - {"proxy", "tunnel"} or (tunnel and not proxy) \
-                    or (proxy and not urllib.parse.urlsplit(proxy).port) or not isinstance(tunnel or [], list) \
+            if host == "github.com" or not re.fullmatch(r"[a-z0-9][a-z0-9.-]*", host) or set(way) - {"proxy", "tunnel"} \
+                    or (tunnel and not proxy) or not isinstance(tunnel or [], list) \
+                    or (proxy and not re.fullmatch(r"(https?|socks5h?)://[\w.-]+:\d{1,5}", proxy)) \
                     or not all(isinstance(word, str) for word in tunnel or []):
                 raise ValueError(f"{host} isn't written as `review-requests --help` says")
     except FileNotFoundError:
@@ -516,8 +520,12 @@ def answer(url, asked):
 
 def check(since):
     """Answer each request made after `since`, once. A failed one is tried again later, a few times."""
-    state, requests = load(), []
-    for host, way in hosts().items():
+    state, requests, ways = load(), [], hosts()
+
+    def out_of_reach(host, problem):
+        state["hosts"][host].update(problem=str(problem), retry=time.time() + TUNNEL_AGAIN if ways[host].get("tunnel") else 0)
+
+    for host, way in ways.items():
         look = state["hosts"].setdefault(host, {"looked": None, "problem": None, "retry": 0})
         if way.get("tunnel") and look["retry"] > time.time() and not answers(way["proxy"]):
             continue
@@ -525,7 +533,7 @@ def check(since):
             requests += waiting(host)
             look.update(looked=now(), problem=None, retry=0)
         except Problem as problem:
-            look.update(problem=str(problem), retry=time.time() + TUNNEL_AGAIN if way.get("tunnel") else 0)
+            out_of_reach(host, problem)
         save(state)
     for pr in sorted(requests, key=lambda pr: pr["asked"] or ""):
         entry = state["reviews"].get(pr["url"])
@@ -538,6 +546,12 @@ def check(since):
             save(state)
             notify(f"{pr['url']} got no review: it was cut short")
         if entry["tries"] >= TRIES or entry["retry"] > time.time() or (entry["outcome"] and not entry["outcome"].startswith("failed")):
+            continue
+        try:
+            reach(host_of(pr["url"]))  # the reviews before this one took a while
+        except Problem as problem:
+            out_of_reach(host_of(pr["url"]), problem)
+            save(state)
             continue
         # Written down before it starts: a review the machine cut short counts as a failed try.
         entry.update(tries=entry["tries"] + 1, retry=time.time() + RETRY_AFTER, outcome=CUT_SHORT)

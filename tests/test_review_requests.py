@@ -502,6 +502,19 @@ def a_server_that_cannot_be_reached_does_not_stop_the_others(base):
             opened.kill()
 
 
+def a_server_lost_while_another_review_ran_costs_no_try(base):
+    new_world(base, request(), request(url=THERE, asked="2026-01-02T00:00:01Z"))
+    with another_server(base, None) as (port, _):
+        answer, requests.answer = requests.answer, lambda url, asked: (write(requests.HOSTS, {"github.example.com": {
+            "proxy": f"socks5h://127.0.0.1:{free_port()}", "tunnel": ["/bin/sh", "-c", "echo Offline >&2; exit 255"]}}), "commented")[1]
+        try:
+            assert check() == {URL: "commented", THERE: None}, "the first one took the tunnel with it"
+        finally:
+            requests.answer = answer
+        state = requests.load()
+        assert state["reviews"][THERE]["tries"] == 0 and "Offline" in state["hosts"]["github.example.com"]["problem"], state
+
+
 def only_the_servers_the_user_wrote_down_are_asked(base):
     new_world(base, request(), request(url=THERE))
     done = subprocess.run([SCRIPT, "review", THERE], capture_output=True, text=True)
@@ -509,10 +522,11 @@ def only_the_servers_the_user_wrote_down_are_asked(base):
     write(requests.PLIST, "")
     write(f"{base}/loaded", "")
     for wrong in ("{", "[]", {"../up": {}}, {"github.example.com": {"prxy": "socks5h://127.0.0.1:1"}}, {"github.example.com": {"proxy": "127.0.0.1"}},
-                  {"github.example.com": {"proxy": "socks5h://127.0.0.1:1", "tunnel": "ssh -N"}}, {"github.example.com": {"tunnel": ["ssh"]}}):
+                  {"github.example.com": {"proxy": "socks5h://127.0.0.1:1", "tunnel": "ssh -N"}}, {"github.example.com": {"tunnel": ["ssh"]}},
+                  {"github.example.com": {"proxy": "http://me:secret@127.0.0.1:1"}}, {"github.com": {"proxy": "socks5h://127.0.0.1:1"}}):
         write(requests.HOSTS, wrong)
         done = subprocess.run([SCRIPT, "status"], capture_output=True, text=True)
-        assert done.returncode == 1 and "github-hosts.json can't be used" in done.stdout, (wrong, done)
+        assert done.returncode == 1 and "github-hosts.json can't be used" in done.stdout and "secret" not in done.stdout, (wrong, done)
 
 
 def what_an_older_version_wrote_down_still_counts(base):
@@ -591,5 +605,6 @@ kit_home.run([a_request_gets_one_signed_review, what_it_found_goes_on_the_lines_
               nothing_is_submitted_where_the_review_is_not_wanted_any_more, a_failed_review_is_tried_again_later_and_said,
               an_agent_that_takes_too_long_is_stopped, each_review_starts_from_a_clean_checkout,
               a_request_on_another_server_is_answered_there, a_server_that_cannot_be_reached_does_not_stop_the_others,
+              a_server_lost_while_another_review_ran_costs_no_try,
               only_the_servers_the_user_wrote_down_are_asked, what_an_older_version_wrote_down_still_counts, one_review_at_a_time,
               by_hand_it_submits_only_when_told_to, turned_on_it_looks_from_then_on_and_off_ends_it], "review-requests")
