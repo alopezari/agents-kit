@@ -22,11 +22,11 @@ What you write goes out under the user's name, to a coworker. A wrong finding co
 
 ## The verdict
 
-- **`APPROVE`** when nothing has to change before merging and you saw what it promises work. Small optional suggestions can go with it.
+- **`APPROVE`** only when it's obvious: a small change anyone could follow whole in a few minutes, that you saw work, with nothing to fix, and that couldn't hurt much if you were wrong. Money, people's data, permissions, security, migrations and public contracts are never obvious.
 - **`REQUEST_CHANGES`** when something you confirmed has to be fixed before merging: it breaks, loses or exposes something, or doesn't do what it promises.
-- **`COMMENT`** for the rest: you have a question whose answer could change the verdict, something that matters couldn't be tested, you only read the code, or the pull request is a draft that nothing blocks.
+- **`COMMENT`** for the rest: you found nothing that blocks but it isn't obvious, you have a question whose answer could change the verdict, something that matters couldn't be tested, you only read the code, or the pull request is a draft that nothing blocks.
 
-In doubt between two, take the milder one, and never approve what you doubt. A comment doesn't lift changes the user's agent requested before: when they are solved and nothing new blocks, approve, and say what you couldn't test.
+In doubt between two, comment. When nothing blocks and you don't approve, say so, and that the approval is left to the user, by name. The same goes for changes the user's agent requested before and that are solved now: a comment doesn't lift them, so say that the user has to.
 
 ## The review
 
