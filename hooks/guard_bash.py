@@ -95,7 +95,7 @@ REVIEWING_RULES = [
     (r"\bgh\s+(?!(?:(?:-R|--repo)(?:=|\s+)\S+\s+)?(?:(?:pr|issue|run|repo|release|workflow)\s+(?:view|diff|checks|list|status|download)"
      r"|search|status|--version|api(?!(?s:.*)\s(?:-[a-z]*[XfF]|--(?:method|field|raw-field|input))))\b)",
      "`gh` beyond reading, or `gh api` in a command with an -f, -F or -X: in this review the script that started you writes "
-     "to GitHub. What you have to say goes in the comment you answer with."),
+     "to GitHub. What you have to say goes in the review you answer with."),
     (GIT + r"push\b", "`git push`: a review changes nothing in the pull request."),
 ]
 

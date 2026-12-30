@@ -37,13 +37,18 @@ if args[:2] == ["api", "graphql"]:
     print(json.dumps({"data": data}))
 elif args[:2] == ["repo", "clone"]:
     sys.exit(subprocess.run(["git", "clone", "--quiet", f"{fake}/origin", args[3]]).returncode)
-elif args[:2] == ["pr", "comment"]:
-    body = sys.stdin.read()
-    for pr in github:
-        if pr["url"] == args[2]:
-            pr["comments"]["nodes"].append({"createdAt": "2026-06-01T00:00:00Z", "body": body, "viewerDidAuthor": True, "author": {"login": "me"}})
+elif args[:3] == ["api", "-X", "POST"] and args[3].endswith("/reviews") and args[4:] == ["--input", "-"]:
+    review = json.load(sys.stdin)
+    for refused in open(f"{fake}/refused").read().split() if os.path.exists(f"{fake}/refused") else []:
+        if review.get(refused):
+            sys.exit("gh: Unprocessable Entity (HTTP 422)")
+    if os.path.exists(f"{fake}/breaks"):
+        sys.exit("gh: Server Error (HTTP 502)")
+    [pr] = [pr for pr in github if args[3] == f"repos/acme/shop/pulls/{pr['number']}/reviews"]
+    pr["submitted"] = pr.get("submitted", []) + [review]
+    pr["reviewRequests"]["nodes"] = []  # as GitHub does
     json.dump(github, open(f"{fake}/github.json", "w"))
-    print(f"{args[2]}#comment")
+    print(json.dumps({"html_url": f"{pr['url']}#review"}))
 """
 CLAUDE = """#!/usr/bin/env python3
 import json, os, sys, time
@@ -60,7 +65,8 @@ if answer == "crash":
     sys.exit("You've hit your limit")
 if os.path.exists(f"{fake}/tests-something"):
     open(os.path.join(os.environ["EVIDENCE_DIR"], "index.md"), "w").write("| Check |")
-print(json.dumps({"session_id": "s1", "structured_output": {"comment": answer}}))
+review = {"event": "COMMENT", "comments": [], **(answer if isinstance(answer, dict) else {"body": answer})}
+print(json.dumps({"session_id": "s1", "structured_output": review}))
 """
 CAFFEINATE = '#!/bin/sh\nwhile [ "${1#-}" != "$1" ]; do shift; done\nexec "$@"\n'
 OSASCRIPT = '#!/bin/sh\nfor last; do :; done\necho "$last" >> "$FAKE/notified"\n'
@@ -82,12 +88,12 @@ def git(folder, *args):
 def request(asked=ASKED, number=7, association="MEMBER", **fields):
     me = {"requestedReviewer": {"login": "me"}}
     return {"url": f"https://github.com/acme/shop/pull/{number}", "number": number, "title": "Expire coupons", "body": "They expire now.",
-            "state": "OPEN", "authorAssociation": association, "baseRefName": "main", "author": {"login": "sam"},
+            "state": "OPEN", "authorAssociation": association, "baseRefName": "main", "headRefOid": "0" * 40, "author": {"login": "sam"},
             "repository": {"name": "shop", "nameWithOwner": "acme/shop", "visibility": "PRIVATE"},
             "reviewRequests": {"nodes": [me]}, "asked": {"nodes": [{"createdAt": asked, **me}]}, 
             "comments": {"nodes": [{"createdAt": LATER, "body": "Any news?", "viewerDidAuthor": False,
                                     "authorAssociation": "MEMBER", "author": {"login": "sam"}}]},
-            "reviews": {"nodes": [{"body": "", "state": "COMMENTED", "authorAssociation": "NONE", "author": {"login": "kim"},
+            "reviews": {"nodes": [{"body": "", "state": "COMMENTED", "viewerDidAuthor": False, "authorAssociation": "NONE", "author": {"login": "kim"},
                                    "comments": {"nodes": [{"path": "coupon.txt", "line": 1, "body": "UTC?", "authorAssociation": "NONE", "author": None}]}}]}, **fields}
 
 
@@ -116,8 +122,10 @@ def new_world(base, *prs, answers=("Nothing blocking. The tests pass.",)):
     git(f"{base}/origin", "checkout", "-q", "-b", "change")
     write(f"{base}/origin/coupon.txt", "expires\n")
     git(f"{base}/origin", "commit", "-qam", "expire")
+    head = subprocess.run(["git", "-C", f"{base}/origin", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     for pr in prs:
         git(f"{base}/origin", "update-ref", f"refs/pull/{pr['number']}/head", "HEAD")
+        pr["headRefOid"] = head
     git(f"{base}/origin", "checkout", "-q", "main")
     write(f"{base}/github.json", list(prs))
     write(f"{base}/answers.json", list(answers))
@@ -132,9 +140,8 @@ def check():
     return {url: entry["outcome"] for url, entry in requests.load()["reviews"].items()}
 
 
-def posted(base):
-    return [comment["body"] for pr in json.load(open(f"{base}/github.json")) for comment in pr["comments"]["nodes"]
-            if comment["viewerDidAuthor"]]
+def submitted(base):
+    return [review for pr in json.load(open(f"{base}/github.json")) for review in pr.get("submitted", [])]
 
 
 def runs(base):
@@ -148,47 +155,140 @@ def try_again_now():
     requests.save(state)
 
 
-def a_request_gets_one_signed_comment(base):
+def a_request_gets_one_signed_review(base):
     new_world(base, request())
     write(f"{base}/tests-something", "")
     os.environ["CLAUDE_CODE_SESSION_ID"] = "another session"
-    assert check() == {URL: f"posted {URL}#comment"}
-    [comment] = posted(base)
-    said, signed = comment.strip().split("\n\n")
-    assert said == "Nothing blocking. The tests pass." and signed.startswith("_Reviewed and tested by Alex's agent, on Alex's behalf, at "), comment
+    assert check() == {URL: f"commented: {URL}#review"}
+    [review] = submitted(base)
+    said, signed = review["body"].split("\n\n")
+    assert said == "Nothing blocking. The tests pass." and signed.startswith("_Reviewed and tested by Alex's agent, on Alex's behalf, at "), review
     [run] = runs(base)
     commit = subprocess.run(["git", "-C", f"{base}/origin", "rev-parse", "change"], capture_output=True, text=True).stdout
-    assert signed.endswith(f" {commit[:7]}._") and open(f"{run['cwd']}/coupon.txt").read() == "expires\n"
+    assert f" {commit[:7]}. " in signed and signed.endswith("\"Re-request review\"._") and review["commit_id"] == commit.strip(), review
+    assert open(f"{run['cwd']}/coupon.txt").read() == "expires\n"
     assert run["args"][run["args"].index("--setting-sources") + 1] == "user" and "--strict-mcp-config" in run["args"], run["args"]
     assert "CLAUDE_CODE_SESSION_ID" not in run["env"] and run["env"]["AGENTS_READ_ONLY_GITHUB"], "the guard reads it"
     evidence = run["env"]["EVIDENCE_DIR"]
     assert evidence.endswith(f"/evidence/shop/pr-7-{commit[:7]}") and "+expires" in open(f"{evidence}/change.diff").read()
     told = open(f"{evidence}/pull-request.md").read()
     assert "They expire now." in told and "sam: Any news?" in told and "someone on coupon.txt:1: UTC?" in told, told
-    assert open(f"{evidence}/comment.md").read() == comment
+    assert review["body"] in open(f"{evidence}/review.md").read()
 
     check()
     assert len(runs(base)) == 1, "once"
-    os.remove(requests.STATE)  # as when the machine stops right after posting
-    assert check() == {URL: "not posted: you had already commented"} and len(runs(base)) == 1 and len(posted(base)) == 1
+    os.remove(requests.STATE)  # as when the machine stops right after submitting
+    assert check() == {} and len(runs(base)) == 1 and len(submitted(base)) == 1
 
     [pr] = json.load(open(f"{base}/github.json"))
-    pr["asked"] = request(asked=LATER)["asked"]
+    pr.update(asked=request(asked=LATER)["asked"], reviewRequests=request()["reviewRequests"])
     write(f"{base}/github.json", [pr])
     check()
-    assert len(runs(base)) == 2 and len(posted(base)) == 2, "asked again, so reviewed again"
+    assert len(runs(base)) == 2 and len(submitted(base)) == 2, "asked again, so reviewed again"
+
+
+def on(line, path="coupon.txt", side="RIGHT", **fields):
+    return {"path": path, "line": line, "side": side, "body": "```suggestion\nexpires today\n```", **fields}
+
+
+def what_it_found_goes_on_the_lines_and_the_rest_in_the_text(base):
+    here, removed, wide = on(1), on(1, side="LEFT"), on(1, start_line=1)
+    new_world(base, request(), answers=({"event": "REQUEST_CHANGES", "body": "One thing.", "comments": [
+        here, removed, wide, on(40), on(3, path="other.txt")]},))
+    assert check()[URL].startswith("changes requested: ")
+    [review] = submitted(base)
+    assert review["event"] == "REQUEST_CHANGES" and review["comments"] == [here, removed, here], review
+    _, line, other, signature = review["body"].split("\n\n")
+    assert line == "`coupon.txt:40`: ```\nexpires today\n```" and other.startswith("`other.txt:3`: ") and signature.startswith("_Reviewed"), review
+
+
+def the_lines_are_those_github_shows(base):
+    write(f"{base}/before", "".join(f"{n}\n" for n in range(1, 41)))
+    git(base, "init", "-q")
+    for name in ("old name.txt", "ñ.txt"):
+        shutil.copy(f"{base}/before", f"{base}/{name}")
+    write(f"{base}/gone.txt", "a\nb\n")
+    git(base, "add", ".")
+    git(base, "commit", "-qm", "before")
+    git(base, "update-ref", "refs/remotes/origin/main", "HEAD")
+    git(base, "mv", "old name.txt", "new name.txt")
+    git(base, "rm", "-q", "gone.txt")
+    lines = [f"{n}\n" for n in range(1, 41)]
+    lines[9:10] = ["-- a\n", "++ b\n"]
+    lines[30] = "changed\n"
+    write(f"{base}/new name.txt", "".join(lines))
+    write(f"{base}/ñ.txt", "".join(lines[1:]))
+    git(base, "add", ".")
+    git(base, "commit", "-qm", "after")
+    git(base, "config", "diff.noprefix", "true")
+    git(base, "config", "diff.context", "0")
+    parts = requests.shown(requests.write_inputs(request(), base, f"{base}/evidence"))
+    by_path = {}
+    for part in parts:
+        for path, side, line in part:
+            by_path.setdefault((path, side), []).append(line)
+    assert sorted(by_path[("gone.txt", "LEFT")]) == [1, 2] and ("gone.txt", "RIGHT") not in by_path, by_path
+    assert sorted(by_path[("new name.txt", "RIGHT")]) == [*range(7, 15), *range(28, 35)], by_path
+    assert sorted(by_path[("new name.txt", "LEFT")]) == [*range(7, 14), *range(27, 34)], by_path
+    assert ("ñ.txt", "RIGHT") in by_path and not any(path == "old name.txt" for path, _ in by_path), by_path
+    pr = {**request(), "viewer": {"login": "me"}}
+    across = requests.settle({"event": "COMMENT", "body": "", "comments": [on(30, path="new name.txt", start_line=10)]}, pr,
+                             open(f"{base}/evidence/change.diff").read())
+    inside = requests.settle({"event": "COMMENT", "body": "", "comments": [on(12, path="new name.txt", start_line=10)]}, pr,
+                             open(f"{base}/evidence/change.diff").read())
+    assert across["comments"] == [] and inside["comments"][0]["start_line"] == 10 and inside["comments"][0]["start_side"] == "RIGHT"
+
+
+def it_approves_only_what_it_reviewed_and_could_run(base):
+    approve = {"event": "APPROVE", "body": "All good.", "comments": []}
+    for at, (pr, meanwhile, event) in enumerate(((request(), None, "APPROVE"), (request(association="NONE"), None, "COMMENT"),
+                                                 (request(author={"login": "me"}), None, "COMMENT"),
+                                                 (request(), {"headRefOid": "f" * 40}, "COMMENT"))):
+        folder = f"{base}/{at}"
+        os.makedirs(folder)
+        new_world(folder, pr, answers=(approve,))
+        if meanwhile:
+            write(f"{folder}/meanwhile.json", [{**pr, **meanwhile}])
+        assert check()[URL].startswith(requests.DONE[event]), check()
+        [review] = submitted(folder)
+        assert review["event"] == event and ("isn't an approval" in review["body"]) == bool(meanwhile), review
+    folder = f"{base}/blocks"
+    os.makedirs(folder)
+    new_world(folder, request(association="NONE"), answers=({**approve, "event": "REQUEST_CHANGES"},))
+    check()
+    assert submitted(folder)[0]["event"] == "COMMENT", "nobody would lift it"
+
+
+def what_github_does_not_take_on_the_lines_goes_in_the_text(base):
+    answer = {"event": "REQUEST_CHANGES", "body": "One thing.", "comments": [on(1)]}
+    for at, (refused, moved) in enumerate((("comments", False), ("commit_id", True))):
+        folder = f"{base}/{at}"
+        os.makedirs(folder)
+        pr = request()
+        new_world(folder, pr, answers=(answer,))
+        write(f"{folder}/refused", refused)
+        if moved:
+            write(f"{folder}/meanwhile.json", [{**pr, "headRefOid": "f" * 40}])
+        check()
+        [review] = submitted(folder)
+        assert "comments" not in review and "`coupon.txt:1`: " in review["body"] and ("commit_id" in review) != moved, review
+        assert review["event"] == "REQUEST_CHANGES" and review["body"].endswith("\"Re-request review\"._"), review
+    os.makedirs(f"{base}/breaks-it")
+    new_world(f"{base}/breaks-it", request(), answers=(answer,))
+    write(f"{base}/breaks-it/breaks", "")
+    assert "HTTP 502" in check()[URL]
 
 
 def what_happened_while_another_review_ran_counts(base):
     new_world(base, request(), request(number=8, asked="2026-01-02T00:00:01Z"))
     write(f"{base}/meanwhile.json", [request(), request(number=8, state="CLOSED")])
-    assert check()[f"{URL[:-1]}8"].startswith("not posted") and len(runs(base)) == 1
+    assert check()[f"{URL[:-1]}8"].startswith("not submitted") and len(runs(base)) == 1
 
 
 def without_a_test_it_does_not_say_tested(base):
     new_world(base, request())
     check()
-    assert "_Reviewed by Alex's agent, on Alex's behalf, at " in posted(base)[0], posted(base)
+    assert "_Reviewed by Alex's agent, on Alex's behalf, at " in submitted(base)[0]["body"], submitted(base)
     index = os.path.join(runs(base)[0]["env"]["EVIDENCE_DIR"], "index.md")
     write(index, "| Check |")
     os.utime(index, (1, 1))  # from an earlier review of the same commit
@@ -226,44 +326,52 @@ def an_agent_that_can_run_commands_gets_no_comment_of_an_outsider(base):
         assert ("UTC?" in discussion) == told and ("1 comments of" in discussion) != told and "Any news?" in discussion, discussion
 
 
-def a_comment_that_cannot_be_posted_is_written_again_once(base):
+def a_review_that_cannot_be_submitted_is_written_again_once(base):
     token = "ghp_" + "aB3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW3xY5"
     for at, (bad, why) in enumerate((("Nice \U0001F389", "an emoji"), ("Nice :tada: work", "an emoji"), ("x" * 3000, "characters long"),
-                                     (f"See {kit_home.HOME}/notes.md", "a path of this machine"), ("", "it is empty"),
-                                     (f"I used token = '{token}'", "a secret"))):
+                                     (f"See {kit_home.HOME}/notes.md", "a path of this machine"), ("", "the text is empty"),
+                                     (f"I used token = '{token}'", "a secret"),
+                                     ({"body": "One.", "comments": [on(1), on(1, body="Nice \U0001F389")]}, "coupon.txt:1 has an emoji"),
+                                     ({"body": "One.", "comments": [on(1, path=f"{kit_home.HOME}/shop/coupon.txt")]}, "a path of this machine"),
+                                     ({"body": "One.", "comments": [on(1)] * 16}, "16 comments on lines"))):
         folder = f"{base}/{at}"
         os.makedirs(folder)
         new_world(folder, request(), answers=(bad, "Nothing blocking."))
         check()
         first, second = runs(folder)
         assert why in second["prompt"] and second["args"][-2:] == ["--resume", "s1"], (bad, second["prompt"])
-        assert posted(folder)[0].startswith("Nothing blocking.") and len(posted(folder)) == 1, bad
+        assert submitted(folder)[0]["body"].startswith("Nothing blocking.") and len(submitted(folder)) == 1, bad
 
         os.makedirs(f"{folder}/still")
         new_world(f"{folder}/still", request(), answers=(bad, bad))
-        assert why in check()[URL] and "comment.md" in check()[URL] and posted(f"{folder}/still") == [], bad
-    for fine in ("`Session::fetch:` in a:b: is wrong", "see `~/.config/app` at 10:30:15", ".agents/hooks/x.py:9: no `:param:`", "it costs 5 € → fine"):
-        assert requests.unfit(fine) is None, (fine, requests.unfit(fine))
+        assert why in check()[URL] and "review.md" in check()[URL] and submitted(f"{folder}/still") == [], bad
+    for fine in ("`Session::fetch:` in a:b: is wrong", "see `~/.config/app` at 10:30:15", ".agents/hooks/x.py:9: no `:param:`",
+                 "```suggestion\ndone = '\u2713'\n```", "it costs 5 € → fine"):
+        said = {"body": fine, "comments": [on(1, body=fine)]}
+        assert requests.unfit(said) is None, (fine, requests.unfit(said))
 
 
-def nothing_is_posted_where_the_review_is_not_wanted_any_more(base):
+def nothing_is_submitted_where_the_review_is_not_wanted_any_more(base):
     answered = {"nodes": [{"createdAt": LATER, "body": "Looks good, one question.", "viewerDidAuthor": True,
                            "author": {"login": "me"}}]}
-    for at, (meanwhile, outcome) in enumerate(((request(state="MERGED"), "not posted: the review wasn't"), (request(asked=LATER), "not posted: they asked again"),
-                                               (request(reviewRequests={"nodes": []}), "not posted: the review wasn't"),
-                                               (request(comments=answered), "not posted: you had already commented"))):
+    started = {"nodes": [{"body": "", "state": "PENDING", "viewerDidAuthor": True, "authorAssociation": "MEMBER", "author": {"login": "me"},
+                          "comments": {"nodes": []}}]}
+    for at, (meanwhile, outcome) in enumerate(((request(state="MERGED"), "not submitted: the review wasn't"), (request(asked=LATER), "not submitted: they asked again"),
+                                               (request(reviewRequests={"nodes": []}), "not submitted: the review wasn't"),
+                                               (request(comments=answered), "not submitted: you were already on it"),
+                                               (request(reviews=started), "not submitted: you were already on it"))):
         folder = f"{base}/{at}"
         os.makedirs(folder)
         new_world(folder, request())
         write(f"{folder}/meanwhile.json", [meanwhile])
         assert check()[URL].startswith(outcome), (outcome, check())
-        assert posted(folder) == [] and len(runs(folder)) == 1
+        assert submitted(folder) == [] and len(runs(folder)) == 1
 
 
 def a_failed_review_is_tried_again_later_and_said(base):
     new_world(base, request(), request(number=8, asked="2026-01-02T00:00:01Z"), answers=("crash", "Fine."))
     outcomes = check()
-    assert "hit your limit" in outcomes[URL] and outcomes[f"{URL[:-1]}8"].startswith("posted"), "one doesn't keep the other waiting"
+    assert "hit your limit" in outcomes[URL] and outcomes[f"{URL[:-1]}8"].startswith("commented"), "one doesn't keep the other waiting"
     check()
     assert len(runs(base)) == 2, "not before a while"
     write(f"{base}/answers.json", ["crash"])
@@ -327,12 +435,12 @@ def one_review_at_a_time(base):
         assert "another review is running" in subprocess.run([SCRIPT, "review", URL], capture_output=True, text=True).stderr
 
 
-def by_hand_it_posts_only_when_told_to(base):
+def by_hand_it_submits_only_when_told_to(base):
     new_world(base, request(asked="2025-01-01T00:00:00Z"))
     done = subprocess.run([SCRIPT, "review", URL], capture_output=True, text=True)
-    assert "Nothing blocking." in done.stdout and posted(base) == [], done
+    assert "Nothing blocking." in done.stdout and submitted(base) == [], done
     done = subprocess.run([SCRIPT, "review", URL, "--post"], capture_output=True, text=True)
-    assert f"{URL}#comment" in done.stdout and len(posted(base)) == 1, done
+    assert f"{URL}#review" in done.stdout and len(submitted(base)) == 1, done
     done = subprocess.run([SCRIPT, "review", URL + "9"], capture_output=True, text=True)
     assert done.returncode == 1 and "isn't a pull request you can see" in done.stderr, done
 
@@ -375,10 +483,12 @@ def turned_on_it_looks_from_then_on_and_off_ends_it(base):
     assert run("off").returncode == 0, "off already"
 
 
-kit_home.run([a_request_gets_one_signed_comment, what_happened_while_another_review_ran_counts,
+kit_home.run([a_request_gets_one_signed_review, what_it_found_goes_on_the_lines_and_the_rest_in_the_text, the_lines_are_those_github_shows,
+              it_approves_only_what_it_reviewed_and_could_run, what_github_does_not_take_on_the_lines_goes_in_the_text,
+              what_happened_while_another_review_ran_counts,
               without_a_test_it_does_not_say_tested, only_new_requests_made_to_the_user_count,
               the_code_of_an_outsider_is_only_read, an_agent_that_can_run_commands_gets_no_comment_of_an_outsider,
-              a_comment_that_cannot_be_posted_is_written_again_once,
-              nothing_is_posted_where_the_review_is_not_wanted_any_more, a_failed_review_is_tried_again_later_and_said,
+              a_review_that_cannot_be_submitted_is_written_again_once,
+              nothing_is_submitted_where_the_review_is_not_wanted_any_more, a_failed_review_is_tried_again_later_and_said,
               an_agent_that_takes_too_long_is_stopped, each_review_starts_from_a_clean_checkout, one_review_at_a_time,
-              by_hand_it_posts_only_when_told_to, turned_on_it_looks_from_then_on_and_off_ends_it], "review-requests")
+              by_hand_it_submits_only_when_told_to, turned_on_it_looks_from_then_on_and_off_ends_it], "review-requests")

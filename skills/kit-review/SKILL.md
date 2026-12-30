@@ -1,6 +1,6 @@
 ---
 name: kit-review
-description: Review a change from several angles before a person reads it - solution fit, correctness, code quality, architecture, tests, and integration, security, performance or UX when they apply - plus an adversarial pass by another model, checking every finding before acting on it. Use before opening a pull request, before calling a non-trivial change done, or when asked to review a branch or a pull request.
+description: Review a change from several angles before a person reads it - solution fit, correctness, code quality, architecture, tests, and integration, security, performance or UX when they apply - plus an adversarial pass by another model, checking every finding before acting on it. Use before opening a pull request, before calling a non-trivial change done, or when asked to review a branch. For a pull request that isn't the user's, start from kit-review-pr.
 ---
 
 # Review
@@ -51,4 +51,4 @@ Check each one yourself before acting on it: reproduce it, or follow the code to
 
 After the fixes, review the fixes and run the checks they affect again. Two rounds are enough.
 
-**Report** in a few lines: what was fixed, what stays open and why it can or can't wait, and anything you didn't review. When you were asked to review someone else's change, list the findings, the most serious first, and fix nothing.
+**Report** in a few lines: what was fixed, what stays open and why it can or can't wait, and anything you didn't review. When the change is someone else's, list the findings, the most serious first, and fix nothing.

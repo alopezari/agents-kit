@@ -57,15 +57,16 @@ These commands do the parts a model can't:
 ~/.agents/bin/review-requests off
 ```
 
-While it's on, your Mac looks on GitHub every two minutes. When someone asks you to review a pull request, Claude Code reviews and tests it with `kit-review` and `kit-validate`, in a clone of its own, and one short comment goes on the pull request, signed as your agent's. How it reviews and what the comment is like are in [requested.md](skills/kit-review/requested.md).
+While it's on, your Mac looks on GitHub every two minutes. When someone asks you to review a pull request, Claude Code reviews and tests it in a clone of its own and submits a GitHub review, signed as your agent's, with its findings and suggestions on the lines they're about. The [`kit-review-pr`](skills/kit-review-pr/SKILL.md) skill says how: it uses `kit-review` and `kit-validate`, and decides the verdict. It also works in a session, where you see the review before it's submitted.
 
-- It never approves or requests changes: you stay as the pending reviewer.
-- To get a new review after changes, the author removes you as a reviewer and adds you again. A pull request where you commented after being asked gets none.
+- It approves, requests changes or comments, and GitHub counts it as yours. Where one approval is enough to merge, nobody else may look at the change.
+- It only comments when the author is from outside the repository, when the pull request is yours, and instead of approving when the branch changed meanwhile.
+- After changes, the author gets a new review with GitHub's "Re-request review". A pull request where you commented after being asked, or have a review started, gets none.
 - Only requests on github.com made to you count, not those to your teams.
 - The agent is kept from writing to GitHub, and has no access to your Slack or mail. When the author is from outside the repository, it reads the code and never runs it. In a public repository, it gets only the comments of people who belong to it.
 - A review that fails is tried three times. Then you get a notification, and `status` says why. Each review's evidence is in `~/.agents/evidence/<repository>/pr-<number>-<commit>/`.
 
-To review one now, `~/.agents/bin/review-requests review <url>` prints the comment, and `--post` leaves it there.
+To review one now, `~/.agents/bin/review-requests review <url>` prints the review, and `--post` submits it.
 
 ## What the hooks do
 

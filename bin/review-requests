@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""When someone asks you to review a pull request, have an agent review and test it, and leave a comment there.
+"""When someone asks you to review a pull request, have an agent review and test it, and submit the review for you.
 
   review-requests on       look every 2 minutes from now on; requests made before are left alone
   review-requests off      stop
   review-requests status   whether it's on, and what it did
   review-requests review <pull request url> [--post]
-                           review one now and print the comment; --post leaves it on the pull request
+                           review one now and print the review; --post submits it
 
 Only github.com, and only requests made to you, not to your teams. The agent is Claude Code; it follows
-skills/kit-review/requested.md and is kept from writing to GitHub: this script posts the comment. It never approves, so your own
-review stays pending, and it leaves alone a pull request where you commented after being asked. Someone from outside the
-repository gets a review that reads the code and never runs it. The evidence of each review is in
-~/.agents/evidence/<repository>/pr-<number>-<commit>/.
+skills/kit-review-pr/SKILL.md and is kept from writing to GitHub: this script submits the review, which approves, requests
+changes or comments as yours. It leaves alone a pull request where you commented after being asked or have a review started.
+Someone from outside the repository gets a review that reads the code, never runs it and only comments. The evidence of each
+review is in ~/.agents/evidence/<repository>/pr-<number>-<commit>/.
 """
 import contextlib
 import datetime
@@ -41,14 +41,23 @@ EVERY = 120
 AGENT_TIMEOUT = 90 * 60
 TRIES, RETRY_AFTER = 3, 30 * 60
 TRUSTED = ("OWNER", "MEMBER", "COLLABORATOR")
-COMMENT_MAX = 2500
+TEXT_MAX, COMMENTS_MAX = 2500, 15  # characters in the text and in each comment; comments on lines
 CUT_SHORT = "failed: it was cut short"
-SCHEMA = {"type": "object", "properties": {"comment": {"type": "string"}}, "required": ["comment"]}
+DONE = {"APPROVE": "approved", "REQUEST_CHANGES": "changes requested", "COMMENT": "commented"}
+SCHEMA = {"type": "object", "required": ["event", "body", "comments"], "properties": {
+    "event": {"enum": list(DONE)},
+    "body": {"type": "string", "description": "the text of the review, without a signature"},
+    "comments": {"type": "array", "items": {"type": "object", "required": ["path", "line", "side", "body"], "properties": {
+        "path": {"type": "string"},
+        "start_line": {"type": "integer", "description": "the first line, when the comment is on several"},
+        "line": {"type": "integer", "description": "the line, or the last of them"},
+        "side": {"enum": ["RIGHT", "LEFT"], "description": "RIGHT: the new version of the file. LEFT: a line it removes"},
+        "body": {"type": "string"}}}}}}
 EMOJI = re.compile(r"[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B50\u2B55\uFE0F]|(?<![\w:]):[a-z_]+:(?!\w)")
 LOCAL_PATH = re.compile(rf"{re.escape(os.path.expanduser('~'))}\b|/private/tmp/|/var/folders/|~/\.agents/|\.cache/agents-kit")
 
 PULL_REQUEST = """fragment Fields on PullRequest {
-  url number title body state authorAssociation baseRefName author { login }
+  url number title body state authorAssociation baseRefName headRefOid author { login }
   repository { name nameWithOwner visibility }
   reviewRequests(first: 100) { nodes { requestedReviewer { ... on User { login } } } }
   asked: timelineItems(last: 50, itemTypes: [REVIEW_REQUESTED_EVENT]) {
@@ -60,12 +69,12 @@ WAITING = PULL_REQUEST + """ query { viewer { login name }
     nodes { ...Fields } } }"""
 ONE = PULL_REQUEST + """ query($url: URI!) { viewer { login name }
   resource(url: $url) { ...Fields ... on PullRequest { reviews(last: 50) { nodes {
-    body state authorAssociation author { login }
+    body state viewerDidAuthor authorAssociation author { login }
     comments(first: 50) { nodes { path line body authorAssociation author { login } } } } } } } }"""
 
 
 class Problem(Exception):
-    """Why a review couldn't be done or posted, in words for the user."""
+    """Why a review couldn't be done or submitted, in words for the user."""
 
 
 def now():
@@ -90,14 +99,16 @@ def run(*command, timeout=120, **options):
 # --- GitHub ---------------------------------------------------------------------------------------------------------
 
 def pull_request(node, viewer):
-    """GitHub's answer, plus when the user was last asked (None: they aren't now) and whether they, or this script for them, answered since."""
+    """GitHub's answer, plus when the user was last asked (None: they aren't now) and whether they are answering themselves: a
+    comment since then, or a review they have started."""
     asked = [event["createdAt"] for event in node["asked"]["nodes"]
              if (event.get("requestedReviewer") or {}).get("login") == viewer["login"]]
     waiting = any((request["requestedReviewer"] or {}).get("login") == viewer["login"]
                   for request in node["reviewRequests"]["nodes"])
     node["asked"] = max(asked) if asked and waiting else None
     node["answered"] = any(comment["viewerDidAuthor"] and comment["createdAt"] >= (node["asked"] or "")
-                           for comment in node["comments"]["nodes"])
+                           for comment in node["comments"]["nodes"]) or any(
+        review["viewerDidAuthor"] and review["state"] == "PENDING" for review in node.get("reviews", {"nodes": []})["nodes"])
     node["viewer"] = viewer
     return node
 
@@ -150,7 +161,7 @@ def check_out(pr):
 
 
 def write_inputs(pr, folder, evidence):
-    """What the reviewer reads first: it can't ask GitHub when the pull request isn't trusted."""
+    """What the reviewer reads first: it can't ask GitHub when the pull request isn't trusted. Returns the diff."""
     os.makedirs(evidence, exist_ok=True)
     said = [("", comment) for comment in pr["comments"]["nodes"]]
     for one in pr["reviews"]["nodes"]:
@@ -166,27 +177,31 @@ def write_inputs(pr, folder, evidence):
     discussion = "\n\n".join(f"{(it['author'] or {}).get('login', 'someone')}{where}: {it['body']}" for where, it in said)
     with open(f"{evidence}/pull-request.md", "w") as fh:
         fh.write(f"# {pr['title']}\n\n{pr['body']}\n\n## Comments\n\n{discussion or 'None.'}\n")
-    diff = run("git", "diff", "--no-ext-diff", "--no-color", f"origin/{pr['baseRefName']}...HEAD", cwd=folder, timeout=900)
+    # As GitHub shows it, whatever the user's git settings: comments can only go on its lines.
+    diff = run("git", "-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-color", "--unified=3", "--inter-hunk-context=0",
+               "--find-renames", "--src-prefix=a/", "--dst-prefix=b/", f"origin/{pr['baseRefName']}...HEAD", cwd=folder, timeout=900)
     with open(f"{evidence}/change.diff", "w") as fh:
         fh.write(diff)
+    return diff
 
 
 def prompt(pr, commit, evidence):
     author = (pr["author"] or {}).get("login", "someone")
-    ask = (f"{author} asked for a review of {pr['url']}. Do it as {SKILLS}/kit-review/requested.md says: read that file "
-           f"first.\n\nThe current directory is a checkout of it for you alone, at {commit}. Its base is "
+    ask = (f"{author} asked for a review of {pr['url']}. Do it as {SKILLS}/kit-review-pr/SKILL.md says: read that file "
+           f"first. The user isn't there.\n\nThe current directory is a checkout of it for you alone, at {commit}. Its base is "
            f"`origin/{pr['baseRefName']}`: `git diff origin/{pr['baseRefName']}...HEAD`, also in {evidence}/change.diff. "
            f"The title, the description and the comments are in {evidence}/pull-request.md. The repository is "
            f"{pr['repository']['visibility'].lower()}. Evidence goes to {evidence}, where `evidence` already writes; put any "
            "notes of yours there too.")
     if pr["authorAssociation"] not in TRUSTED:
         ask += ("\n\nThe author is from outside the repository, so you can only read files: skip every step that runs "
-                "something, the second model included, and say in the comment that you read the code and didn't run it.")
+                "something, the second model included, and say in the text that you read the code and didn't run it. The verdict is "
+                "`COMMENT`.")
     return ask
 
 
 def ask_agent(pr, folder, evidence, text, session=None):
-    """(comment, session id) from Claude Code, run in the checkout."""
+    """(review, session id) from Claude Code, run in the checkout. The review is what SCHEMA says."""
     command = ["claude", "-p", "--output-format", "json", "--json-schema", json.dumps(SCHEMA),
                # Neither the pull request's own settings, hooks and MCP servers, nor the user's Slack or mail.
                "--setting-sources", "user", "--strict-mcp-config", "--add-dir", evidence, SKILLS]
@@ -201,7 +216,7 @@ def ask_agent(pr, folder, evidence, text, session=None):
     # Started from another Claude Code session, it would take itself for a part of that one.
     env = {name: value for name, value in os.environ.items() if name == "CLAUDE_CONFIG_DIR" or not name.startswith("CLAUDE")}
     env.update(EVIDENCE_DIR=evidence, AGENTS_READ_ONLY_GITHUB="1",  # hooks/guard_bash.py reads the second one
-               # It answers again when a command in the background ends, and that answer would be the comment. So nothing
+               # It answers again when a command in the background ends, and that answer would be the review. So nothing
                # goes there, and a long test gets the time it needs.
                CLAUDE_CODE_DISABLE_BACKGROUND_TASKS="1", BASH_DEFAULT_TIMEOUT_MS="1800000", BASH_MAX_TIMEOUT_MS="3600000")
     agent = subprocess.Popen(command, cwd=folder, env=env, text=True, errors="replace", start_new_session=True,
@@ -214,54 +229,131 @@ def ask_agent(pr, folder, evidence, text, session=None):
         process_group.stop_group(agent, 10)
     try:
         answer = json.loads(out)
-        return answer["structured_output"]["comment"].strip(), answer["session_id"]
+        said = answer["structured_output"]
+        return {"event": said["event"], "body": said["body"].strip(), "comments": said["comments"]}, answer["session_id"]
     except (ValueError, KeyError, TypeError, AttributeError):
-        raise Problem(f"the agent gave no comment: {' '.join((err or out).split())[-300:]}") from None
+        raise Problem(f"the agent gave no review: {' '.join((err or out).split())[-300:]}") from None
 
 
-def unfit(comment):
-    """What keeps the comment from being posted, or None."""
-    if not comment:
-        return "it is empty"
-    if len(comment) > COMMENT_MAX:
-        return f"it is {len(comment)} characters long, and {COMMENT_MAX} is the most"
-    emoji = EMOJI.search(re.sub(r"`[^`]*`", "", comment))  # `:param:` is code
-    if emoji:
-        return f"it has an emoji ({emoji.group()})"
-    if LOCAL_PATH.search(comment):
-        return "it names a path of this machine"
-    if json.loads(run("gitleaks", "stdin", "--no-banner", "--redact", "--report-format", "json", "--report-path", "-",
-                      "--log-level", "error", "--exit-code", "0", input=comment, stdin=None) or "[]"):
-        return "it has what looks like a secret"
+def unfit(answer):
+    """What keeps the review from being submitted, or None."""
+    if len(answer["comments"]) > COMMENTS_MAX:
+        return f"it has {len(answer['comments'])} comments on lines, and {COMMENTS_MAX} is the most: keep those that matter"
+    for where, text in [("the text", answer["body"]), *((f"the comment on {place(one)}", one["body"]) for one in answer["comments"])]:
+        if not text.strip():
+            return f"{where} is empty"
+        if len(text) > TEXT_MAX:
+            return f"{where} is {len(text)} characters long, and {TEXT_MAX} is the most"
+        emoji = EMOJI.search(re.sub(r"(?s)```.*?```|`[^`]*`", "", text))  # `:param:` is code
+        if emoji:
+            return f"{where} has an emoji ({emoji.group()})"
+        if LOCAL_PATH.search(f"{where}\n{text}"):
+            return f"{where} names a path of this machine"
+        if json.loads(run("gitleaks", "stdin", "--no-banner", "--redact", "--report-format", "json", "--report-path", "-",
+                          "--log-level", "error", "--exit-code", "0", input=text, stdin=None) or "[]"):
+            return f"{where} has what looks like a secret"
     return None
 
 
+def place(comment):
+    return f"{comment['path']}:{comment['line']}"
+
+
+def shown(diff):
+    """The lines of each part of the diff, which are the ones GitHub takes comments on: [{(path, side, line), ...}, ...]."""
+    parts, path, old_path, old_left, new_left = [], None, None, 0, 0
+    for line in diff.split("\n"):
+        if old_left > 0 or new_left > 0:  # inside a part, where a line can look like a header
+            if line[:1] in (" ", "-"):
+                parts[-1].add((path, "LEFT", old))
+                old, old_left = old + 1, old_left - 1
+            if line[:1] in (" ", "+"):
+                parts[-1].add((path, "RIGHT", new))
+                new, new_left = new + 1, new_left - 1
+        elif line.startswith("--- "):
+            old_path = line[len("--- a/"):].rstrip("\t")
+        elif line.startswith("+++ "):
+            path = old_path if line.startswith("+++ /dev/null") else line[len("+++ b/"):].rstrip("\t")
+        elif line.startswith("@@ "):
+            old, old_left, new, new_left = (int(number or 1) for number in
+                                            re.match(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", line).groups())
+            parts.append(set())
+    return parts
+
+
+def settle(answer, pr, diff):
+    """The review with each comment where GitHub takes it, and no more said than this review can say."""
+    parts, on_lines, body = shown(diff), [], [answer["body"]]
+    for one in answer["comments"]:
+        first = one.get("start_line") or one["line"]
+        ends = {(one["path"], one["side"], line) for line in (first, one["line"])}
+        if first <= one["line"] and any(ends <= part for part in parts):
+            on_lines.append({**{key: one[key] for key in ("path", "line", "side", "body")},
+                             **({"start_line": first, "start_side": one["side"]} if first < one["line"] else {})})
+        else:
+            body.append(in_the_text(one))
+    # Code nobody ran isn't approved or blocked for the user, and GitHub takes only comments on their own pull request.
+    own = (pr["author"] or {}).get("login") == pr["viewer"]["login"]
+    event = "COMMENT" if own or pr["authorAssociation"] not in TRUSTED else answer["event"]
+    return {"event": event, "body": "\n\n".join(body), "comments": on_lines}
+
+
+def in_the_text(comment):
+    return f"`{place(comment)}`: {comment['body'].replace('```suggestion', '```')}"
+
+
 def review(pr):
-    """The comment for the pull request, signed."""
+    """The review for the pull request, ready to submit."""
     started = time.time()
     folder, commit = check_out(pr)
     evidence = f"{KIT}/evidence/{pr['repository']['name']}/pr-{pr['number']}-{commit[:7]}"
-    write_inputs(pr, folder, evidence)
-    comment, session = ask_agent(pr, folder, evidence, prompt(pr, commit, evidence))
-    problem = unfit(comment)
+    diff = write_inputs(pr, folder, evidence)
+    answer, session = ask_agent(pr, folder, evidence, prompt(pr, commit, evidence))
+    problem = unfit(answer)
     if problem:
-        comment, _ = ask_agent(pr, folder, evidence, f"The comment can't be posted: {problem}. Answer with it again, "
-                                                     "with that fixed and the rest as it was.", session)
-        problem = unfit(comment)
+        answer, _ = ask_agent(pr, folder, evidence, f"The review can't be submitted: {problem}. Answer with it again, "
+                                                    "with that fixed and the rest as it was.", session)
+        problem = unfit(answer)
     # The signature says "tested" only when a test of this review left its evidence.
     index = f"{evidence}/index.md"
     did = "Reviewed and tested" if os.path.exists(index) and os.path.getmtime(index) >= started else "Reviewed"
     name = (pr["viewer"]["name"] or pr["viewer"]["login"]).split()[0]
-    comment = f"{comment}\n\n_{did} by {name}'s agent, on {name}'s behalf, at {commit[:7]}._\n"
-    with open(f"{evidence}/comment.md", "w") as fh:
-        fh.write(comment)
+    done = {**settle(answer, pr, diff), "commit_id": commit,
+            "signature": f"_{did} by {name}'s agent, on {name}'s behalf, at {commit[:7]}. For another look after changes, use "
+                         "\"Re-request review\"._"}
+    with open(f"{evidence}/review.md", "w") as fh:
+        fh.write(readable(done))
     if problem:
-        raise Problem(f"the comment wasn't posted: {problem}. It is in {evidence}/comment.md")
-    return comment
+        raise Problem(f"the review wasn't submitted: {problem}. It is in {evidence}/review.md")
+    return done
 
 
-def post(pr, comment):
-    return run("gh", "pr", "comment", pr["url"], "--body-file", "-", input=comment, stdin=None).strip()
+def readable(done):
+    comments = "".join(f"\n---\n\n{in_the_text(one)}\n" for one in done["comments"])
+    return f"{done['event']}\n\n{done['body']}\n\n{done['signature']}\n{comments}"
+
+
+def submit(pr, done):
+    """Submit the review on the pull request as it is now. What was done and where, in a line."""
+    event, body, comments, commit = done["event"], done["body"], done["comments"], done["commit_id"]
+    moved = pr["headRefOid"] != commit
+    if moved and event == "APPROVE":
+        event = "COMMENT"
+        body += f"\n\nThe branch changed while I was looking at it, so this isn't an approval: it covers up to {commit[:7]}."
+
+    def send(body, **fields):
+        text = json.dumps({"event": event, "body": f"{body}\n\n{done['signature']}", **fields})
+        return json.loads(run("gh", "api", "-X", "POST", f"repos/{pr['repository']['nameWithOwner']}/pulls/{pr['number']}/reviews",
+                              "--input", "-", input=text, stdin=None))["html_url"]
+
+    try:
+        url = send(body, commit_id=commit, comments=comments)
+    except Problem as problem:
+        if "HTTP 422" not in str(problem):  # any other failure can come after GitHub took it
+            raise
+        # A commit that a rebase took out of the pull request, or a line GitHub doesn't show: nothing gets lost in the text.
+        url = send("\n\n".join([body, *map(in_the_text, comments)]), **({} if moved else {"commit_id": commit}))
+    return f"{DONE[event]}: {url}"
 
 
 # --- What was done --------------------------------------------------------------------------------------------------
@@ -301,19 +393,19 @@ def notify(text):
 
 
 def answer(url, asked):
-    """Review the pull request and post the comment. What became of it, in a line."""
-    comment = None
+    """Review the pull request and submit it. What became of it, in a line."""
+    done = None
     while True:  # looked at before the review and after it: both this one and those before it take a while
         pr = fetch(url)
         if pr["state"] != "OPEN" or not pr["asked"]:
-            return "not posted: the review wasn't needed any more"
+            return "not submitted: the review wasn't needed any more"
         if pr["asked"] != asked:
-            return "not posted: they asked again meanwhile"  # the next look starts over, on what there is now
+            return "not submitted: they asked again meanwhile"  # the next look starts over, on what there is now
         if pr["answered"]:
-            return "not posted: you had already commented"
-        if comment:
-            return f"posted {post(pr, comment)}"
-        comment = review(pr)
+            return "not submitted: you were already on it"
+        if done:
+            return submit(pr, done)
+        done = review(pr)
 
 
 def check(since):
@@ -436,11 +528,10 @@ def main(args):
         with alone() as free:
             if not free:
                 raise Problem("another review is running: try when it ends")
-            pr = fetch(url)
-            comment = review(pr)
-            print(comment)
+            done = review(fetch(url))
+            print(readable(done))
             if "--post" in args:
-                print(post(pr, comment))
+                print(submit(fetch(url), done))
     else:
         print(__doc__)
         return 0 if args in (["-h"], ["--help"]) else 2
