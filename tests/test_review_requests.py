@@ -9,6 +9,7 @@ import os
 import plistlib
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -23,15 +24,18 @@ URL = "https://github.com/acme/shop/pull/7"
 SINCE, ASKED, LATER = "2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z", "2099-01-03T00:00:00Z"
 
 GH = """#!/usr/bin/env python3
-import json, os, subprocess, sys
-fake, args = os.environ["FAKE"], sys.argv[1:]
+import json, os, socket, subprocess, sys
+fake, args, host = os.environ["FAKE"], sys.argv[1:], os.environ["GH_HOST"]
 github = json.load(open(f"{fake}/github.json"))
-if os.path.exists(f"{fake}/down"):
+if host == "github.com" and (os.path.exists(f"{fake}/down") or "HTTPS_PROXY" in os.environ):
     sys.exit("could not connect to github.com")
+if host != "github.com":  # only through its proxy
+    socket.create_connection(("127.0.0.1", int(os.environ["HTTPS_PROXY"].rsplit(":", 1)[1]))).close()
 if args[:2] == ["api", "graphql"]:
     url = next((arg[4:] for arg in args if arg.startswith("url=")), None)
     if os.path.exists(f"{fake}/runs") and os.path.exists(f"{fake}/meanwhile.json"):  # what changed during the review
         github = json.load(open(f"{fake}/meanwhile.json"))
+    github = [pr for pr in github if pr["url"].startswith(f"https://{host}/")]
     data = {"viewer": {"login": "me", "name": "Alex Doe"}, "search": {"nodes": github}}
     data["resource"] = next((pr for pr in github if pr["url"] == url), None)
     print(json.dumps({"data": data}))
@@ -46,7 +50,7 @@ elif args[:3] == ["api", "-X", "POST"] and args[3].endswith("/reviews") and args
             sys.exit("gh: Unprocessable Entity (HTTP 422)")
     if os.path.exists(f"{fake}/breaks"):
         sys.exit("gh: Server Error (HTTP 502)")
-    [pr] = [pr for pr in github if args[3] == f"repos/acme/shop/pulls/{pr['number']}/reviews"]
+    [pr] = [pr for pr in github if pr["url"].startswith(f"https://{host}/") and args[3] == f"repos/acme/shop/pulls/{pr['number']}/reviews"]
     pr["submitted"] = pr.get("submitted", []) + [review]
     pr["reviewRequests"]["nodes"] = []  # as GitHub does
     json.dump(github, open(f"{fake}/github.json", "w"))
@@ -111,7 +115,7 @@ def write(path, value):
 
 def new_world(base, *prs, answers=("Nothing blocking. The tests pass.",)):
     """The stand-ins first in PATH, and a repository whose pull request changes coupon.txt."""
-    for path in (requests.STATE, requests.PLIST):
+    for path in (requests.STATE, requests.PLIST, requests.HOSTS):
         if os.path.exists(path):
             os.remove(path)
     for path in (requests.CLONES, f"{requests.KIT}/evidence"):
@@ -438,6 +442,99 @@ def each_review_starts_from_a_clean_checkout(base):
     assert open(f"{clone}/coupon.txt").read() == "expires\n" and not os.path.exists(f"{base}/hook-ran")
 
 
+THERE = "https://github.example.com/acme/shop/pull/7"
+
+
+def free_port():
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        return server.getsockname()[1]
+
+
+@contextlib.contextmanager
+def another_server(base, tunnel):
+    """github.example.com behind a proxy that `tunnel(port)` opens. Yields what listens on that port."""
+    port = free_port()
+    listen = f"import os, socket, time; s = socket.create_server(('127.0.0.1', {port})); open('{base}/tunnels', 'a').write(f'{{os.getpid()}}\\n'); time.sleep(60)"
+    os.makedirs(os.path.dirname(requests.HOSTS), exist_ok=True)
+    write(requests.HOSTS, {"github.example.com": {"proxy": f"socks5h://127.0.0.1:{port}", "tunnel": tunnel or [sys.executable, "-c", listen]}})
+    try:
+        yield port, [sys.executable, "-c", listen]
+    finally:
+        for pid in open(f"{base}/tunnels").read().split() if os.path.exists(f"{base}/tunnels") else []:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(int(pid), signal.SIGKILL)
+
+
+def a_request_on_another_server_is_answered_there(base):
+    new_world(base, request(), request(url=THERE))
+    with another_server(base, None) as (port, _):
+        assert check() == {URL: f"commented: {URL}#review", THERE: f"commented: {THERE}#review"}
+        assert [len(pr["submitted"]) for pr in json.load(open(f"{base}/github.json"))] == [1, 1], "each on its own"
+        assert len(open(f"{base}/tunnels").readlines()) == 1, "opened once and left open"
+        here, there = runs(base)
+        assert here["cwd"] != there["cwd"], "the same name on two servers is two repositories"
+        way = f"`GH_HOST=github.example.com HTTPS_PROXY=socks5h://127.0.0.1:{port} gh ...`"
+        assert way in there["prompt"] and "GH_HOST" not in here["prompt"], there["prompt"]
+        assert "HTTPS_PROXY" not in there["env"], "Claude Code would talk to its own servers through it"
+        config = lambda run, *args: subprocess.run(["git", "-C", run["cwd"], "config", *args], capture_output=True, text=True).stdout
+        assert config(there, "--get-urlmatch", "http.proxy", THERE) == f"socks5h://127.0.0.1:{port}\n"
+        assert config(there, "--local", "--get-all", "credential.https://github.example.com.helper") == "\n!gh auth git-credential\n"
+        assert "github.example.com" not in config(here, "--local", "--list") and "credential" not in config(here, "--local", "--list")
+
+
+def a_server_that_cannot_be_reached_does_not_stop_the_others(base):
+    new_world(base, request(), request(url=THERE))
+    write(requests.PLIST, "")
+    write(f"{base}/loaded", "")
+    with another_server(base, ["/bin/sh", "-c", f"echo x >> {base}/knocks; echo 'Permission denied' >&2; exit 255"]) as (_, listen):
+        for _ in range(2):
+            assert check() == {URL: f"commented: {URL}#review"}
+        assert len(open(f"{base}/knocks").readlines()) == 1, "not every two minutes"
+        done = subprocess.run([SCRIPT, "status"], capture_output=True, text=True)
+        assert done.returncode == 1 and "can't ask github.example.com: its tunnel didn't open: Permission denied. It last could at no time yet" in done.stdout, done
+        assert "It last looked at github.com at 2" in done.stdout, done
+        with subprocess.Popen(listen) as opened:  # by the user
+            deadline = time.monotonic() + 20
+            while not os.path.exists(f"{base}/tunnels") and time.monotonic() < deadline:
+                time.sleep(0.1)
+            assert check()[THERE] == f"commented: {THERE}#review", "at the next look, and with its tries left"
+            assert subprocess.run([SCRIPT, "status"], capture_output=True, text=True).returncode == 0
+            opened.kill()
+
+
+def a_server_lost_while_another_review_ran_costs_no_try(base):
+    new_world(base, request(), request(url=THERE, asked="2026-01-02T00:00:01Z"))
+    with another_server(base, None) as (port, _):
+        answer, requests.answer = requests.answer, lambda url, asked: (write(requests.HOSTS, {"github.example.com": {
+            "proxy": f"socks5h://127.0.0.1:{free_port()}", "tunnel": ["/bin/sh", "-c", "echo Offline >&2; exit 255"]}}), "commented")[1]
+        try:
+            assert check() == {URL: "commented", THERE: None}, "the first one took the tunnel with it"
+        finally:
+            requests.answer = answer
+        state = requests.load()
+        assert state["reviews"][THERE]["tries"] == 0 and "Offline" in state["hosts"]["github.example.com"]["problem"], state
+
+
+def only_the_servers_the_user_wrote_down_are_asked(base):
+    new_world(base, request(), request(url=THERE))
+    done = subprocess.run([SCRIPT, "review", THERE], capture_output=True, text=True)
+    assert done.returncode == 1 and "github.example.com isn't in" in done.stderr and runs(base) == [], done
+    write(requests.PLIST, "")
+    write(f"{base}/loaded", "")
+    for wrong in ("{", "[]", {"../up": {}}, {"github.example.com": {"prxy": "socks5h://127.0.0.1:1"}}, {"github.example.com": {"proxy": "127.0.0.1"}},
+                  {"github.example.com": {"proxy": "socks5h://127.0.0.1:1", "tunnel": "ssh -N"}}, {"github.example.com": {"tunnel": ["ssh"]}},
+                  {"github.example.com": {"proxy": "http://me:secret@127.0.0.1:1"}}, {"github.com": {"proxy": "socks5h://127.0.0.1:1"}}):
+        write(requests.HOSTS, wrong)
+        done = subprocess.run([SCRIPT, "status"], capture_output=True, text=True)
+        assert done.returncode == 1 and "github-hosts.json can't be used" in done.stdout and "secret" not in done.stdout, (wrong, done)
+
+
+def what_an_older_version_wrote_down_still_counts(base):
+    new_world(base, request())
+    write(requests.STATE, {"looked": ASKED, "problem": None, "reviews": {URL: {"asked": ASKED, "tries": 1, "retry": 0, "outcome": "commented: before"}}})
+    assert check() == {URL: "commented: before"} and runs(base) == []
+
+
 def one_review_at_a_time(base):
     new_world(base, request())
     with requests.alone() as free:
@@ -506,5 +603,8 @@ kit_home.run([a_request_gets_one_signed_review, what_it_found_goes_on_the_lines_
               the_code_of_an_outsider_is_only_read, an_agent_that_can_run_commands_gets_no_comment_of_an_outsider,
               a_review_that_cannot_be_submitted_is_written_again_once,
               nothing_is_submitted_where_the_review_is_not_wanted_any_more, a_failed_review_is_tried_again_later_and_said,
-              an_agent_that_takes_too_long_is_stopped, each_review_starts_from_a_clean_checkout, one_review_at_a_time,
+              an_agent_that_takes_too_long_is_stopped, each_review_starts_from_a_clean_checkout,
+              a_request_on_another_server_is_answered_there, a_server_that_cannot_be_reached_does_not_stop_the_others,
+              a_server_lost_while_another_review_ran_costs_no_try,
+              only_the_servers_the_user_wrote_down_are_asked, what_an_older_version_wrote_down_still_counts, one_review_at_a_time,
               by_hand_it_submits_only_when_told_to, turned_on_it_looks_from_then_on_and_off_ends_it], "review-requests")

@@ -2,7 +2,7 @@
 
 Shared by every coding agent. A repository's own `AGENTS.md` or `CLAUDE.md` wins over this file for anything specific to it.
 
-My notes for a repository are in `~/.agents/repos/<name>/notes.md`, where `<name>` is what `~/.agents/bin/repo-name` prints. Read them before starting. They never go into the repository itself: other people work there.
+My notes for a repository are in `~/.agents/repos/<name>/notes.md`, where `<name>` is what `~/.agents/bin/repo-name` prints. What holds for this machine in any repository, such as how to reach a server that needs a VPN or a proxy, is in `~/.agents/local/notes.md`. Read both before starting, when they exist. They never go into the repository itself: other people work there.
 
 ## How to work
 
