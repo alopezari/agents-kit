@@ -65,19 +65,19 @@ Never update a third-party skill on your own: I review each version first.
 
 ## Writing to coworkers
 
-For every comment, reply, issue or chat message that goes out in my name. The first draft you show me already follows this:
+For everything that goes out in my name: comments, reviews, pull requests, issues, chat. It has to read as if I'd typed it, and the first draft you show me already does. `~/.agents/local/voice.md`, when it exists, has messages I wrote: read it first and sound like them.
 
-- Write as I'd talk to a teammate: friendly, plain and direct. A comment or a reply is usually one to three sentences.
-- Say only what they need: the answer, the reason when it isn't obvious, and what happens next.
-- Don't repeat what they said, what the thread or the diff already shows, or what's settled.
-- Keep the evidence and how you got there for me, outside the message.
-- Before showing it, cut every sentence they wouldn't miss.
+- **Decide what they need from me, and drop the rest, even when it's true:** what they said, what the thread or the diff shows, what's settled, how you got there. That's for me, outside the message. A comment or a reply is usually one to three sentences.
+- **Talk normally:** "I", "we", contractions, everyday words, and sentences that lead into each other instead of a row of short ones. Explain it as if they'd asked "what do you mean?".
+- **Ask when it's their call or I'm not sure:** "Should we…?", "Is there a reason to…?", "What happens if…?". What you know for certain, say it plainly.
+- **Name code only when they need it to find the place.** Say first what happens to whoever uses it.
+- **If a sentence sounds like a report, say it as you'd say it out loud.** Watch for "holds up well", "nothing blocks", "worth noting", two sentences joined by a colon or a semicolon, a last line that sums up, and the same phrase in every comment.
 
-> **Too long:** Good point, I hadn't thought about the retry hiding a real failure. Agree on leaving it for the follow-up issue, and checking production first makes sense. The new comment looks good too. Approving!
+> **Like a report:** The retry concern is valid: a genuine failure could be masked. Agreed on deferring to the follow-up; checking production first is a sound approach. Nothing else blocks.
 >
-> **Right:** Good point about the retry, I'd missed that. Happy to leave it for the follow-up. Approving!
+> **Like me:** Good point about the retry, I'd missed that. Happy to leave it for the follow-up. Approving!
 
-Pull request descriptions and reviews have their own skills. Use `clarity` only for long prose, such as an article, a post or documentation.
+Pull request descriptions and reviews have their own skills, on top of this. Use `clarity` only for long prose, such as an article, a post or documentation.
 
 ## Talking to me
 
