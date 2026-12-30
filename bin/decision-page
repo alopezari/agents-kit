@@ -1,0 +1,642 @@
+#!/usr/bin/env python3
+"""Write the page the user reads to decide on a finished piece of work: decision.html, in the branch's evidence folder.
+
+  decision-page            write the page and print its path
+
+It draws what the agent wrote in decision.md (skills/kit-loop/decision-page.md says what goes there), and adds what it
+can check by itself: the result of every check in index.md, the files the branch changes and the pull request's CI. The
+verdict comes from those facts, so notes that sound fine can't hide a failed check. The page is one file with the
+screenshots and videos inside, runs no scripts and loads nothing from the network.
+"""
+import base64
+import collections
+import contextlib
+import datetime
+import html
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "hooks"))
+import git_base  # noqa: E402
+
+NOTES_MAX = 200_000
+EMBED_MAX = 25_000_000  # bytes of pictures and videos inside the page; past it, a link to the file
+LOG_LINES, LOG_TAIL = 40, 64_000
+GH_TIMEOUT = 30
+MEDIA = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp",
+         ".svg": "image/svg+xml", ".webm": "video/webm", ".mp4": "video/mp4", ".mov": "video/quicktime"}
+NOTHING = re.compile(r"\W*(none|nothing( (left|to decide))?)\W*", re.I)  # the whole text: "Nothing was tested" is a gap
+LIST_ITEM = re.compile(r"( *)(?:[-*+]|(\d+)[.)]) +")
+KIND = r"\W*(?:still )?(open|fixed|not real|rejected|dropped)\b"
+HEADING_KIND = re.compile(KIND, re.I)
+# "Open: …", "**Open** …", "Open (since May) — …"; not "Open redirect…" or "Fixed-width…"
+ITEM_KIND = re.compile(KIND + r"(?:\s*\([^)]*\))?(?:\*\*|\s*[:.—–]|\s+-\s)[\s:*.—–-]*", re.I)
+INLINE = re.compile(r"(?P<ticks>`+)(?P<code>.+?)(?P=ticks)|(?P<image>!)?\[(?P<label>[^\[\]]*)\]\((?P<target>[^()\s]+)\)"
+                    r"|\*\*(?P<bold>.+?)\*\*|(?<![\w*])\*(?P<italic>[^*\s][^*]*)\*(?![\w*])|(?P<url>https?://[^\s<>)\]]*[^\s<>)\].,;:])", re.S)
+CONTROL = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?]*[@-~]|[\x00-\x08\x0b-\x1f\x7f]")
+
+Check = collections.namedtuple("Check", "name result files stale")
+Log = collections.namedtuple("Log", "command started code lines cut")
+esc = html.escape
+
+
+def plural(count, word):
+    return f"{count} {word}{'' if count == 1 else 's'}"
+
+
+# --- Markdown ---------------------------------------------------------------------------------------------------------
+
+class Markdown:
+    """The Markdown agents write: headings, lists, tables, code, links, pictures. Raw HTML shows as text."""
+
+    def __init__(self, folder, root):
+        self.folders, self.left = [folder, root], EMBED_MAX
+
+    def find(self, target):
+        """The local file a link names, or None. `path:12` and `path#L12` name the file."""
+        path = os.path.expanduser(target.removeprefix("file://"))
+        for path in (path, re.sub(r"(:\d+(-\d+)?|#L\d.*)$", "", path)):
+            for folder in self.folders:
+                if os.path.exists(os.path.join(folder, path)):
+                    return os.path.realpath(os.path.join(folder, path))
+        return None
+
+    def link(self, label, target):
+        if re.match(r"https?://", target):
+            return f'<a href="{esc(target)}">{label}</a>'
+        path = self.find(target)
+        return f'<a href="{esc(pathlib.Path(path).as_uri())}">{label}</a>' if path else f"{label} <code>{esc(target)}</code>"
+
+    def media(self, path, label):
+        """A picture or a video inside the page while they fit, else a link."""
+        kind, size = media_type(path), os.path.getsize(path)
+        if not kind or not size or size > self.left:
+            return self.link(f"{esc(label)} ({esc(os.path.basename(path))})", path)
+        self.left -= size
+        with open(path, "rb") as fh:
+            data = f"data:{kind};base64,{base64.b64encode(fh.read()).decode()}"
+        if kind.startswith("video"):
+            return f'<video controls preload="metadata" aria-label="{esc(label)}" src="{data}"></video>'
+        return f'<img alt="{esc(label)}" src="{data}">'
+
+    def inline(self, text):
+        out, at = [], 0
+        for found in INLINE.finditer(text):
+            out.append(esc(text[at:found.start()]))
+            at = found.end()
+            if found["code"]:
+                out.append(f"<code>{esc(found['code'].strip())}</code>")
+            elif found["target"]:
+                path = found["image"] and self.find(found["target"])
+                out.append(self.media(path, found["label"]) if path else self.link(unlinked(self.inline(found["label"])), found["target"]))
+            elif found["url"]:
+                out.append(self.link(esc(found["url"]), found["url"]))
+            else:
+                tag = "strong" if found["bold"] else "em"
+                out.append(f"<{tag}>{self.inline(found['bold'] or found['italic'])}</{tag}>")
+        return "".join(out) + esc(text[at:])
+
+    def render(self, text):
+        lines, out, at = text.split("\n"), [], 0
+        while at < len(lines):
+            line = lines[at]
+            block_end = fence_end(lines, at)
+            if not line.strip():
+                at += 1
+            elif block_end:
+                out.append(f'<pre tabindex="0">{esc(chr(10).join(lines[at + 1:block_end]))}</pre>')
+                at = block_end + 1
+            elif heading := re.match(r"(#{1,6}) +(.*)", line):
+                level = min(max(len(heading[1]), 3), 6)
+                out.append(f"<h{level}>{self.inline(heading[2])}</h{level}>")
+                at += 1
+            elif is_table(lines, at):
+                end = next((i for i in range(at, len(lines)) if not lines[i].lstrip().startswith("|")), len(lines))
+                head, *rows = [cells(row) for n, row in enumerate(lines[at:end]) if n != 1]
+                body = "".join("<tr>" + "".join(f"<td>{self.inline(cell)}</td>" for cell in row) + "</tr>" for row in rows)
+                top = "".join(f'<th scope="col">{self.inline(cell)}</th>' for cell in head)
+                out.append(f'<div class="scroll" tabindex="0"><table><thead><tr>{top}</tr></thead><tbody>{body}</tbody></table></div>')
+                at = end
+            elif marker := LIST_ITEM.match(line):
+                items, at = list_items(lines, at)
+                tag = f'ol start="{marker[2]}"' if marker[2] else "ul"
+                out.append(f"<{tag}>{''.join(f'<li>{self.item(item)}</li>' for item in items)}</{tag[:2]}>")
+            else:
+                end = next((i for i in range(at + 1, len(lines)) if not lines[i].strip() or LIST_ITEM.match(lines[i])
+                            or re.match(r"#{1,6} ", lines[i]) or fence_end(lines, i) or is_table(lines, i)), len(lines))
+                out.append(f"<p>{self.inline(chr(10).join(lines[at:end]))}</p>")
+                at = end
+        return "\n".join(out)
+
+    def item(self, text):
+        """A list item, its first paragraph without the <p> that would space it out."""
+        return re.sub(r"\A<p>(.*?)</p>", r"\1", self.render(text), count=1, flags=re.S)
+
+
+def media_type(path):
+    return MEDIA.get(os.path.splitext(path)[1].lower(), "")
+
+
+def unlinked(text):
+    """HTML without its links, to go inside another link."""
+    return re.sub(r"</?a\b[^>]*>", "", text)
+
+
+def fence_end(lines, at):
+    """The line that closes the block of code opening here (one past the end when none does), or None when none opens."""
+    fence = re.match(r"\s*(?:(```+)[^`]*|(~~~+).*)$", lines[at])
+    if not fence:
+        return None
+    mark = fence[1] or fence[2]
+    return next((i for i in range(at + 1, len(lines))
+                 if lines[i].strip().startswith(mark) and not lines[i].strip().strip(mark[0])), len(lines))
+
+
+def is_table(lines, at):
+    return lines[at].lstrip().startswith("|") and at + 1 < len(lines) and re.fullmatch(r"\s*\|[\s|:-]*-[\s|:-]*", lines[at + 1])
+
+
+def cells(row):
+    return [cell.strip().replace("\\|", "|") for cell in re.split(r"(?<!\\)\|", row.strip().removeprefix("|").removesuffix("|"))]
+
+
+def list_items(lines, at):
+    """(the text of each item of the list that starts here, the line after it). Nested lists stay inside their item."""
+    indent, items = len(LIST_ITEM.match(lines[at])[1]), []
+    while at < len(lines):
+        marker = LIST_ITEM.match(lines[at])
+        blank = not lines[at].strip()
+        if marker and len(marker[1]) <= indent:
+            items.append([lines[at][marker.end():]])
+        elif blank or lines[at].startswith(" " * (indent + 1)):
+            items[-1].append(lines[at])
+        elif not lines[at - 1].strip() or re.match(r"#{1,6} |```|~~~|\|", lines[at]):
+            break
+        else:
+            items[-1].append(lines[at])  # a paragraph wrapped without indenting it
+        at += 1
+    return [dedent(item) for item in items], at
+
+
+def dedent(item):
+    margin = min((len(line) - len(line.lstrip()) for line in item[1:] if line.strip()), default=0)
+    return "\n".join([item[0], *(line[margin:] for line in item[1:])]).strip()
+
+
+def split_lists(text):
+    """(the text around the lists, [(whether text parts it from an earlier list, the item)] of every list) of a section."""
+    lines, prose, items, apart, at = (text or "").split("\n"), [], [], False, 0
+    while at < len(lines):
+        block_end = fence_end(lines, at)
+        if block_end:
+            prose += lines[at:block_end + 1]
+            at = block_end + 1
+            continue
+        if LIST_ITEM.match(lines[at]):
+            found, at = list_items(lines, at)
+            items += [(apart, item) for item in found if not NOTHING.fullmatch(item)]
+            continue
+        apart = apart or bool(items and lines[at].strip())
+        prose.append(lines[at])
+        at += 1
+    return "\n".join(prose).strip(), items
+
+
+def points(text):
+    """How many things a section asks the reader to take in: the items of its lists, else its text, else none."""
+    prose, items = split_lists(text)
+    said = re.sub(r"(?m)^#.*$", "", prose).strip()
+    return len(items) or int(bool(said) and not NOTHING.fullmatch(said))
+
+
+def by_heading(text):
+    """[(heading, the text under it)] of a section, the first one without a heading."""
+    lines, parts, at = (text or "").split("\n"), [("", [])], 0
+    while at < len(lines):
+        end = fence_end(lines, at) or at
+        if lines[at].startswith("#"):
+            parts.append((lines[at], []))
+        else:
+            parts[-1][1].extend(lines[at:end + 1])
+        at = end + 1
+    return [(heading, "\n".join(body).strip()) for heading, body in parts]
+
+
+def read_review(text):
+    """(the text around the findings, {kind: findings}); the kind is how the finding or its heading starts, "" when neither says."""
+    around, kinds = [], {}
+    for heading, body in by_heading(text):
+        above = HEADING_KIND.match(heading)
+        prose, items = split_lists(body)
+        if above and not items and points(body):
+            prose, items = "", [(False, body)]
+        elif not above and not any(ITEM_KIND.match(item) for _, item in items):
+            prose, items = f"{heading}\n{body}", []
+        elif not above:
+            prose = f"{heading}\n{prose}"
+        around.append(prose)
+        for apart, item in items:
+            own = ITEM_KIND.match(item)
+            # Past a paragraph, a list may be about something else: it still counts as open, never as settled.
+            kind = own or (above if above and (not apart or above[1].lower() == "open") else None)
+            kinds.setdefault(kind[1].capitalize() if kind else "", []).append(item[own.end():] if own else item)
+    return "\n\n".join(around).strip(), kinds
+
+
+# --- What the page is made of -----------------------------------------------------------------------------------------
+
+def read_notes(path):
+    """(title, the text before the first section, {heading: text}) of decision.md."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read(NOTES_MAX + 1)
+    except FileNotFoundError:
+        sys.exit(f"decision-page: write {path} first: ~/.agents/skills/kit-loop/decision-page.md says what goes in it")
+    if len(text) > NOTES_MAX:
+        sys.exit(f"decision-page: {path} is over {NOTES_MAX:,} characters: it has to be read in a few minutes")
+    title, lead, sections, current, at, lines = "", [], {}, None, 0, text.splitlines()
+    while at < len(lines):
+        line, end = lines[at], fence_end(lines, at) or at
+        if line.startswith("## "):
+            current = sections.setdefault(line[3:].strip(), [])
+        elif not title and current is None and line.startswith("# "):
+            title = line[2:].strip()
+        else:
+            (lead if current is None else current).extend(lines[at:end + 1])
+        at = end + 1
+    if not title:
+        sys.exit(f"decision-page: {path} needs a `# title` that says what works now")
+    return title, "\n".join(lead).strip(), {name: "\n".join(body).strip() for name, body in sections.items()}
+
+
+def take(sections, *names):
+    """The section under one of these names, out of the rest; None when it isn't there or is empty."""
+    key = next((key for key in sections if key.lower().removeprefix("the ").strip(": ") in names), None)
+    return sections.pop(key) or None if key else None
+
+
+def read_log(path):
+    """What a log bin/evidence wrote says; the command and the time are None in a text file made elsewhere."""
+    with open(path, "rb") as fh:
+        head = fh.read(LOG_TAIL).decode("utf-8", "replace")
+        size = fh.seek(0, os.SEEK_END)
+        fh.seek(max(0, size - LOG_TAIL))
+        tail = fh.read().decode("utf-8", "replace")
+    header = re.match(r"# .*\n# \$ (.*)\n# in .*, (\S+ \S+ [+-]\d{4})\n\n", head)
+    command = started = None
+    if header:
+        with contextlib.suppress(ValueError):
+            started = datetime.datetime.strptime(header[2], "%Y-%m-%d %H:%M:%S %z")
+            command = json.loads(f'"{header[1]}"')
+        tail = tail[header.end():] if size <= LOG_TAIL else tail
+    lines = CONTROL.sub("", tail).strip("\n").split("\n")
+    ended = re.match(r"# exit (-?\d+) after ", lines[-1])
+    return Log(command, started, int(ended[1]) if ended else None, lines[-LOG_LINES:], size > LOG_TAIL or len(lines) > LOG_LINES)
+
+
+def read_checks(folder, code_time):
+    """Every check in index.md, the failed ones first."""
+    try:
+        with open(os.path.join(folder, "index.md"), encoding="utf-8") as fh:
+            rows = [cells(line) for line in fh.read().splitlines()[2:] if line.startswith("|")]
+    except FileNotFoundError:
+        return []
+    checks = []
+    for name, result, links in (row for row in rows if len(row) == 3):
+        files = [os.path.join(folder, link) for link in re.findall(r"\]\(([^)]+)\)", links)]
+        files = [path for path in files if os.path.isfile(path)]
+        logs = [log for log in (read_log(path) for path in files if path.endswith(".txt")) if log.started]
+        if logs or result != "added":  # the log has the last word: index.md is only written when a check ends
+            code = logs[-1].code if logs else None
+            result = "passed" if code == 0 else f"exit {code}" if logs and code is not None else f"exit unknown: {'cut short' if logs else 'no log'}"
+        times = [log.started.timestamp() for log in logs] or [os.path.getmtime(path) for path in files]
+        # The log's time has no fractions. A proof that the bug was there is older than its fix by nature.
+        stale = bool(times) and max(times) < int(code_time) and not name.lower().startswith("before the fix")
+        checks.append(Check(name, result, files, stale))
+    return sorted(checks, key=lambda check: not check.result.startswith("exit"))
+
+
+def read_change():
+    """([(file, lines added, lines removed)], the file of code written last, when) of the branch; no files outside a repository."""
+    root = git_base.git("rev-parse", "--show-toplevel")
+    if not root:
+        return [], None, 0
+    base = git_base.merge_base()
+    files = []
+    for line in git_base.git("-c", "core.quotePath=false", "diff", "--numstat", "--no-renames", base, cwd=root).splitlines():
+        added, removed, path = line.split("\t", 2)
+        files.append((path, added, removed))
+    new = git_base.git("-c", "core.quotePath=false", "ls-files", "--others", "--exclude-standard", cwd=root).splitlines()
+    files += [(path, "new", "") for path in new]
+    times = [(os.path.getmtime(os.path.join(root, path)), path) for path, _, _ in files
+             if (git_base.TEST_FILE.search(path) or not git_base.NOT_BEHAVIOR.search(path)) and os.path.isfile(os.path.join(root, path))]
+    when, last = max(times, default=(0, None))
+    return files, last, when
+
+
+def read_pull_request():
+    """(the branch's pull request or None, why it couldn't be read or None)."""
+    fields = "number,url,state,isDraft,headRefOid,statusCheckRollup"
+    try:
+        done = subprocess.run(["gh", "pr", "view", "--json", fields], capture_output=True, text=True, timeout=GH_TIMEOUT)
+    except FileNotFoundError:
+        return None, "gh isn't installed"
+    except subprocess.TimeoutExpired:
+        return None, "GitHub didn't answer"
+    if done.returncode == 0:
+        pull = json.loads(done.stdout)
+        ended_before = pull["state"] != "OPEN" and pull["headRefOid"] != git_base.git("rev-parse", "HEAD")
+        return (None if ended_before else pull), None  # an old pull request of a branch that was used again
+    if "no pull requests found" in done.stderr:
+        return None, None
+    return None, (done.stderr.strip().splitlines() or ["gh failed"])[-1][:200]
+
+
+def ci(pull):
+    """(tone, word, detail) of the pull request's checks."""
+    failed, pending, runs = [], [], pull["statusCheckRollup"] or []
+    took_over = {(run.get("workflowName"), run.get("name")) for run in runs if run.get("conclusion") not in ("CANCELLED", "SKIPPED")}
+    # A cancelled run whose check ran again doesn't count: the other run is judged by itself.
+    runs = [run for run in runs if run.get("conclusion") != "CANCELLED" or (run.get("workflowName"), run.get("name")) not in took_over]
+    for run in runs:
+        name = run.get("name") or run.get("context") or "a check"
+        result = (run.get("conclusion") or run.get("state") or "").upper()
+        if run.get("status", "COMPLETED") != "COMPLETED" or result in ("", "PENDING", "EXPECTED"):
+            pending.append(name)
+        elif result not in ("SUCCESS", "NEUTRAL", "SKIPPED"):
+            failed.append(name)
+    if failed:
+        return "fail", "failed", ", ".join(failed[:3])
+    if pull["headRefOid"] != git_base.git("rev-parse", "HEAD") or git_base.git("status", "--porcelain"):
+        return "wait", "ran on older code", "not all of this is pushed"
+    if pending:
+        return "wait", "running", f"{len(pending)} of {plural(len(runs), 'check')}"
+    return ("pass", "passed", plural(len(runs), "check")) if runs else ("wait", "no checks", "none reported")
+
+
+# --- The page ---------------------------------------------------------------------------------------------------------
+
+ICONS = {"pass": '<path d="M4 8.5l2.7 2.7L12 5.5"/>', "fail": '<path d="M5 5l6 6M11 5l-6 6"/>', "wait": '<path d="M8 4v5M8 11.6v.1"/>',
+         "note": '<path d="M4.5 8h7"/>', "you": '<path d="M6 6.2a2 2 0 1 1 2.8 1.9c-.6.3-.8.6-.8 1.2M8 11.7v.1"/>'}
+
+
+def icon(tone):
+    return f'<svg class="i" viewBox="0 0 16 16" aria-hidden="true">{ICONS[tone]}</svg>'
+
+
+def section(ident, title, body, count=""):
+    return f'<section id="{ident}"><h2>{title}{f" <small>{count}</small>" if count != "" else ""}</h2>{body}</section>'
+
+
+def fold(title, body, count="", opened=False):
+    return (f'<details{" open" if opened else ""}><summary>{title}{f" <small>{count}</small>" if count != "" else ""}</summary>'
+            f'<div class="in">{body}</div></details>')
+
+
+def draw_check(check, md):
+    failed = check.result.startswith("exit")
+    tone, word = ("fail", f"Failed, {esc(check.result)}") if failed else ("pass", "Passed") if check.result == "passed" else ("note", "Shown")
+    body, seen = [], False
+    for path in sorted(check.files, key=lambda path: path.endswith(".txt")):
+        if not path.endswith(".txt"):
+            seen |= media_type(path).startswith("image")
+            body.append(f"<div>{md.media(path, check.name)}</div>")
+            continue
+        log = read_log(path)
+        body.append((f'<p class="cmd"><code>{esc(log.command)}</code></p>' if log.command else "")
+                    + f'<pre tabindex="0">{esc(chr(10).join(log.lines))}</pre><p class="dim">'
+                    + (f"{log.started:%Y-%m-%d %H:%M} · " if log.started else "")
+                    + (f"the last {LOG_LINES} lines · " if log.cut else "") + f'{md.link("whole log", path)}</p>')
+    if not check.files:
+        body.append('<p class="stale">Its files are gone.</p>')
+    old = ' <b class="tag wait">older than the code</b>' if check.stale else ""
+    title = f'<b class="tag {tone}">{icon(tone)}{word}</b> <span>{esc(check.name)}</span>{old}'
+    return fold(title, "".join(body), opened=failed or seen)
+
+
+def draw_review(prose, kinds, md):
+    """The review with what is still open in view and the settled findings folded by kind."""
+    listed = {kind: "<ul>" + "".join(f"<li>{md.item(item)}</li>" for item in items) + "</ul>" for kind, items in kinds.items()}
+    order = sorted(listed, key=lambda kind: (kind != "Open", kind != ""))
+    return md.render(prose) + "".join(fold(kind, listed[kind], len(kinds[kind]), kind == "Open") if kind else listed[kind] for kind in order)
+
+
+def card(ident, tone, title, text, md, none):
+    """One of the two boxes that open the page. A section left out is said, never read as "nothing"."""
+    found = points(text)
+    body = (f'<p class="stale">Not recorded: the notes say nothing under “{title}”.</p>' if text is None
+            else md.render(text) if found else f"<p>{none}</p>")
+    return (f'<section class="box {tone if found or text is None else "pass"}" id="{ident}"><h2>{title}'
+            f'{f" <small>{found}</small>" if found else ""}</h2>{body}</section>')
+
+
+def build(folder):
+    title, lead, sections = read_notes(os.path.join(folder, "decision.md"))
+    root = git_base.git("rev-parse", "--show-toplevel") or os.getcwd()
+    md = Markdown(folder, root)
+    files, last_file, code_time = read_change()
+    checks = read_checks(folder, code_time)
+    remote = git_base.git("remote")  # without one there is no pull request to look for, and no CI
+    pull, pull_error = read_pull_request() if remote else (None, None)
+    decisions, untested = take(sections, "your decisions", "decisions"), take(sections, "not tested", "not proven")
+    review = take(sections, "review", "code review")
+    problem, solution = take(sections, "problem"), take(sections, "solution")
+    blocked = re.search(r"^\**Not ready:?\**:?[ \t]*(.*)$", lead, re.M | re.I)
+    if blocked:
+        lead = (lead[:blocked.start()] + lead[blocked.end():]).strip()
+
+    failed = [check for check in checks if check.result.startswith("exit")]
+    passed = [check for check in checks if check.result == "passed"]
+    stale = [check for check in checks if check.stale]
+    about, findings = read_review(review)
+    fixed, still_open = len(findings.get("Fixed", [])), len(findings.get("Open", []))
+    asked, gaps = points(decisions), points(untested)
+    ci_state = (ci(pull) if pull else ("wait", "unknown", pull_error) if pull_error
+                else ("wait", "no pull request", "so no CI") if files and remote else None)
+
+    stops, calls = [], []  # (text, the part of the page behind it)
+    if blocked:
+        stops.append((blocked[1] or "the agent says so", "lead"))
+    if failed:
+        stops.append((f"{plural(len(failed), 'check')} failed", "tests"))
+    if ci_state and ci_state[0] == "fail":
+        stops.append((f"CI failed: {ci_state[2]}", "ci"))
+    if asked or decisions is None:
+        calls.append((plural(asked, "decision") + " for you" if asked else "decisions not recorded", "decisions"))
+    if gaps or untested is None:
+        calls.append((plural(gaps, "thing") + " not tested" if gaps else "gaps in the tests not recorded", "untested"))
+    if not passed and not failed:
+        calls.append(("no check has a result", "tests"))
+    if stale:
+        calls.append((f"{plural(len(stale), 'check')} older than the code", "tests"))
+    if review is None:
+        calls.append(("no review recorded", "review"))
+    if still_open:
+        calls.append((f"{plural(still_open, 'finding')} open", "review"))
+    if ci_state and ci_state[0] == "wait":
+        calls.append((f"CI: {ci_state[1]}", "ci"))
+    if code_time > os.path.getmtime(os.path.join(folder, "decision.md")):
+        calls.append(("these notes are older than the code", "change"))
+    state = pull["state"] if pull else ""
+    if state in ("MERGED", "CLOSED"):
+        tone, verdict = "fail" if stops else "note", state.capitalize()
+    elif stops:
+        tone, verdict = "fail", "Not ready to merge" if files or pull else "Not finished"
+    elif calls:
+        tone, verdict = "wait", "Your call"
+    else:
+        tone, verdict = "pass", "Ready to merge" if files or pull else "Done"
+
+    goal = ""
+    if os.path.isfile(os.path.join(folder, "goal.md")):
+        with open(os.path.join(folder, "goal.md"), encoding="utf-8") as fh:
+            goal = fh.read(NOTES_MAX)
+    lines_in, lines_out = (sum(int(file[side]) for file in files if file[side].isdigit()) for side in (1, 2))
+    rail = [("Goal", "pass", "written down", "", "goal") if goal else ("Goal", "note", "not written", "", "lead")]
+    if files:
+        rail.append(("Change", "note", plural(len(files), "file"), f"+{lines_in} −{lines_out} lines", "change"))
+    shown = len(checks) - len(passed) - len(failed)
+    counts = [text for count, text in ((failed, f"{len(failed)} failed"), (passed, f"{len(passed)} passed"),
+                                       (stale, f"{len(stale)} old"), (shown, f"{shown} shown")) if count] or ["none recorded"]
+    rail.append(("Tests", "fail" if failed else "pass" if passed and not stale else "wait", counts[0], ", ".join(counts[1:]), "tests"))
+    counts = [f"{still_open} open"] * bool(still_open) + [f"{fixed} fixed"]
+    rail.append(("Review", "wait", "not recorded", "", "review") if review is None else
+                ("Review", "wait" if still_open else "pass", counts[0], ", ".join(counts[1:]), "review"))
+    if ci_state:
+        rail.append(("CI", *ci_state[:2], ci_state[2] if len(ci_state[2]) < 40 else "see why below", "ci"))
+    rail.append(("Your call", "you", plural(asked, "decision") if asked else "not recorded" if decisions is None else "nothing to decide", "", "decisions"))
+
+    now, branch = datetime.datetime.now(), git_base.git("branch", "--show-current")
+    facts = [esc(git_base.repo_name() if git_base.git("rev-parse", "--git-dir") else os.path.basename(folder)), f"<code>{esc(branch)}</code>" if branch else ""]
+    if pull:
+        facts.append(md.link(f"{'draft ' * (pull['isDraft'] and state == 'OPEN')}pull request #{pull['number']}", pull["url"]))
+    facts.append(f"as of {now:%Y-%m-%d %H:%M}")
+    chips = "".join(f'<li><a class="chip" href="#{where}">{word}{unlinked(md.inline(text))}</a></li>' for entries, word in
+                    ((stops, '<b class="fail">Blocks</b> '), (calls, "")) for text, where in entries)
+    body = [f'<header><h1>{md.inline(title)}</h1><p class="facts">{" · ".join(filter(None, facts))}</p></header>',
+            f'<div class="verdict {tone}" role="status"><p>{icon(tone)}<strong>{verdict}</strong></p>{f"<ul>{chips}</ul>" if chips else ""}</div>',
+            '<div class="two">' + card("decisions", "you", "Your decisions", decisions, md, "Nothing to decide.")
+            + card("untested", "wait", "Not tested", untested, md, "The agent left nothing untested.") + "</div>",
+            f'<div id="lead" class="lead">{md.render(lead)}</div>',
+            "<ol class=\"rail\">" + "".join(
+                f'<li class="{mark}"><a href="#{where}"><span class="dot">{icon(mark)}</span><b>{name}</b><span class="say">{esc(word)}</span>'
+                f'<span class="dim">{esc(detail)}</span></a></li>' for name, mark, word, detail, where in rail) + "</ol>"]
+    if goal:
+        body.append(f'<div id="goal">{fold("What was asked, and how to know it’s done", md.render(goal))}</div>')
+    if problem or solution:
+        body.append('<div class="two">' + "".join(f'<section class="box {mark}"><h2>{name}</h2>{md.render(text)}</section>' for name, mark, text in
+                                                  (("The problem", "prob", problem), ("The solution", "pass", solution)) if text) + "</div>")
+    body += [section(f"s-{number}", md.inline(name), md.render(text)) for number, (name, text) in enumerate(sections.items(), 1)]
+    if files:
+        rows = "".join(f'<tr><td><code>{esc(path)}</code></td><td class="n">{f"+{added} −{removed}" if removed.isdigit() else "binary" if removed else added}</td></tr>'
+                       for path, added, removed in files[:300])
+        more = f'<p class="dim">And {len(files) - 300} more.</p>' if len(files) > 300 else ""
+        body.append(f'<div id="change">{fold("Files changed", f"<div class=scroll tabindex=0><table>{rows}</table></div>{more}", len(files))}</div>')
+    note = (f'<p class="stale">{plural(len(stale), "check")} ran before <code>{esc(last_file)}</code> was last written, at '
+            f'{datetime.datetime.fromtimestamp(code_time):%H:%M on %Y-%m-%d}. They may not hold for this version. (Switching branches also changes that time.)</p>' if stale else "")
+    body.append(section("tests", "Tests", note + ("".join(draw_check(check, md) for check in checks)
+                                                  or '<p class="stale">No evidence in this branch’s folder.</p>'), len(checks)))
+    body.append(section("review", "Review", '<p class="stale">Not recorded: the notes say nothing under “Review”.</p>' if review is None else draw_review(about, findings, md)))
+    if ci_state:
+        where = f' {md.link("Open its checks", pull["url"] + "/checks")}.' if pull else ""
+        body.append(section("ci", "CI", f'<p>{esc(ci_state[1].capitalize())}{": " if ci_state[2] else ""}{esc(ci_state[2])}, as of {now:%H:%M}.{where}</p>'))
+    return PAGE.format(title=esc(title), style=STYLE, body="\n".join(body), folder=md.link("Evidence folder", folder))
+
+
+PAGE = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; media-src data:; style-src 'unsafe-inline'">
+<title>{title}</title><style>{style}</style></head>
+<body><main>
+{body}
+</main><footer>{folder}</footer></body></html>
+"""
+
+STYLE = """
+:root{color-scheme:light dark;--bg:#FCFCFC;--card:#FFF;--sunk:#F4F4F5;--line:#E4E4E7;--text:#27272A;--soft:#52525B;--faint:#6B6B75;
+--pass:#047857;--fail:#C42029;--wait:#B45309;--you:#1B4ED8;--note:#52525B;--prob:#D21B43;
+--sans:ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;--mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace}
+@media (prefers-color-scheme:dark){:root{--bg:#0A0A0A;--card:#111;--sunk:#161616;--line:#2A2A2A;--text:#F5F5F5;--soft:#B4B4B4;--faint:#8F8F8F;
+--pass:#34D399;--fail:#FF6B72;--wait:#FBBF24;--you:#7C9FFA;--note:#B4B4B4;--prob:#FB7185}}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:24px}
+body{margin:0;padding:40px 16px 64px;background:var(--bg);color:var(--text);font:400 15px/1.55 var(--sans);overflow-wrap:break-word;-webkit-font-smoothing:antialiased}
+::selection{background:var(--you);color:var(--bg)}
+main,footer{max-width:1040px;margin-inline:auto}
+main{display:grid;grid-template-columns:minmax(0,1fr);gap:40px}
+h1,h2,h3,h4,h5,h6,p,ul,ol,pre,table{margin:0}
+h1,h2,h3,h4{text-wrap:balance}
+h1{font-size:32px;line-height:1.18;letter-spacing:-.02em;max-width:36ch}
+h2{font-size:20px;line-height:1.3;letter-spacing:-.01em}
+h3{font-size:16px;line-height:1.4}h4,h5,h6{font-size:15px;line-height:1.4}
+small,.dim,.facts,footer{font-size:13px;font-weight:400;color:var(--faint)}
+p,li{max-width:70ch}ul,ol{padding-inline-start:20px}li+li{margin-top:6px}li>ul,li>ol,li>p,li>pre{margin-top:6px}
+a{color:inherit;text-decoration-color:var(--faint);text-underline-offset:.2em}a:hover{text-decoration-color:currentColor}
+:focus-visible{outline:2px solid var(--you);outline-offset:2px;border-radius:4px}
+code{font:400 .87em var(--mono);background:var(--sunk);padding:1px 4px;border-radius:4px;overflow-wrap:anywhere}
+pre{font:400 12.5px/1.5 var(--mono);background:var(--sunk);border:1px solid var(--line);border-radius:8px;padding:12px;overflow:auto;max-height:420px}
+img,video{display:block;max-width:100%;max-height:640px;border:1px solid var(--line);border-radius:8px}
+.scroll{overflow-x:auto}table{border-collapse:collapse;font-size:14px}
+th,td{text-align:start;vertical-align:top;padding:7px 16px 7px 0;border-bottom:1px solid var(--line)}th{color:var(--soft);font-weight:600}
+td.n{font-variant-numeric:tabular-nums;white-space:nowrap;color:var(--soft)}
+header,section,.lead,.in{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
+header{gap:8px;margin-bottom:-16px}
+.i{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.verdict{--k:var(--note);background:var(--k);color:var(--bg);border-radius:10px;padding:14px 16px;display:grid;gap:10px}
+.verdict p{display:flex;align-items:center;gap:8px;font-size:20px;line-height:1.3;letter-spacing:-.01em}.verdict .i{width:22px;height:22px}
+.verdict ul{list-style:none;padding:0;display:flex;flex-wrap:wrap;gap:6px}.verdict li{margin:0}
+.verdict :focus-visible{outline-color:var(--text)}
+.chip{display:block;background:var(--bg);color:var(--text);border-radius:6px;padding:4px 9px;font-size:13.5px;text-decoration:none}.chip:hover{text-decoration:underline}
+.pass{--k:var(--pass)}.fail{--k:var(--fail)}.wait{--k:var(--wait)}.you{--k:var(--you)}.note{--k:var(--note)}.prob{--k:var(--prob)}
+.chip b,.tag,.box h2{color:var(--k)}
+main>.verdict+.two{margin-top:-24px}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,380px),1fr));gap:12px}
+.box{align-content:start;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px;gap:8px}
+.box h2{font-size:15px}.box>ul,.box>ol{padding:0;list-style:none}.box>:is(ul,ol)>li+li{border-top:1px solid var(--line);margin-top:10px;padding-top:10px}
+.lead{font-size:17px;color:var(--soft)}.lead:empty{display:none}
+.rail{list-style:none;padding:0;display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr)}
+.rail li{position:relative;margin:0;padding-inline-end:10px;--k:var(--note)}
+.rail li.pass{--k:var(--pass)}.rail li.fail{--k:var(--fail)}.rail li.wait{--k:var(--wait)}.rail li.you{--k:var(--you)}
+.rail li:not(:last-child)::after{content:"";position:absolute;top:15px;inset-inline:40px 8px;height:2px;background:var(--line)}
+.rail a{display:grid;text-decoration:none}.rail a:hover b{text-decoration:underline}
+.dot{width:32px;height:32px;border-radius:50%;display:grid;place-items:center;margin-bottom:8px;background:var(--k);color:var(--bg)}
+.wait .dot,.you .dot{background:none;color:var(--k);border:2px solid var(--k)}.you .dot{border-style:dashed}
+.say{color:var(--k);font-size:13.5px;font-weight:600}
+details{border-top:1px solid var(--line)}details:last-child{border-bottom:1px solid var(--line)}
+summary{cursor:pointer;padding:11px 0;font-weight:600}summary:hover{color:var(--you)}summary::marker{color:var(--faint)}
+summary .tag{margin-inline:2px 6px}.in{padding:4px 0 20px}
+section>details{margin-top:-12px}section>:not(details)+details{margin-top:0}
+.tag{font-size:13px;white-space:nowrap}.tag .i{width:14px;height:14px;vertical-align:-2px;margin-inline-end:3px}
+.stale{color:var(--wait)}.cmd code{display:block;padding:8px 12px;border-radius:8px}
+footer{margin-top:40px}
+@media (max-width:640px){body{padding-top:24px}h1{font-size:26px}main{gap:32px}
+.rail{grid-auto-flow:row;gap:12px}.rail li:not(:last-child)::after{inset-inline:15px auto;top:36px;bottom:-8px;width:2px;height:auto}
+.rail a{grid-template-columns:32px 72px auto 1fr;column-gap:10px;align-items:center}.rail .dot{margin:0}.rail .dim{text-align:end}}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+@media print{body{padding:0}.verdict,.dot{print-color-adjust:exact}}
+"""
+
+
+def main():
+    if sys.argv[1:]:
+        sys.exit(__doc__.split("\n\n")[1])
+    folder = subprocess.run([os.path.join(HERE, "evidence"), "--dir"], capture_output=True, text=True, check=True).stdout.strip()
+    page = build(folder)
+    path = os.path.join(folder, "decision.html")
+    with open(path + ".new", "w", encoding="utf-8", errors="replace") as fh:
+        fh.write(page)
+    os.replace(path + ".new", path)
+    print(path)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except RuntimeError as error:
+        sys.exit(f"decision-page: {error}")

@@ -14,7 +14,8 @@ These are the steps, not a procedure. Fit each one to the size of the task: a ty
 3. **Validate.** Run the tests and use the change the way its user would, with evidence of each check (`kit-validate`).
 4. **Review** from several angles, with a second model's adversarial pass, and fix what's confirmed (`kit-review`). Check again whatever the fixes touched. Two rounds are enough: what's still open after them goes to the user.
 5. **Deliver.** Commit, push and open a draft pull request (`kit-write-pr-description`). Wait for its CI, and fix what the change broke. When the deliverable isn't a pull request (a document, a report, a script), save it where the user can open it.
-6. **Report**, as below.
+6. **Write the decision page** (`decision-page.md`, next to this file), once the CI has finished. It's what the user opens first.
+7. **Report**, as below.
 
 ## Working without the user
 
@@ -31,13 +32,13 @@ Look at what is new since the last push: failed CI jobs and review comments, fro
 
 - Read a failed job's log before touching code. Fix what the change caused; for a failure that was already there or a flaky job, say so with the evidence, and re-run it once.
 - Check each comment against the code before acting on it. Fix it, or say why not. Draft the replies to people for the user to send, unless they asked you to answer.
-- Validate and review the fixes like any other change, then push.
+- Validate and review the fixes like any other change, then push, and write the decision page again when the CI has finished.
 
 ## The report
 
 Short, in the user's language, and first what they need to know:
 
-- What works now, in a sentence or two, and the pull request's link.
-- The evidence folder (`~/.agents/bin/evidence --dir`), and what was not tested and why.
-- The choices you made that they might want to change.
-- What needs them: a decision, a check by hand (with its steps), an access you didn't have.
+- What works now, in a sentence or two, and the links to the decision page and the pull request. With several tasks, one line for each.
+- What needs them: a decision, a check by hand, an access you didn't have.
+
+The page holds the rest (the tests, what was not tested, the choices you made), so don't repeat it.
