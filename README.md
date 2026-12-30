@@ -62,7 +62,8 @@ While it's on, your Mac looks on GitHub every two minutes. When someone asks you
 - It approves what comes out well of the review from several angles, the second model's attack and the tests. It requests changes when something has to be fixed, and comments on the rest. GitHub counts it as yours. Where one approval is enough to merge, nobody else may look at the change.
 - It only comments when the author is from outside the repository, when the pull request is yours, and instead of approving when the branch changed meanwhile.
 - After changes, the author gets a new review with GitHub's "Re-request review". A pull request where you commented after being asked, or have a review started, gets none.
-- Only requests on github.com made to you count, not those to your teams.
+- Only requests made to you count, not those to your teams.
+- It looks on github.com, and on the GitHub Enterprise servers you write in `local/github-hosts.json`, each with the proxy it needs and the command that opens it (`review-requests --help` shows how). When it can't reach one, `status` says so, and its requests are answered once it can.
 - The agent is kept from writing to GitHub, and has no access to your Slack or mail. When the author is from outside the repository, it reads the code and never runs it. In a public repository, it gets only the comments of people who belong to it.
 - A review that fails is tried three times. Then you get a notification, and `status` says why. Each review's evidence is in `~/.agents/evidence/<repository>/pr-<number>-<commit>/`.
 
@@ -86,7 +87,7 @@ They stop a careless agent, not a determined one.
 
 - **Instructions:** `instructions.md`, plain Markdown that every agent reads.
 - **A repository:** `repos/<name>/notes.md`, and a `verify` script when the automatic checks aren't enough. See [repos/README.md](repos/README.md).
-- **This machine:** `local/personal-repos.txt` lists the `host/owner` pairs that are yours alone, and `local/mcp-writes.json` adds services to guard (the format is at the top of `hooks/guard_mcp.py`).
+- **This machine:** `local/notes.md` is for what every agent should know about it in any repository, such as how to reach a server behind a VPN. `local/github-hosts.json` is described above, `local/personal-repos.txt` lists the `host/owner` pairs that are yours alone, and `local/mcp-writes.json` adds services to guard (the format is at the top of `hooks/guard_mcp.py`).
 
 Git ignores all of that but the instructions, so nothing about an employer or a client ends up in this repository.
 

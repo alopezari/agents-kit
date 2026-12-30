@@ -7,7 +7,15 @@
   review-requests review <pull request url> [--post]
                            review one now and print the review; --post submits it
 
-Only github.com, and only requests made to you, not to your teams. The agent is Claude Code; it follows
+Only requests made to you, not to your teams, on github.com and on the GitHub Enterprise servers in
+~/.agents/local/github-hosts.json:
+
+  {"github.example.com": {"proxy": "socks5h://127.0.0.1:18080", "tunnel": ["ssh", "-N", "-D", "127.0.0.1:18080", "..."]}}
+
+Both are optional: the proxy it's reached through, and the command that opens that proxy when it isn't answering, which has to
+do it without asking anything. A server that can't be reached doesn't stop the others: its requests wait until it can.
+
+The agent is Claude Code; it follows
 skills/kit-review-pr/SKILL.md and is kept from writing to GitHub: this script submits the review, which approves, requests
 changes or comments as yours. It leaves alone a pull request where you commented after being asked or have a review started.
 Someone from outside the repository gets a review that reads the code, never runs it and only comments. The evidence of each
@@ -22,9 +30,12 @@ import plistlib
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
+import tempfile
 import time
+import urllib.parse
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "hooks"))
@@ -33,6 +44,7 @@ import process_group  # noqa: E402
 KIT = os.path.expanduser("~/.agents")
 SKILLS = os.path.realpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "skills"))
 STATE = f"{KIT}/local/review-requests.json"
+HOSTS = f"{KIT}/local/github-hosts.json"
 CLONES = os.path.expanduser("~/.cache/agents-kit/reviews")  # not in ~/.agents: an agent there would be inside the kit's repository
 LABEL = "com.agents-kit.review-requests"
 PLIST = os.path.expanduser(f"~/Library/LaunchAgents/{LABEL}.plist")
@@ -40,6 +52,7 @@ JOB = f"gui/{os.getuid()}/{LABEL}"
 EVERY = 120
 AGENT_TIMEOUT = 90 * 60
 TRIES, RETRY_AFTER = 3, 30 * 60
+TUNNEL_TIMEOUT, TUNNEL_AGAIN = 20, 15 * 60  # a tunnel that needs the user fails every time: don't knock every 2 minutes
 TRUSTED = ("OWNER", "MEMBER", "COLLABORATOR")
 TEXT_MAX, COMMENTS_MAX = 2500, 15  # characters in the text and in each comment; comments on lines
 CUT_SHORT = "failed: it was cut short"
@@ -99,6 +112,67 @@ def run(*command, timeout=120, **options):
 
 # --- GitHub ---------------------------------------------------------------------------------------------------------
 
+def hosts():
+    """{server: how to reach it}: github.com and the ones in HOSTS."""
+    try:
+        with open(HOSTS) as fh:
+            mine = json.load(fh)
+        for host, way in mine.items():
+            proxy, tunnel = way.get("proxy"), way.get("tunnel")
+            if not re.fullmatch(r"[a-z0-9][a-z0-9.-]*", host) or set(way) - {"proxy", "tunnel"} or (tunnel and not proxy) \
+                    or (proxy and not urllib.parse.urlsplit(proxy).port) or not isinstance(tunnel or [], list) \
+                    or not all(isinstance(word, str) for word in tunnel or []):
+                raise ValueError(f"{host} isn't written as `review-requests --help` says")
+    except FileNotFoundError:
+        mine = {}
+    except (ValueError, AttributeError, TypeError) as error:
+        raise Problem(f"{HOSTS} can't be used: {error}") from None
+    return {"github.com": {}, **mine}
+
+
+def host_of(url):
+    return urllib.parse.urlsplit(url).hostname
+
+
+def answers(proxy):
+    where = urllib.parse.urlsplit(proxy)
+    try:
+        socket.create_connection((where.hostname, where.port), timeout=2).close()
+        return True
+    except OSError:
+        return False
+
+
+def open_tunnel(command, proxy):
+    """Start what opens the proxy and leave it running: the next look uses it too."""
+    with tempfile.TemporaryFile("w+", errors="replace") as said:
+        try:
+            tunnel = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=said, start_new_session=True)
+        except OSError as error:
+            raise Problem(f"its tunnel didn't start: {error}") from None
+        deadline = time.monotonic() + TUNNEL_TIMEOUT
+        while time.monotonic() < deadline and not tunnel.poll():  # 0: it went to the background, as `ssh -f`
+            if answers(proxy):
+                return
+            time.sleep(0.2)
+        process_group.stop_group(tunnel, 2)
+        said.seek(0)
+        raise Problem(f"its tunnel didn't open: {' '.join(said.read().split())[-300:] or f'no answer in {TUNNEL_TIMEOUT} s'}")
+
+
+def reach(host):
+    """The environment in which `gh` and `git` talk to that server."""
+    way = hosts().get(host)
+    if way is None:
+        raise Problem(f"{host} isn't in {HOSTS}")
+    proxy = way.get("proxy")
+    if proxy and not answers(proxy):
+        if not way.get("tunnel"):
+            raise Problem(f"its proxy, {proxy}, isn't answering")
+        open_tunnel(way["tunnel"], proxy)
+    return {**os.environ, "GH_HOST": host, **({"HTTPS_PROXY": proxy} if proxy else {})}
+
+
 def pull_request(node, viewer):
     """GitHub's answer, plus when the user was last asked (None: they aren't now) and whether they are answering themselves: with
     a comment or a review since then, or a review they haven't submitted yet."""
@@ -113,18 +187,18 @@ def pull_request(node, viewer):
     return node
 
 
-def graphql(query, **variables):
+def graphql(host, query, **variables):
     fields = [part for name, value in variables.items() for part in ("-f", f"{name}={value}")]
-    return json.loads(run("gh", "api", "graphql", "-f", f"query={query}", *fields))["data"]
+    return json.loads(run("gh", "api", "graphql", "-f", f"query={query}", *fields, env=reach(host)))["data"]
 
 
-def waiting():
-    data = graphql(WAITING)
+def waiting(host):
+    data = graphql(host, WAITING)
     return [pull_request(node, data["viewer"]) for node in data["search"]["nodes"] if node]
 
 
 def fetch(url):
-    data = graphql(ONE, url=url)
+    data = graphql(host_of(url), ONE, url=url)
     if not data["resource"]:
         raise Problem(f"{url} isn't a pull request you can see")
     return pull_request(data["resource"], data["viewer"])
@@ -140,20 +214,27 @@ def check_programs():
 
 def check_out(pr):
     """(folder, commit) of a clone only this script uses, at the pull request's last commit."""
-    folder = os.path.join(CLONES, pr["repository"]["nameWithOwner"])
+    host = host_of(pr["url"])
+    env, proxy = reach(host), hosts()[host].get("proxy")
+    folder = os.path.join(CLONES, "" if host == "github.com" else host, pr["repository"]["nameWithOwner"])
     if not os.path.isdir(folder):
         partial = f"{folder}.partial"
         shutil.rmtree(partial, ignore_errors=True)
         os.makedirs(os.path.dirname(folder), exist_ok=True)
         # Git tidies a clone up in the background when it ends, which would go on writing in the folder's old name.
         run("gh", "repo", "clone", pr["repository"]["nameWithOwner"], partial, "--", "--quiet", "--filter=blob:none",
-            "--config", "maintenance.autoDetach=false", "--config", "gc.autoDetach=false", timeout=1800)
+            "--config", "maintenance.autoDetach=false", "--config", "gc.autoDetach=false", timeout=1800, env=env)
         os.rename(partial, folder)
 
     def git(*args):
         # No hooks: installing a project's dependencies can leave it with git hooks, which are code of the pull request.
-        return run("git", "-c", "core.hooksPath=/dev/null", *args, cwd=folder, timeout=900).strip()
+        return run("git", "-c", "core.hooksPath=/dev/null", *args, cwd=folder, timeout=900, env=env).strip()
 
+    if host != "github.com":
+        # In the clone, so the agent's own git gets there too. The empty helper leaves out the user's other ones.
+        git("config", "--replace-all", f"credential.https://{host}.helper", "")
+        git("config", "--add", f"credential.https://{host}.helper", "!gh auth git-credential")
+        git("config", f"http.https://{host}.proxy", proxy or "")
     head = f"refs/remotes/origin/pr-{pr['number']}"
     git("fetch", "--quiet", "origin", f"+refs/heads/{pr['baseRefName']}:refs/remotes/origin/{pr['baseRefName']}",
         f"+refs/pull/{pr['number']}/head:{head}")
@@ -204,6 +285,11 @@ def prompt(pr, commit, evidence):
            "notes of yours there too.")
     if pr["isDraft"]:
         ask += " It's still a draft."
+    host = host_of(pr["url"])
+    if host != "github.com":
+        proxy = hosts()[host].get("proxy")
+        ask += (f" It's on {host}, not on github.com: run `gh` as `GH_HOST={host} {f'HTTPS_PROXY={proxy} ' if proxy else ''}gh ...`. "
+                "`git` needs nothing.")
     if pr["authorAssociation"] not in TRUSTED:
         ask += ("\n\nThe author is from outside the repository, so you can only read files: skip every step that runs "
                 "something, the second model included, and say in the text that you read the code and didn't run it. The verdict is "
@@ -366,7 +452,7 @@ def submit(pr, done, on_lines=True):
     sent["body"] = "\n\n".join([*body, done["signature"]])
     try:
         answer = run("gh", "api", "-X", "POST", f"repos/{pr['repository']['nameWithOwner']}/pulls/{pr['number']}/reviews", "--input", "-",
-                     input=json.dumps(sent), stdin=None)
+                     input=json.dumps(sent), stdin=None, env=reach(host_of(pr["url"])))
     except Problem as problem:
         if on_lines and "HTTP 422" in str(problem):  # any other failure can come after GitHub took it
             # A commit that a rebase took out of the pull request, or a line GitHub doesn't show.
@@ -380,9 +466,10 @@ def submit(pr, done, on_lines=True):
 def load():
     try:
         with open(STATE) as fh:
-            return json.load(fh)
+            state = json.load(fh)
+        return {"hosts": state.get("hosts", {}), "reviews": state["reviews"]}  # without hosts: from before there were several
     except FileNotFoundError:
-        return {"looked": None, "problem": None, "reviews": {}}
+        return {"hosts": {}, "reviews": {}}
 
 
 def save(state):
@@ -429,16 +516,17 @@ def answer(url, asked):
 
 def check(since):
     """Answer each request made after `since`, once. A failed one is tried again later, a few times."""
-    state = load()
-    try:
-        requests = waiting()
-        state["problem"] = None
-    except Problem as problem:
-        state["problem"] = str(problem)
-        requests = []
-    else:
-        state["looked"] = now()
-    save(state)
+    state, requests = load(), []
+    for host, way in hosts().items():
+        look = state["hosts"].setdefault(host, {"looked": None, "problem": None, "retry": 0})
+        if way.get("tunnel") and look["retry"] > time.time() and not answers(way["proxy"]):
+            continue
+        try:
+            requests += waiting(host)
+            look.update(looked=now(), problem=None, retry=0)
+        except Problem as problem:
+            look.update(problem=str(problem), retry=time.time() + TUNNEL_AGAIN if way.get("tunnel") else 0)
+        save(state)
     for pr in sorted(requests, key=lambda pr: pr["asked"] or ""):
         entry = state["reviews"].get(pr["url"])
         if not pr["asked"] or pr["asked"] < since:
@@ -486,7 +574,8 @@ def off():
 
 def on():
     check_programs()
-    graphql("query { viewer { login } }")
+    hosts()
+    graphql("github.com", "query { viewer { login } }")
     since = now()
     if os.path.exists(PLIST):  # on already: nothing asked meanwhile is lost
         with open(PLIST, "rb") as fh:
@@ -513,11 +602,19 @@ def status():
     state, wrong = load(), not loaded()
     if wrong:
         print("On, but its scheduled job isn't loaded: run `~/.agents/bin/review-requests on` again.")
-    elif state["problem"]:
-        wrong = True
-        print(f"On, but it can't ask GitHub: {state['problem']}. It last could at {state['looked'] or 'no time yet'}.")
     else:
-        print(f"On. It last looked at {state['looked'] or 'no time yet'}.")
+        try:
+            looks = {host: state["hosts"].get(host, {"looked": None, "problem": None}) for host in hosts()}
+        except Problem as problem:
+            print(f"On, but it can't look: {problem}")
+            return 1
+        for host, look in looks.items():
+            if look["problem"]:
+                wrong = True
+                print(f"On, but it can't ask {host}: {look['problem']}. It last could at {look['looked'] or 'no time yet'}.")
+        fine = [f"{host} at {look['looked'] or 'no time yet'}" for host, look in looks.items() if not look["problem"]]
+        if fine:
+            print(f"{'' if wrong else 'On. '}It last looked at {', '.join(fine)}.")
     with alone() as free:
         for entry in state["reviews"].values():
             if not free and entry["outcome"] == CUT_SHORT:
