@@ -9,7 +9,7 @@ What you write goes out under the user's name, to a coworker. A wrong finding co
 
 **Work on a checkout of your own,** never over the user's files. Read the description, its linked issues, the repository's `AGENTS.md`, `CLAUDE.md` or contributing guide, and what others already said, so you don't repeat it. When an earlier review was signed by the user's agent, start there: is what it asked for solved?
 
-**Review it** with `~/.agents/skills/kit-review/SKILL.md`. The goal is what the description and its issues promise. Check every finding yourself before it goes in.
+**Review it** with `~/.agents/skills/kit-review/SKILL.md`. The goal is what the description and its issues promise. Have the second model attack it however small it is. Check every finding yourself before it goes in.
 
 **Test it** with `~/.agents/skills/kit-validate/SKILL.md`: what the description promises, the ways it could go wrong, its own testing instructions, and the repository's tests around the change. `~/.agents/repos/<repo>/notes.md` says how to run things here. When a test fails, find out whether it also fails on the base branch. When the author is from outside the repository, read the code and don't run it.
 
