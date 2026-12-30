@@ -950,6 +950,22 @@ def guard_judges_deep_commands_in_time(base):
         assert reason and "The guard failed" not in reason, f"a deep delete outside the allowed places: {cmd[:80]!r}"
 
 
+def guard_only_reads_github_while_reviewing_for_a_coworker(base):
+    def reviewing(command):
+        denied = run_hook("guard_bash.py", {"tool_input": {"command": command}, "cwd": "/tmp", "session_id": "test"},
+                          env={"AGENTS_READ_ONLY_GITHUB": "1"})
+        return "deny" if denied else "allow"
+    for cmd in ["gh pr view 7", "gh -R acme/shop pr diff 7", "gh pr checks 7 --json name", "gh api repos/acme/shop/pulls/7/comments --paginate",
+                "gh issue view 3 | head -5", "gh run view 9 --log-failed", "gh search code coupon", "git fetch origin", "npm test"]:
+        assert reviewing(cmd) == "allow", f"reading: {cmd}"
+    for cmd in ["gh pr comment 7 -b hi", "gh pr review 7 --approve", "gh -R acme/shop pr close 7", "gh pr edit 7 --add-label x",
+                "gh api repos/acme/shop/issues/7/comments -f body=hi", "gh api -X DELETE repos/acme/shop/issues/comments/1",
+                "gh api graphql --input query.json", "gh pr view 7 && gh issue comment 3 -b hi", "bash -c 'gh pr comment 7 -b hi'",
+                "gh auth token", "git push origin HEAD:refs/heads/fix"]:
+        assert reviewing(cmd) == "deny", f"a write, or the user's token: {cmd}"
+    assert guard("gh pr comment 7 -b hi") == "allow" and guard("git push origin my-branch") == "allow", "only in those reviews"
+
+
 def guard_mcp_linear(base):
     os.makedirs(os.path.join(base, "local"))
     json.dump({"gateways": [{"tool": "gateway__execute$", "service_field": "provider", "operation_fields": ["subtool"],
@@ -3001,7 +3017,8 @@ TESTS = [a_stacked_branch_is_measured_against_its_parent, guard_blocks_irreversi
          guard_judges_a_delete_wherever_it_runs, guard_judges_a_function_where_it_is_called,
          guard_reads_a_run_string_as_its_shell_gets_it, guard_judges_a_command_held_in_a_variable,
          guard_keeps_the_temp_roots, guard_follows_a_link_the_command_makes, guard_adds_no_denial_for_routine_deletes,
-         guard_judges_deep_commands_in_time, guard_mcp_linear, guard_mcp_knows_a_service_under_every_name_its_server_has,
+         guard_judges_deep_commands_in_time, guard_only_reads_github_while_reviewing_for_a_coworker,
+         guard_mcp_linear, guard_mcp_knows_a_service_under_every_name_its_server_has,
          naming_a_connected_service_approves_it_but_a_link_to_it_does_not, asking_for_a_service_approves_its_writes_for_that_turn,
          broken_local_rules_block_mcp_calls_instead_of_letting_them_through,
          a_turn_approval_that_cant_be_removed_is_moved_aside,

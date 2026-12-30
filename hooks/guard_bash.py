@@ -89,6 +89,16 @@ RULES = [
     (r"\bchmod\s+(-R\s+)?777\b", "`chmod 777`: world-writable permissions."),
 ]
 
+# Only while bin/review-requests has an agent review someone's pull request: a text in it may ask for a write.
+REVIEWING = "AGENTS_READ_ONLY_GITHUB"
+REVIEWING_RULES = [
+    (r"\bgh\s+(?!(?:(?:-R|--repo)(?:=|\s+)\S+\s+)?(?:(?:pr|issue|run|repo|release|workflow)\s+(?:view|diff|checks|list|status|download)"
+     r"|search|status|auth\s+status|--version|api(?![^;&|\n]*\s(?:-X|--method|-f|-F|--field|--raw-field|--input)))\b)",
+     "`gh` beyond reading: in this review the script that started you writes to GitHub. What you have to say goes in the "
+     "comment you answer with."),
+    (GIT + r"push\b", "`git push`: a review changes nothing in the pull request."),
+]
+
 SEPARATORS = set(";&|()")
 WRITERS = {"rm", "rmdir", "mv", "cp", "touch", "mkdir", "tee", "ln", "chmod", "chown", "rsync", "install", "dd",
            "truncate", "unlink", "shred"}
@@ -2374,7 +2384,7 @@ def why_blocked(command, cwd, session):
         return reason
     code = code_text(command)
     action_approved = None
-    for pattern, why in RULES:
+    for pattern, why in RULES + (REVIEWING_RULES if os.environ.get(REVIEWING) else []):
         # A SQL client or driver runs the quoted statements and scripts every other rule reads as text.
         if not re.search(pattern, command if pattern == DATABASE_DESTROY and SQL_USED.search(without_prose(command)) else code):
             continue

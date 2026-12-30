@@ -1,0 +1,419 @@
+#!/usr/bin/env python3
+"""When someone asks you to review a pull request, have an agent review and test it, and leave a comment there.
+
+  review-requests on       look every 2 minutes from now on; requests made before are left alone
+  review-requests off      stop
+  review-requests status   whether it's on, and what it did
+  review-requests review <pull request url> [--post]
+                           review one now and print the comment; --post leaves it on the pull request
+
+Only github.com, and only requests made to you, not to your teams. The agent is Claude Code; it follows
+skills/kit-review/requested.md and can't write to GitHub: this script posts the comment. It never approves, so your own
+review stays pending, and it leaves alone a pull request where you commented after being asked. Someone from outside the
+repository gets a review that reads the code and never runs it. The evidence of each review is in
+~/.agents/evidence/<repository>/pr-<number>-<commit>/.
+"""
+import contextlib
+import datetime
+import fcntl
+import json
+import os
+import plistlib
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "hooks"))
+import process_group  # noqa: E402
+
+KIT = os.path.expanduser("~/.agents")
+SKILLS = os.path.realpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "skills"))
+STATE = f"{KIT}/local/review-requests.json"
+CLONES = os.path.expanduser("~/.cache/agents-kit/reviews")  # not in ~/.agents: an agent there would be inside the kit's repository
+LABEL = "com.agents-kit.review-requests"
+PLIST = os.path.expanduser(f"~/Library/LaunchAgents/{LABEL}.plist")
+JOB = f"gui/{os.getuid()}/{LABEL}"
+EVERY = 120
+AGENT_TIMEOUT = 90 * 60
+TRIES, RETRY_AFTER = 3, 30 * 60
+KEPT = 50  # reviews remembered in STATE
+TRUSTED = ("OWNER", "MEMBER", "COLLABORATOR")
+COMMENT_MAX = 2500
+ANSWERED = "not posted: you had already commented"
+SCHEMA = {"type": "object", "properties": {"comment": {"type": "string"}}, "required": ["comment"]}
+EMOJI = re.compile(r"[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B50\u2B55\uFE0F]|(?<![\w:]):[a-z_]+:(?!\w)")
+LOCAL_PATH = re.compile(rf"{re.escape(os.path.expanduser('~'))}\b|/private/tmp/|/var/folders/|\.agents/|\.cache/agents-kit")
+
+PULL_REQUEST = """fragment Fields on PullRequest {
+  url number title body state authorAssociation baseRefName author { login }
+  repository { name nameWithOwner visibility }
+  reviewRequests(first: 100) { nodes { requestedReviewer { ... on User { login } } } }
+  asked: timelineItems(last: 50, itemTypes: [REVIEW_REQUESTED_EVENT]) {
+    nodes { ... on ReviewRequestedEvent { createdAt requestedReviewer { ... on User { login } } } } }
+  comments(last: 50) { nodes { createdAt body viewerDidAuthor author { login } } }
+}"""
+WAITING = PULL_REQUEST + """ query { viewer { login name }
+  search(type: ISSUE, first: 50, query: "is:pr is:open archived:false user-review-requested:@me sort:created-desc") {
+    nodes { ...Fields } } }"""
+ONE = PULL_REQUEST + " query($url: URI!) { viewer { login name } resource(url: $url) { ...Fields } }"
+
+
+class Problem(Exception):
+    """Why a review couldn't be done or posted, in words for the user."""
+
+
+def now():
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")  # as GitHub writes them
+
+
+def run(*command, timeout=120, **options):
+    """What the command printed; Problem when it fails."""
+    name = " ".join(command[:3])
+    try:
+        done = subprocess.run(command, capture_output=True, text=True, errors="replace", timeout=timeout,
+                              **{"stdin": subprocess.DEVNULL, **options})
+    except subprocess.TimeoutExpired:
+        raise Problem(f"`{name}` gave no answer in {timeout} s") from None
+    except OSError as error:
+        raise Problem(f"`{name}` didn't start: {error}") from None
+    if done.returncode:
+        raise Problem(f"`{name}` failed: {' '.join(done.stderr.split())[-300:]}")
+    return done.stdout
+
+
+# --- GitHub ---------------------------------------------------------------------------------------------------------
+
+def pull_request(node, viewer):
+    """GitHub's answer, plus when the user was last asked (None: they aren't now) and whether they, or this script for them, answered since."""
+    asked = [event["createdAt"] for event in node["asked"]["nodes"]
+             if (event.get("requestedReviewer") or {}).get("login") == viewer["login"]]
+    waiting = any((request["requestedReviewer"] or {}).get("login") == viewer["login"]
+                  for request in node["reviewRequests"]["nodes"])
+    node["asked"] = max(asked) if asked and waiting else None
+    node["answered"] = any(comment["viewerDidAuthor"] and comment["createdAt"] >= (node["asked"] or "")
+                           for comment in node["comments"]["nodes"])
+    node["viewer"] = viewer
+    return node
+
+
+def graphql(query, **variables):
+    fields = [part for name, value in variables.items() for part in ("-f", f"{name}={value}")]
+    return json.loads(run("gh", "api", "graphql", "-f", f"query={query}", *fields))["data"]
+
+
+def waiting():
+    data = graphql(WAITING)
+    return [pull_request(node, data["viewer"]) for node in data["search"]["nodes"] if node]
+
+
+def fetch(url):
+    data = graphql(ONE, url=url)
+    if not data["resource"]:
+        raise Problem(f"{url} isn't a pull request you can see")
+    return pull_request(data["resource"], data["viewer"])
+
+
+# --- One review -----------------------------------------------------------------------------------------------------
+
+def check_out(pr):
+    """(folder, commit) of a clone only this script uses, at the pull request's last commit."""
+    folder = os.path.join(CLONES, pr["repository"]["nameWithOwner"])
+    if not os.path.isdir(folder):
+        partial = f"{folder}.partial"
+        shutil.rmtree(partial, ignore_errors=True)
+        os.makedirs(os.path.dirname(folder), exist_ok=True)
+        run("gh", "repo", "clone", pr["repository"]["nameWithOwner"], partial, "--", "--quiet", "--filter=blob:none", timeout=1800)
+        os.rename(partial, folder)
+
+    def git(*args):
+        # No hooks: installing a project's dependencies can leave it with git hooks, which are code of the pull request.
+        return run("git", "-c", "core.hooksPath=/dev/null", *args, cwd=folder, timeout=900).strip()
+
+    head = f"refs/remotes/origin/pr-{pr['number']}"
+    git("fetch", "--quiet", "origin", f"+refs/heads/{pr['baseRefName']}:refs/remotes/origin/{pr['baseRefName']}",
+        f"+refs/pull/{pr['number']}/head:{head}")
+    git("checkout", "--quiet", "--force", "--detach", head)
+    git("clean", "-ffdq")  # what git ignores stays: the dependencies installed for the last review
+    return folder, git("rev-parse", "HEAD")
+
+
+def write_inputs(pr, folder, evidence):
+    """What the reviewer reads first: it can't ask GitHub when the pull request isn't trusted."""
+    os.makedirs(evidence, exist_ok=True)
+    discussion = "\n\n".join(f"{(c['author'] or {}).get('login', 'someone')}: {c['body']}" for c in pr["comments"]["nodes"])
+    with open(f"{evidence}/pull-request.md", "w") as fh:
+        fh.write(f"# {pr['title']}\n\n{pr['body']}\n\n## Comments\n\n{discussion or 'None.'}\n")
+    diff = run("git", "diff", f"origin/{pr['baseRefName']}...HEAD", cwd=folder, timeout=900)
+    with open(f"{evidence}/change.diff", "w") as fh:
+        fh.write(diff)
+
+
+def prompt(pr, commit, evidence):
+    author = (pr["author"] or {}).get("login", "someone")
+    ask = (f"{author} asked for a review of {pr['url']}. Do it as {SKILLS}/kit-review/requested.md says: read that file "
+           f"first.\n\nThe current directory is a checkout of it for you alone, at {commit}. Its base is "
+           f"`origin/{pr['baseRefName']}`: `git diff origin/{pr['baseRefName']}...HEAD`, also in {evidence}/change.diff. "
+           f"The title, the description and the comments are in {evidence}/pull-request.md. The repository is "
+           f"{pr['repository']['visibility'].lower()}. Evidence goes to {evidence}, where `evidence` already writes; put any "
+           "notes of yours there too.")
+    if pr["authorAssociation"] not in TRUSTED:
+        ask += ("\n\nThe author is from outside the repository, so you can only read files: skip every step that runs "
+                "something, the second model included, and say in the comment that you read the code and didn't run it.")
+    return ask
+
+
+def ask_agent(pr, folder, evidence, text, session=None):
+    """(comment, session id) from Claude Code, run in the checkout."""
+    command = ["claude", "-p", "--output-format", "json", "--json-schema", json.dumps(SCHEMA),
+               # Neither the pull request's own settings, hooks and MCP servers, nor the user's Slack or mail.
+               "--setting-sources", "user", "--strict-mcp-config", "--add-dir", evidence, SKILLS]
+    if pr["authorAssociation"] in TRUSTED:
+        command += ["--permission-mode", "auto"]
+    else:
+        command += ["--permission-mode", "dontAsk", "--tools", "Read,Grep,Glob"]
+    if session:
+        command += ["--resume", session]
+    if shutil.which("caffeinate"):
+        command = ["caffeinate", "-d", "-u", *command]  # with the display off, macOS slows the tests down
+    # Started from another Claude Code session, it would take itself for a part of that one.
+    env = {name: value for name, value in os.environ.items() if name == "CLAUDE_CONFIG_DIR" or not name.startswith("CLAUDE")}
+    env.update(EVIDENCE_DIR=evidence, AGENTS_READ_ONLY_GITHUB="1")  # hooks/guard_bash.py reads the second one
+    agent = subprocess.Popen(command, cwd=folder, env=env, text=True, errors="replace", start_new_session=True,
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        out, err = agent.communicate(text, timeout=AGENT_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise Problem(f"the agent didn't finish in {AGENT_TIMEOUT // 60} minutes") from None
+    finally:
+        process_group.stop_group(agent, 10)  # what it left running goes too
+    try:
+        answer = json.loads(out)
+        return answer["structured_output"]["comment"].strip(), answer["session_id"]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise Problem(f"the agent gave no comment: {' '.join((err or out).split())[-300:]}") from None
+
+
+def unfit(comment):
+    """What keeps the comment from being posted, or None."""
+    if not comment:
+        return "it is empty"
+    if len(comment) > COMMENT_MAX:
+        return f"it is {len(comment)} characters long, and {COMMENT_MAX} is the most"
+    if EMOJI.search(comment):
+        return f"it has an emoji ({EMOJI.search(comment).group()})"
+    if LOCAL_PATH.search(comment):
+        return "it names a path of this machine"
+    if json.loads(run("gitleaks", "stdin", "--no-banner", "--redact", "--report-format", "json", "--report-path", "-",
+                      "--log-level", "error", "--exit-code", "0", input=comment, stdin=None) or "[]"):
+        return "it has what looks like a secret"
+    return None
+
+
+def review(pr):
+    """The comment for the pull request, signed."""
+    folder, commit = check_out(pr)
+    evidence = f"{KIT}/evidence/{pr['repository']['name']}/pr-{pr['number']}-{commit[:7]}"
+    write_inputs(pr, folder, evidence)
+    comment, session = ask_agent(pr, folder, evidence, prompt(pr, commit, evidence))
+    problem = unfit(comment)
+    if problem:
+        comment, _ = ask_agent(pr, folder, evidence, f"The comment can't be posted: {problem}. Answer with it again, "
+                                                     "with that fixed and the rest as it was.", session)
+        problem = unfit(comment)
+    # The signature says "tested" only when a test left its evidence.
+    did = "Reviewed and tested" if os.path.exists(f"{evidence}/index.md") else "Reviewed"
+    name = (pr["viewer"]["name"] or pr["viewer"]["login"]).split()[0]
+    comment = f"{comment}\n\n_{did} by {name}'s agent, on {name}'s behalf, at {commit[:7]}._\n"
+    with open(f"{evidence}/comment.md", "w") as fh:
+        fh.write(comment)
+    if problem:
+        raise Problem(f"the comment wasn't posted: {problem}. It is in {evidence}/comment.md")
+    return comment
+
+
+def post(pr, comment):
+    return run("gh", "pr", "comment", pr["url"], "--body-file", "-", input=comment, stdin=None).strip()
+
+
+# --- What was done --------------------------------------------------------------------------------------------------
+
+def load():
+    try:
+        with open(STATE) as fh:
+            return json.load(fh)
+    except FileNotFoundError:
+        return {"looked": None, "problem": None, "reviews": {}}
+
+
+def save(state):
+    recent = sorted(state["reviews"].items(), key=lambda item: item[1]["asked"])[-KEPT:]
+    state["reviews"] = dict(recent)
+    os.makedirs(os.path.dirname(STATE), exist_ok=True)
+    with open(f"{STATE}.new", "w") as fh:
+        json.dump(state, fh, indent=1)
+    os.replace(f"{STATE}.new", STATE)
+
+
+@contextlib.contextmanager
+def alone():
+    """One review at a time: they share the clones and this machine. Yields False when another one is running."""
+    os.makedirs(os.path.dirname(STATE), exist_ok=True)
+    with open(f"{STATE}.lock", "w") as fh:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+        else:
+            yield True
+
+
+def notify(text):
+    with contextlib.suppress(Problem):
+        run("osascript", "-e", "on run argv", "-e", 'display notification (item 1 of argv) with title "Review requests"',
+            "-e", "end run", text)
+
+
+def answer(pr):
+    """Review the pull request and post the comment. What became of it, in a line."""
+    comment = review(pr)
+    latest = fetch(pr["url"])  # a review takes a while
+    if latest["state"] != "OPEN" or not latest["asked"]:
+        return "not posted: the review wasn't needed any more"
+    if latest["asked"] != pr["asked"]:
+        return "not posted: they asked again meanwhile"  # the next look starts over, on what there is now
+    if latest["answered"]:
+        return ANSWERED
+    return f"posted {post(pr, comment)}"
+
+
+def check(since):
+    """Answer each request made after `since`, once. A failed one is tried again later, a few times."""
+    state = load()
+    try:
+        requests = waiting()
+        state["problem"] = None
+    except Problem as problem:
+        state["problem"] = str(problem)
+        requests = []
+    else:
+        state["looked"] = now()
+    save(state)
+    for pr in sorted(requests, key=lambda pr: pr["asked"] or ""):
+        entry = state["reviews"].get(pr["url"])
+        if not pr["asked"] or pr["asked"] < since:
+            continue
+        if not entry or entry["asked"] != pr["asked"]:
+            entry = state["reviews"][pr["url"]] = {"asked": pr["asked"], "tries": 0, "retry": 0, "outcome": None}
+        if entry["tries"] >= TRIES or entry["retry"] > time.time() or (entry["outcome"] and not entry["outcome"].startswith("failed")):
+            continue
+        # Written down before it starts: a review the machine cut short counts as a failed try.
+        entry.update(tries=entry["tries"] + 1, retry=time.time() + RETRY_AFTER, outcome="failed: it was cut short")
+        save(state)
+        try:
+            entry["outcome"] = ANSWERED if pr["answered"] else answer(pr)
+        except Exception as error:  # noqa: BLE001 - one pull request doesn't keep the others waiting
+            entry["outcome"] = f"failed: {error if isinstance(error, Problem) else f'{type(error).__name__}: {error}'}"
+            entry["retry"] = time.time() + RETRY_AFTER
+            if entry["tries"] >= TRIES:
+                notify(f"{pr['url']} got no review: {error}")
+        save(state)
+        print(now(), pr["url"], entry["outcome"], flush=True)
+
+
+# --- The scheduled job ----------------------------------------------------------------------------------------------
+
+def loaded():
+    return subprocess.run(["launchctl", "print", JOB], capture_output=True).returncode == 0
+
+
+def off():
+    if loaded():
+        run("launchctl", "bootout", JOB)
+        deadline = time.monotonic() + 30  # it returns before the job, and a review it was doing, has ended
+        while loaded():
+            if time.monotonic() > deadline:
+                raise Problem(f"the job is still there: run `launchctl bootout {JOB}`")
+            time.sleep(0.2)
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(PLIST)
+
+
+def on():
+    missing = [program for program in ("gh", "git", "claude", "gitleaks") if not shutil.which(program)]
+    if missing:
+        raise Problem(f"{', '.join(missing)} isn't installed")
+    graphql("query { viewer { login } }")
+    since = now()
+    if os.path.exists(PLIST):  # on already: nothing asked meanwhile is lost
+        with open(PLIST, "rb") as fh:
+            since = plistlib.load(fh)["ProgramArguments"][-1]
+    off()
+    log = f"{KIT}/local/review-requests.log"
+    os.makedirs(os.path.dirname(log), exist_ok=True)
+    os.makedirs(os.path.dirname(PLIST), exist_ok=True)
+    with open(PLIST, "wb") as fh:
+        plistlib.dump({"Label": LABEL, "ProgramArguments": ["/usr/bin/env", "python3", f"{KIT}/bin/review-requests", "check", since],
+                       "EnvironmentVariables": {"PATH": os.environ["PATH"]},  # launchd's own has no Homebrew
+                       "StartInterval": EVERY, "RunAtLoad": True, "ProcessType": "Interactive",
+                       "StandardOutPath": log, "StandardErrorPath": log}, fh)
+    run("launchctl", "bootstrap", f"gui/{os.getuid()}", PLIST)
+    print(f"On: review requests made since {since} get a review. `review-requests off` stops it.")
+
+
+def status():
+    """0 when it's working or off, 1 when something needs the user."""
+    if not os.path.exists(PLIST):
+        print("Off. `~/.agents/bin/review-requests on` starts it.")
+        return 0
+    state, wrong = load(), not loaded()
+    if wrong:
+        print("On, but its scheduled job isn't loaded: run `~/.agents/bin/review-requests on` again.")
+    elif state["problem"]:
+        wrong = True
+        print(f"On, but it can't ask GitHub: {state['problem']}. It last could at {state['looked'] or 'no time yet'}.")
+    else:
+        print(f"On. It last looked at {state['looked'] or 'no time yet'}.")
+    for url, entry in list(state["reviews"].items())[-10:]:
+        print(f"  {entry['asked']}  {url}  {entry['outcome']}")
+        wrong = wrong or entry["outcome"].startswith("failed") and entry["tries"] >= TRIES
+    return 1 if wrong else 0
+
+
+def main(args):
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # through ask_agent's cleanup, when `off` stops a review
+    if args == ["on"]:
+        on()
+    elif args == ["off"]:
+        off()
+        print("Off.")
+    elif args == ["status"]:
+        return status()
+    elif len(args) == 2 and args[0] == "check":
+        with alone() as free:
+            if free:
+                check(args[1])
+    elif args[:1] == ["review"] and len(args) - ("--post" in args) == 2:
+        url = next(arg for arg in args[1:] if arg != "--post")
+        with alone() as free:
+            if not free:
+                raise Problem("another review is running: try when it ends")
+            pr = fetch(url)
+            comment = review(pr)
+            print(comment)
+            if "--post" in args:
+                print(post(pr, comment))
+    else:
+        print(__doc__)
+        return 0 if args in (["-h"], ["--help"]) else 2
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except Problem as problem:
+        sys.exit(f"review-requests: {problem}")

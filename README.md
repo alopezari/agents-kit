@@ -42,12 +42,30 @@ Ask for a task end to end ("take this issue to a pull request", "work through th
 
 The skills say what a good result looks like and leave the rest to the agent. Nothing is stamped or numbered, and no step blocks the next one.
 
-Four commands do the parts a model can't:
+These commands do the parts a model can't:
 
 - `bin/evidence "<what it proves>" <command>` runs a check and keeps its log, and with `--video` a recording. Everything lands in `~/.agents/evidence/<repository>/<branch>/`, listed in its `index.md`.
 - `bin/decision-page` turns the agent's notes (`decision.md`), that evidence, the files changed and the pull request's CI into `decision.html`, one local file. The verdict comes from the results, not from the notes.
 - `bin/second-opinion < prompt` asks another provider's model: Antigravity, Codex or Claude, whichever is installed. `$SECOND_OPINION` names the one you want.
 - `bin/prune-merged` removes the worktrees and branches whose work is merged. A session start runs it for the worktrees once a day.
+
+## When someone asks you for a review
+
+```bash
+~/.agents/bin/review-requests on      # from now on
+~/.agents/bin/review-requests status  # what it did
+~/.agents/bin/review-requests off
+```
+
+While it's on, your Mac looks on GitHub every two minutes. When someone asks you to review a pull request, Claude Code reviews and tests it with `kit-review` and `kit-validate`, in a clone of its own, and one short comment goes on the pull request, signed as your agent's. How it reviews and what the comment is like are in [requested.md](skills/kit-review/requested.md).
+
+- It never approves or requests changes: you stay as the pending reviewer.
+- Being asked again gets a new review. A pull request where you commented after being asked gets none.
+- Only requests on github.com made to you count, not those to your teams.
+- The agent can't write to GitHub or reach your Slack or mail. When the author is from outside the repository, it reads the code and never runs it.
+- A review that fails is tried three times. After that you get a notification, and `status` says why. Each review's evidence is in `~/.agents/evidence/<repository>/pr-<number>-<commit>/`.
+
+To review one now, `~/.agents/bin/review-requests review <url>` prints the comment, and `--post` leaves it there.
 
 ## What the hooks do
 

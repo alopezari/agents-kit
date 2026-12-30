@@ -11,7 +11,7 @@ ORCA = {"type": "command", "command": "/opt/orca/orca-hook"}
 OLD_KIT = {"type": "command", "command": "python3 $HOME/.agents/hooks/session_brief.py", "timeout": 10}
 KIT_FILES = ("adapters", "bin", "hooks", "skills", "repos", "instructions.md", "install.sh", "uninstall.sh")
 # launchctl answers `list` with a failure for a job that isn't loaded.
-STUB = ('#!/bin/sh\necho "$(basename "$0") $*" >> "$HOME/calls"\n'
+STUB = ('#!/bin/sh\n[ "$(basename "$0") $1" != "launchctl print" ] || exit 1\necho "$(basename "$0") $*" >> "$HOME/calls"\n'
         '[ "$(basename "$0") $1" != "launchctl list" ] || [ -e "$HOME/still-loaded" ]\n')
 
 
@@ -212,11 +212,13 @@ def settings_it_cannot_read_are_left_alone(base):
 
 
 def uninstall_takes_away_only_what_is_the_kits(base):
-    home = new_home(base, "claude", "codex")
+    home = new_home(base, "claude", "codex", "launchctl")
     write(f"{home}/.claude/settings.json", {"model": "mine", "hooks": {"Stop": [{"hooks": [ORCA]}]}})
     install(home)
     os.symlink("/elsewhere/mine", f"{home}/.claude/skills/mine")
     write(f"{home}/.agents/profiles/work/mcp-writes.json", "{}")
+    job = f"{home}/Library/LaunchAgents/com.agents-kit.review-requests.plist"
+    write(job, "")
     before = files(home)
     done = install(home, "--doctor", script="uninstall.sh")
     assert done.returncode == 0 and files(home) == before, "asked only to look"
@@ -228,6 +230,7 @@ def uninstall_takes_away_only_what_is_the_kits(base):
     assert os.listdir(f"{home}/.claude/skills") == ["mine"] and not os.path.lexists(f"{home}/.claude/CLAUDE.md")
     assert kit_hooks(json.loads(read(home, ".codex", "hooks.json"))) == [] and not os.path.lexists(f"{home}/.codex/AGENTS.md")
     assert os.path.exists(f"{home}/.agents/hooks/guard_bash.py"), "the kit itself stays"
+    assert not os.path.exists(job), "nobody is left to review"
     assert not os.path.exists(f"{home}/.agents/local/mcp-writes.json"), "nothing is set up while uninstalling"
 
 
@@ -238,6 +241,13 @@ def homebrew_installs_only_when_asked_to(base):
     install(home, "--yes")
     calls = read(home, "calls")
     assert "brew install --quiet gitleaks" in calls and "brew install --quiet agy" not in calls, calls
+
+
+def it_says_how_the_review_requests_are_doing(base):
+    home = new_home(base, "claude", "launchctl")
+    assert "ok    Off. `~/.agents/bin/review-requests on` starts it." in install(home, "--doctor").stdout
+    write(f"{home}/Library/LaunchAgents/com.agents-kit.review-requests.plist", "")
+    assert "its scheduled job isn't loaded" in install(home).stdout, "launchctl doesn't know it"
 
 
 def an_unknown_option_changes_nothing(base):
@@ -251,4 +261,4 @@ kit_home.run([installs_for_the_agents_that_are_there_and_a_second_run_changes_no
               antigravity_gets_the_same_guards_through_its_adapter,
               the_doctor_says_what_is_missing_and_changes_nothing, an_upgrade_takes_away_what_an_older_version_left,
               settings_it_cannot_read_are_left_alone, uninstall_takes_away_only_what_is_the_kits,
-              homebrew_installs_only_when_asked_to, an_unknown_option_changes_nothing], "install")
+              homebrew_installs_only_when_asked_to, it_says_how_the_review_requests_are_doing, an_unknown_option_changes_nothing], "install")
