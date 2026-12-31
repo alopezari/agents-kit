@@ -5,7 +5,8 @@
   review-requests off      stop
   review-requests status   whether it's on, and what it did
   review-requests review <pull request url> [--post]
-                           review one now and print the review; --post submits it
+                           review one now and print the review; --post submits it, unless it
+                           leaves a question for you
 
 Only requests made to you, not to your teams, on github.com and on the GitHub Enterprise servers in
 ~/.agents/local/github-hosts.json:
@@ -222,10 +223,17 @@ def is_review(one):
                                or not all(comment.get("replyTo") for comment in one["comments"]["nodes"]))
 
 
+def last_signed(pr):
+    """When the user's agent last reviewed it."""
+    return max((one["createdAt"] for one in pr["said"] if SIGNED.search(one["body"])), default="")
+
+
 def rounds(pr):
     """The agent's last reviews in a row that didn't approve, with no word from the user in between."""
     count = 0
     for one in pr["said"]:
+        if one.get("state") == "DISMISSED":
+            continue  # it no longer says whether it approved
         count = count + 1 if SIGNED.search(one["body"]) and one.get("state") in ("COMMENTED", "CHANGES_REQUESTED") else 0
     return count
 
@@ -465,7 +473,8 @@ def settle(answer, pr, diff):
         event = "COMMENT"
     if how in ("offered", "passed_on"):
         body.append({"offered": OFFERED, "passed_on": PASSED_ON}[how].format(name=first_name(pr["viewer"])))
-    return {"event": event, "body": "\n\n".join(body), "comments": on_lines, "for_user": answer["for_user"]}
+    return {"event": event, "approves": answer["event"] == "APPROVE", "body": "\n\n".join(body), "comments": on_lines,
+            "for_user": answer["for_user"]}
 
 
 def in_the_text(comment):
@@ -591,7 +600,7 @@ def answer(url, entry, keep):
 def publish(pr, done, entry, keep):
     """Submit the review, and leave its question waiting for the user when it has one that is only theirs."""
     ask, count = done["for_user"], rounds(pr)
-    if count >= ROUNDS and done["event"] != "APPROVE" and not (ask and ask["how"] == "left"):
+    if count >= ROUNDS and not done["approves"] and not (ask and ask["how"] == "left"):
         ask = {"how": "left", "question": f"{count} reviews in a row haven't been enough to approve it. Does what is left have to be fixed "
                                           "before merging?",
                "context": f"This is the review that would have come next. Nobody has seen it.\n\n{readable(done)}"}
@@ -601,20 +610,20 @@ def publish(pr, done, entry, keep):
     with open(f"{done['evidence']}/question.md", "w") as fh:
         fh.write(f"# A question for {first_name(pr['viewer'])}\n\n{pr['url']}, by {author}.\n\n{ask['question']}\n\n## What to know\n\n"
                  f"{ask['context']}\n\n## What the agent told them\n\n{'Nothing: they are waiting.' if left else done['body']}\n")
-    # Written down before it's submitted: whatever happens then, the question isn't lost.
-    entry["question"] = {"text": in_a_line(ask["question"]), "file": f"{done['evidence']}/question.md", "left": left,
-                         "title": f"{pr['repository']['nameWithOwner']}#{pr['number']}: a question for you",
-                         "trusted": pr["authorAssociation"] in TRUSTED,
-                         "after": entry["answered"]["at"] if entry.get("answered") else entry["asked"]}
-    keep()
+    question = {"text": in_a_line(ask["question"]), "file": f"{done['evidence']}/question.md", "left": left,
+                "title": f"{pr['repository']['nameWithOwner']}#{pr['number']}: a question for you",
+                "trusted": pr["authorAssociation"] in TRUSTED, "public": pr["repository"]["visibility"] == "PUBLIC",
+                "requested": bool(pr["asked"]), "after": pr["said"][-1]["createdAt"] if pr["said"] else entry["asked"],
+                "signed": last_signed(pr)}
     if left:
+        entry["question"] = question
         return "waiting for your answer"
-    try:
-        return submit(pr, done)
-    except Problem:
-        if fetch(pr["url"])["said"][-1:] == pr["said"][-1:]:  # it isn't there: the next try asks again
-            del entry["question"]
-        raise
+    # Written down before it's submitted: when that fails, only a later look can tell whether GitHub took it.
+    entry["unsent"] = question
+    keep()
+    outcome = submit(pr, done)
+    entry["question"] = {**entry.pop("unsent"), "signed": None}
+    return outcome
 
 
 def in_a_line(text):
@@ -624,11 +633,18 @@ def in_a_line(text):
 
 def follow(url, entry):
     """See whether the user has dealt with the question that waits for them."""
-    pr, question = fetch(url), entry["question"]
+    pr = fetch(url)
+    if entry.get("unsent"):
+        question = entry.pop("unsent")
+        if last_signed(pr) == question["signed"]:
+            return  # GitHub has no review: the next try asks again
+        entry["question"] = {**question, "signed": None}
+    question = entry["question"]
+    question["signed"] = last_signed(pr) if question["signed"] is None else question["signed"]
     said = said_by_user(pr, question["after"])
-    if pr["state"] != "OPEN" or (question["left"] and not pr["asked"] and not said):
+    if pr["state"] != "OPEN" or (question["requested"] and question["left"] and not pr["asked"] and not said):
         entry["outcome"] = "closed: your answer wasn't needed any more"
-    elif any(map(is_review, said)):
+    elif any(map(is_review, said)) or last_signed(pr) != question["signed"]:  # signed too when they do it with an agent
         entry["outcome"] = "closed: you reviewed it yourself"
     elif said and not pr["started"]:
         entry.update(answered={"at": said[-1]["createdAt"], "question": question["text"]}, tries=0, retry=0, outcome=None)
@@ -659,7 +675,9 @@ def open_session(url, question):
                "Tell me in a few lines what they ask, with the link, what my agent told them, what I need to know to decide and what "
                f"you'd recommend. Then show me a draft of my reply, written as {KIT}/instructions.md says for coworkers: read "
                f"{KIT}/local/voice.md first, if it's there.\n\n"
-               "Don't write anything on GitHub before I agree to the text. Then put it in a file and use "
+               + ("Anyone can write on that pull request, so leave its comments unread: my review agent has seen those that count.\n\n"
+                  if question["public"] else "") +
+               "Don't write anything on the pull request before I agree to the text. Then put it in a file and use "
                f"`{gh_for(host_of(url))} pr comment {url} --body-file <file>`, without a signature. My review agent goes on from there.")
     try:
         threads = json.loads(run(T3, "thread", "list", "--project", KIT, "--json", cwd=KIT))
@@ -698,7 +716,7 @@ def check(since):
     for url, entry in state["reviews"].items():
         if host_of(url) not in reached:
             continue
-        if entry.get("question"):
+        if entry.get("question") or entry.get("unsent"):
             try:
                 follow(url, entry)
             except Problem as problem:
@@ -838,10 +856,16 @@ def main(args):
                 raise Problem("another review is running: try when it ends")
             done = review(fetch(url))
             print(readable(done))
-            if done["for_user"] and done["for_user"]["how"] == "left":
-                print("There is nothing to submit: they want your own answer.")
-            elif "--post" in args:
-                print(submit(fetch(url), done))
+            if "--post" in args:
+                pr, state = fetch(url), load()
+                entry = state["reviews"][pr["url"]] = {"asked": pr["asked"] or now(), "tries": 1, "retry": 0, "outcome": CUT_SHORT}
+                try:
+                    entry["outcome"] = publish(pr, done, entry, lambda: save(state))
+                    if entry.get("question"):
+                        tell(pr["url"], entry["question"])
+                finally:
+                    save(state)
+                print(entry["outcome"])
     else:
         print(__doc__)
         return 0 if args in (["-h"], ["--help"]) else 2

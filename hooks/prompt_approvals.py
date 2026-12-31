@@ -12,10 +12,12 @@ A yes to the agent's offer approves too: when the agent's last message ends aski
 service, naming it ("¿Quieres que la cree en Linear?"), and the user's message accepts it ("Sí, crea la tarea en
 WCCOM…", "dale", "go ahead"), that service is approved until the next message. Only the transcript's tail is read, and
 anything it can't show for sure (a missing or corrupt file, a turn that ended on a tool call) approves nothing.
-A yes, or an order to write, also approves answering on a pull request where bin/review-requests left the user a question.
-Only the user's own messages reach this hook, and the fixed one bin/review-requests opens a session with, so an agent can't grant itself one: it can word the question, but the
-user has to accept it. Mentioning the service only to read from it approves writes for that turn too, but a link, its
-label or an email address with its name in it doesn't mention it. Each message first clears the last one's approvals:
+Answering on a pull request where bin/review-requests left the user a question takes the same yes, to an offer that names
+GitHub, or an order to publish it ("publícalo", "post it").
+Only the user's own messages reach this hook, and the fixed one bin/review-requests opens a session with, so an agent
+can't grant itself one: it can word the question, but the user has to accept it. Mentioning the service only to read
+from it approves writes for that turn too, but a link, its label or an email address with its name in it doesn't
+mention it. Each message first clears the last one's approvals:
 a folder that can't be removed is moved aside, and one that can't be moved either blocks the message.
 The objects guard_mcp.py records a session's approved writes to outlast the user's messages: this hook only deletes
 the ones older than guard_mcp.OBJECT_APPROVAL_HOURS.
@@ -51,7 +53,7 @@ SPANISH_OFFERS = {  # infinitive: first person present, first person subjunctive
     "programar": ("programo", "programe"), "agendar": ("agendo", "agende")}
 NOUNS = ("archivo", "cambio", "registro")  # as often nouns: "¿Archivo de Linear, lo reviso?"
 TO_YOU = r"(?! (?:.* to )?you\b)"
-ENGLISH_OFFERS = ("create", "file", "add", "post", "update", "comment", "close", "reopen", "move", "assign", "archive",
+ENGLISH_OFFERS = ("create", "file", "add", "post", "publish", "update", "comment", "close", "reopen", "move", "assign", "archive",
                   "submit", "edit", "change", "delete", "remove", f"write{TO_YOU}", "mark", "attach", "rename", "label",
                   "raise", f"send{TO_YOU}", "reply", "respond", f"forward{TO_YOU}", "schedule")
 SPANISH_ORDERS = ("crea", "publica", "sube", "registra", "apunta", "actualiza", "comenta", "cierra", "reabre",
@@ -90,6 +92,10 @@ LINK = re.compile(r"://|\w@\w|\w\.(?:[a-z0-9]|[A-Z]{2})")  # a URL, an email add
 YES = re.compile(rf"(?:(?:{FILLERS}) )*(?:{YES_WORDS})(?: (?:{YES_WORDS}|{FILLERS}))*")
 WRITE_ORDER = re.compile(rf"(?:(?:{FILLERS}|{YES_WORDS}) )*"
                          rf"(?:(?:{'|'.join(SPANISH_ORDERS)}){CLITICS}|(?:{'|'.join(ENGLISH_ORDERS)}))\b")
+# An order that sends a text out, and not one that as often revises a draft ("update the draft", "borra la última frase").
+PUBLISH_ORDER = re.compile(rf"(?:^|[,.;:!¡\n])\W*(?:(?:{FILLERS}|{YES_WORDS})\W+)*"
+                           rf"(?:(?:publica|sube|comenta|envia(?!me|nos)|manda(?!me|nos)){CLITICS}|"
+                           rf"(?:post|publish|submit|comment|send{TO_ME}))\b")
 # A clause that only says no ("sí, pero no", "claro que no", "ok, mejor no"), unlike a "no" in a detail ("pero no
 # urgente"), and the words that hold, retract or redirect wherever they are.
 REFUSAL_CLAUSE = re.compile(rf"(?:(?:{FILLERS}|{YES_WORDS}|pero|but|que|mejor|ya|hace falta) )*"
@@ -271,11 +277,13 @@ def main():
             except OSError:
                 pass
     prompt = str(payload.get("prompt") or "")
-    named = named_services(prompt, guard_mcp.guarded_services())
+    services = guard_mcp.guarded_services()
+    named, answers = named_services(prompt, services), False
     transcript = payload.get("transcript_path")
     if transcript and accepts(prompt):  # only then: most messages need no transcript
         try:
-            offered = offered_services(last_agent_message(str(transcript), prompt), guard_mcp.guarded_services())
+            last = last_agent_message(str(transcript), prompt)
+            offered, answers = offered_services(last, services), bool(offered_services(last, ["GitHub"]))
         except (OSError, ValueError) as error:
             offered = []
             print(json.dumps({"systemMessage": f"The kit couldn't read the transcript ({error}): a yes to the agent's "
@@ -284,7 +292,7 @@ def main():
     named += design_files.approval_names(prompt)
     import guard_bash  # after the clearing: if it fails to load, the last turn's approvals are already gone
     named += guard_bash.database_approval_names(prompt) + guard_bash.action_approval_names(prompt)
-    named += [guard_bash.ANSWER] if accepts(prompt) else []
+    named += [guard_bash.ANSWER] if answers or (accepts(prompt) and PUBLISH_ORDER.search(plain(prompt))) else []
     if named:
         os.makedirs(os.path.join(guard_mcp.TURN_APPROVALS, session), exist_ok=True)  # emptied, not removed
         for service in named:

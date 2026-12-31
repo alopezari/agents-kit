@@ -980,15 +980,19 @@ def nothing_goes_out_on_a_pull_request_that_waits_for_the_user_before_they_say_s
     json.dump({"hosts": {}, "reviews": waiting}, open(os.path.join(base, "local", "review-requests.json"), "w"))
     writes = ["gh pr comment https://github.com/acme/shop/pull/7 --body-file a.md", "gh pr review 7 -R Acme/Shop --approve",
               "gh api repos/acme/shop/issues/7/comments -f body=hi"]
-    for text in ["look at pull request 7", "show me the text first", "Sí, pero no lo publiques todavía", "¿publicarlo?"]:
-        prompt(text)
+    offer = "Here is the draft: \"Keep them.\"\n\nShould I publish it on GitHub?"
+    for text, after in [("look at pull request 7", offer), ("show me the text first", offer), ("Sí, pero no lo publiques todavía", offer),
+                        ("¿publicarlo?", offer), ("Update the draft to mention the cache", None), ("Good, make the draft shorter", None),
+                        ("Delete the last paragraph", None), ("Sí", None), ("Yes", "Is this the pull request you mean?")]:
+        prompt(text, after=after)
         for command in writes:
             assert "waits for the user's own answer" in guard_in(command), (text, command)
     for command in ["gh pr view https://github.com/acme/shop/pull/7", "gh pr comment 8 -R acme/shop -b hi", "gh pr comment 7 -R acme/other -b hi",
-                    "gh pr comment 77 -R acme/shop -b hi"]:
+                    "gh pr comment 77 -R acme/shop -b hi", "gh pr comment 7 -R acme/shop-admin -b hi", "gh pr comment 7 -R big-acme/shop -b hi"]:
         assert guard_in(command) == "allow", command
-    for text in ["publícalo", "Sí", "go ahead", "publish it", "Sí, publícalo"]:
-        prompt(text)
+    for text, after in [("publícalo", None), ("Sí", offer), ("go ahead", offer), ("Sí", "El borrador está listo. ¿Lo publico en GitHub?"),
+                        ("publish it", None), ("Sí, publícalo", None), ("Good, post it", None)]:
+        prompt(text, after=after)
         for command in writes:
             assert guard_in(command) == "allow", (text, command)
         assert guard_in(writes[0], session="s2") != "allow", "another session's yes"
@@ -1479,8 +1483,15 @@ def database_approval_hooks(base):
         assert done.returncode == 0 and not done.stderr, f"{script} failed: {done.stderr}"
         return json.loads(done.stdout) if done.stdout.strip() else None
 
-    def prompt(text, session="s1"):
-        hook("prompt_approvals.py", {"prompt": text, "session_id": session, "cwd": "/tmp"})
+    def prompt(text, session="s1", after=None):
+        """`after` is what the agent had just said."""
+        payload = {"prompt": text, "session_id": session, "cwd": "/tmp"}
+        if after:
+            payload["transcript_path"] = os.path.join(base, "transcript.jsonl")
+            with open(payload["transcript_path"], "w") as fh:
+                fh.write(json.dumps({"type": "assistant", "isSidechain": False, "timestamp": "2026-10-20T08:00:00Z",
+                                     "message": {"role": "assistant", "content": [{"type": "text", "text": after}]}}) + "\n")
+        hook("prompt_approvals.py", payload)
 
     def guard_in(command, session="s1", cwd="/tmp"):
         got = hook("guard_bash.py", {"tool_input": {"command": command}, "cwd": cwd, "session_id": session})

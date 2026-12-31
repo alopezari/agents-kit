@@ -77,7 +77,7 @@ Meanwhile that pull request gets no other review, whatever its author does. Answ
 
 ### By hand
 
-To review one now, `~/.agents/bin/review-requests review <url>` prints the review, and `--post` submits it.
+To review one now, `~/.agents/bin/review-requests review <url>` prints the review, and `--post` submits it, unless it leaves a question for you.
 
 ## What the hooks do
 

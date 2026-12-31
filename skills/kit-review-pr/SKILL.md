@@ -24,7 +24,7 @@ What you write goes out under the user's name, to a coworker. A wrong finding co
 
 ## The verdict
 
-There is always one more thing to find, so the review doesn't end when you find nothing. It ends when nothing you found is worth holding the merge for. A finding is only when all three are true:
+There is always one more thing to find, so the review doesn't end when you find nothing. It ends when nothing you found is worth holding the merge for. A finding is worth it only when all three are true:
 
 - **It's real:** you reproduced it, or followed it through the code to where it fails.
 - **It happens in normal use,** with something people or other code do today, not with a case made up to break it. In security, what an attacker would do counts too.
