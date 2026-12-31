@@ -7,7 +7,9 @@ description: Review someone else's pull request for the user - review it with ki
 
 What you write goes out under the user's name, to a coworker. A wrong finding costs that person their time and the user their credit, and an approval lets the change through.
 
-**Work on a checkout of your own,** never over the user's files. Read the description, its linked issues, the repository's `AGENTS.md`, `CLAUDE.md` or contributing guide, and what others already said, so you don't repeat it. When an earlier review was signed by the user's agent, start there: is what it asked for solved?
+**Work on a checkout of your own,** never over the user's files. Read the description, its linked issues, the repository's `AGENTS.md`, `CLAUDE.md` or contributing guide, and what others already said, so you don't repeat it. What the user's account wrote without the agent's signature is the user's own word: it's decided, so build on it.
+
+**When the user's agent already reviewed it,** look only at what it asked for and at the commits since. Something you missed the first time comes up now only if it's worth holding the merge for, as "The verdict" says.
 
 **Review it** with `~/.agents/skills/kit-review/SKILL.md`. The goal is what the description and its issues promise. Have the second model attack it however small it is. Check every finding yourself before it goes in.
 
@@ -22,17 +24,37 @@ What you write goes out under the user's name, to a coworker. A wrong finding co
 
 ## The verdict
 
-- **`APPROVE`** when it went well: you reviewed it from every angle, the second model attacked it, you tested it and saw what it promises work, and nothing has to change before merging. Small optional suggestions can go with it.
-- **`REQUEST_CHANGES`** when something you confirmed has to be fixed before merging: it breaks, loses or exposes something, or doesn't do what it promises.
-- **`COMMENT`** for the rest: you have a question whose answer could change the verdict, something that matters couldn't be tested, the second model didn't answer, you only read the code, or the pull request is a draft that nothing blocks.
+There is always one more thing to find, so the review doesn't end when you find nothing. It ends when nothing you found is worth holding the merge for. A finding is only when all three are true:
 
-In doubt between two, take the milder one, and never approve what you doubt. A comment doesn't lift changes the user's agent requested before: when they are solved and nothing new blocks, approve, and say what you couldn't test.
+- **It's real:** you reproduced it, or followed it through the code to where it fails.
+- **It happens in normal use,** with something people or other code do today, not with a case made up to break it. In security, what an attacker would do counts too.
+- **It matters, and this pull request causes it:** a wrong result, data lost or exposed, a serious error, or something it promises and doesn't do.
+
+Then:
+
+- **`REQUEST_CHANGES`** when a finding meets all three.
+- **`COMMENT`** when you can't tell yet: a question whose answer could uncover such a finding, something important that couldn't be tested, a second model that didn't answer, code you only read, or a draft.
+- **`APPROVE`** for everything else. It means "as far as I'm concerned, merge it now", so it asks for nothing and leaves no question open.
+
+Between requesting changes and a comment, in doubt, comment. A doubt keeps you from approving only when you can say what would go wrong, and for whom. A comment doesn't lift changes the user's agent requested before: when they are solved and nothing new is worth holding the merge for, approve.
+
+**What isn't worth holding the merge for stays out of the review,** however true it is: the author would have to deal with it, and it would read as one more condition. Write it in the evidence folder's `index.md`, for the user. The one exception is a detail such as a typo, as a suggestion to apply with a click.
+
+## Questions for the user
+
+What the code does or how it behaves, answer yourself. What the user wants, accepts or prefers is theirs to say: a trade-off, a scope, a product decision. When a question like that comes up, or somebody asks the user one, fill in `for_user` with the question and what they need to decide it, and choose:
+
+- **`offered`:** answer it in the review as your take, from what you know. The usual one. It doesn't keep you from approving.
+- **`passed_on`:** the same, when acting on a wrong answer would be hard to undo: data, production, security, a public contract. The review can't approve until the user answers.
+- **`left`:** somebody asks for the user's own answer, as the agent's review offered them. Nothing is submitted, so don't answer again.
+
+The script adds to the review that the answer is an agent's and how to get the user's own: don't write it yourself. In a session with the user, ask them instead.
 
 ## The review
 
 Write it as "Writing to coworkers" in `~/.agents/instructions.md` says, in the language the pull request is written in. You've just spent a long while inside this change and the author hasn't followed you there, so once you know what to say, write it from scratch for them instead of shortening your notes.
 
-**On the lines** go the findings, each on the line that causes it: what goes wrong and when, and what you'd do about it, in two or three sentences. When some have to be fixed before merging and others don't, each says which it is. Leave out matters of taste. When the fix is small, complete and you're sure of it, add it as a suggestion the author can apply with a click. It replaces exactly the lines you comment on, indentation included, and works only on the new version of the file:
+**On the lines** go the findings worth holding the merge for and the questions, each on the line that causes it: what goes wrong and when, and what you'd do about it, in two or three sentences. When the fix is small, complete and you're sure of it, add it as a suggestion the author can apply with a click. It replaces exactly the lines you comment on, indentation included, and works only on the new version of the file:
 
     This compares in the server's timezone, so a coupon that expires today stops working hours early for a shop in Los Angeles.
 
@@ -54,9 +76,9 @@ No headings, no emojis, no summary of what the change does. Everyone who can see
 
 ## Handing it over
 
-**`bin/review-requests` started you:** the user isn't there. Answer with the review and write nothing on GitHub. The script signs it and submits it.
+**`bin/review-requests` started you:** the user isn't there. Answer with the review and write nothing on GitHub. The script signs it and submits it. After two reviews in a row that didn't approve, it submits a third only if it approves, and otherwise leaves it to the user.
 
-**The user is with you:** show them the verdict, the text and each comment with its place, and submit it only when they say so. End the text with this line, with their name, the commit you reviewed, and "Reviewed" alone if you ran nothing:
+**The user is with you:** show them the verdict, the text and each comment with its place, tell them what you left out of it, and submit it only when they say so. End the text with this line, with their name, the commit you reviewed, and "Reviewed" alone if you ran nothing:
 
 > _Reviewed and tested by Alex's agent, on Alex's behalf, at abc1234. For another look after changes, use "Re-request review"._
 

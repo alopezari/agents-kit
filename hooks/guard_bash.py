@@ -91,13 +91,16 @@ RULES = [
 
 # Only while bin/review-requests has an agent review someone's pull request: a text in it may ask for a write.
 REVIEWING = "AGENTS_READ_ONLY_GITHUB"
+GH_WRITE = (r"\bgh\s+(?!(?:(?:-R|--repo)(?:=|\s+)\S+\s+)?(?:(?:pr|issue|run|repo|release|workflow)\s+(?:view|diff|checks|list|status|download)"
+            r"|search|status|--version|api(?!(?s:.*)\s(?:-[a-z]*[XfF]|--(?:method|field|raw-field|input))))\b)")
 REVIEWING_RULES = [
-    (r"\bgh\s+(?!(?:(?:-R|--repo)(?:=|\s+)\S+\s+)?(?:(?:pr|issue|run|repo|release|workflow)\s+(?:view|diff|checks|list|status|download)"
-     r"|search|status|--version|api(?!(?s:.*)\s(?:-[a-z]*[XfF]|--(?:method|field|raw-field|input))))\b)",
+    (GH_WRITE,
      "`gh` beyond reading, or `gh api` in a command with an -f, -F or -X: in this review the script that started you writes "
      "to GitHub. What you have to say goes in the review you answer with."),
     (GIT + r"push\b", "`git push`: a review changes nothing in the pull request."),
 ]
+
+ANSWER = "review-answer"  # what prompt_approvals.py records when the user's message accepts a text or orders to send it
 
 SEPARATORS = set(";&|()")
 WRITERS = {"rm", "rmdir", "mv", "cp", "touch", "mkdir", "tee", "ln", "chmod", "chown", "rsync", "install", "dd",
@@ -2396,6 +2399,23 @@ def why_blocked(command, cwd, session):
             if action_approved:
                 continue
         return why if re.search(pattern, bare_code(command)) else f"{why} {TEXT_HINT}"
+    return unapproved_answer(command, code, session)
+
+
+def unapproved_answer(command, code, session):
+    """A write on a pull request where bin/review-requests left a question for the user: they see the text first."""
+    if not re.search(GH_WRITE, code) or design_files.guard_mcp().approved(ANSWER, session):
+        return None
+    try:
+        with open(os.path.join(design_files.guard_mcp().LOCAL, "review-requests.json")) as fh:
+            reviews = json.load(fh)["reviews"]
+    except FileNotFoundError:
+        return None
+    for url, entry in reviews.items():
+        repository, number = url.split("/", 3)[3].split("/pull/")
+        if entry.get("question") and repository.lower() in command.lower() and re.search(rf"\b{number}\b", command):
+            return (f"{url} waits for the user's own answer. Show them the text and ask whether to publish it: their yes, or "
+                    "\"publish it\", allows it until their next message.")
     return None
 
 

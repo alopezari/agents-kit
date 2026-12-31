@@ -59,13 +59,23 @@ These commands do the parts a model can't:
 
 While it's on, your Mac looks on GitHub every two minutes. When someone asks you to review a pull request, Claude Code reviews and tests it in a clone of its own and submits a GitHub review, signed as your agent's, with its findings and suggestions on the lines they're about. The [`kit-review-pr`](skills/kit-review-pr/SKILL.md) skill says how: it uses `kit-review` and `kit-validate`, and decides the verdict. It also works in a session, where you see the review before it's submitted.
 
-- It approves what comes out well of the review from several angles, the second model's attack and the tests. It requests changes when something has to be fixed, and comments on the rest. GitHub counts it as yours. Where one approval is enough to merge, nobody else may look at the change.
+- It requests changes only for something real, that happens in normal use and has consequences because of the pull request. It comments when it can't tell yet, and approves everything else. An approval asks for nothing: smaller findings stay in the review's evidence, for you. GitHub counts it as yours. Where one approval is enough to merge, nobody else may look at the change.
+- After two reviews in a row that didn't approve, it submits a third only if it approves. Otherwise it asks you.
 - It only comments when the author is from outside the repository, when the pull request is yours, and instead of approving when the branch changed meanwhile.
 - After changes, the author gets a new review with GitHub's "Re-request review". A pull request where you commented after being asked, or have a review started, gets none.
+- A question that is yours to decide gets the agent's take, and the review says so and how to ask for your own answer. When they ask for it, or when deciding wrong would be hard to undo, the question waits for you.
 - Only requests made to you count, not those to your teams.
 - It looks on github.com, and on the GitHub Enterprise servers you write in `local/github-hosts.json`, each with the proxy it needs and the command that opens it (`review-requests --help` shows how). When it can't reach one, `status` says so, and its requests are answered once it can.
 - The agent is kept from writing to GitHub, and has no access to your Slack or mail. When the author is from outside the repository, it reads the code and never runs it. In a public repository, it gets only the comments of people who belong to it.
 - A review that fails is tried three times. Then you get a notification, and `status` says why. Each review's evidence is in `~/.agents/evidence/<repository>/pr-<number>-<commit>/`.
+
+### When a question waits for you
+
+You get a notification, and `status` lists it until it's answered. With T3 Code installed and `~/.agents` as one of its projects, a session there also tells you what they ask and shows you a draft of the reply, and publishes nothing until you say so. If T3 Code is closed, the session appears once you open it. A question from someone outside the repository gets no session, because agents there can do anything.
+
+Meanwhile that pull request gets no other review, whatever its author does. Answer with a comment, from the session or on GitHub, and the review goes on by itself, counting on what you said. Submit a review yourself, and it's closed until somebody asks again.
+
+### By hand
 
 To review one now, `~/.agents/bin/review-requests review <url>` prints the review, and `--post` submits it.
 
@@ -73,7 +83,7 @@ To review one now, `~/.agents/bin/review-requests review <url>` prints the revie
 
 | Hook | What it does |
 | --- | --- |
-| `guard_bash.py` | Stops commands that can't be undone or that reach other people: recursive deletes outside the working directory, discarded work, force pushes, pushes to a protected branch, merges, publishing, dropped databases, deploys, `sudo` |
+| `guard_bash.py` | Stops commands that can't be undone or that reach other people: recursive deletes outside the working directory, discarded work, force pushes, pushes to a protected branch, merges, publishing, dropped databases, deploys, `sudo`, and what you haven't approved on a pull request that waits for your answer |
 | `guard_mcp.py` | Stops writes to Linear, Slack, Gmail and Google Calendar, and to the services you add |
 | `guard_files.py` | Asks before the design skill's own files (`PRODUCT.md`, `DESIGN.md`, `.impeccable/`) go into a repository other people work in |
 | `prompt_approvals.py` | Lets one through when your message asks for it ("merge it", "create the issue in Linear") |

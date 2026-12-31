@@ -973,6 +973,29 @@ def guard_only_reads_github_while_reviewing_for_a_coworker(base):
     assert guard("gh pr comment 7 -b hi") == "allow" and guard("git push origin my-branch") == "allow", "only in those reviews"
 
 
+def nothing_goes_out_on_a_pull_request_that_waits_for_the_user_before_they_say_so(base):
+    prompt, guard_in = database_approval_hooks(base)
+    os.makedirs(os.path.join(base, "local"))
+    waiting = {"https://github.com/acme/shop/pull/7": {"question": {"text": "?"}}, "https://github.com/acme/shop/pull/8": {"outcome": "approved"}}
+    json.dump({"hosts": {}, "reviews": waiting}, open(os.path.join(base, "local", "review-requests.json"), "w"))
+    writes = ["gh pr comment https://github.com/acme/shop/pull/7 --body-file a.md", "gh pr review 7 -R Acme/Shop --approve",
+              "gh api repos/acme/shop/issues/7/comments -f body=hi"]
+    for text in ["look at pull request 7", "show me the text first", "Sí, pero no lo publiques todavía", "¿publicarlo?"]:
+        prompt(text)
+        for command in writes:
+            assert "waits for the user's own answer" in guard_in(command), (text, command)
+    for command in ["gh pr view https://github.com/acme/shop/pull/7", "gh pr comment 8 -R acme/shop -b hi", "gh pr comment 7 -R acme/other -b hi",
+                    "gh pr comment 77 -R acme/shop -b hi"]:
+        assert guard_in(command) == "allow", command
+    for text in ["publícalo", "Sí", "go ahead", "publish it", "Sí, publícalo"]:
+        prompt(text)
+        for command in writes:
+            assert guard_in(command) == "allow", (text, command)
+        assert guard_in(writes[0], session="s2") != "allow", "another session's yes"
+        prompt("what else is there?")
+        assert guard_in(writes[0]) != "allow", "until the next message"
+
+
 def guard_mcp_linear(base):
     os.makedirs(os.path.join(base, "local"))
     json.dump({"gateways": [{"tool": "gateway__execute$", "service_field": "provider", "operation_fields": ["subtool"],
@@ -3025,6 +3048,7 @@ TESTS = [a_stacked_branch_is_measured_against_its_parent, guard_blocks_irreversi
          guard_reads_a_run_string_as_its_shell_gets_it, guard_judges_a_command_held_in_a_variable,
          guard_keeps_the_temp_roots, guard_follows_a_link_the_command_makes, guard_adds_no_denial_for_routine_deletes,
          guard_judges_deep_commands_in_time, guard_only_reads_github_while_reviewing_for_a_coworker,
+         nothing_goes_out_on_a_pull_request_that_waits_for_the_user_before_they_say_so,
          guard_mcp_linear, guard_mcp_knows_a_service_under_every_name_its_server_has,
          naming_a_connected_service_approves_it_but_a_link_to_it_does_not, asking_for_a_service_approves_its_writes_for_that_turn,
          broken_local_rules_block_mcp_calls_instead_of_letting_them_through,

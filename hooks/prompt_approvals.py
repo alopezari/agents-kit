@@ -12,7 +12,8 @@ A yes to the agent's offer approves too: when the agent's last message ends aski
 service, naming it ("¿Quieres que la cree en Linear?"), and the user's message accepts it ("Sí, crea la tarea en
 WCCOM…", "dale", "go ahead"), that service is approved until the next message. Only the transcript's tail is read, and
 anything it can't show for sure (a missing or corrupt file, a turn that ended on a tool call) approves nothing.
-Only the user's own messages reach this hook, so an agent can't grant itself one: it can word the question, but the
+A yes, or an order to write, also approves answering on a pull request where bin/review-requests left the user a question.
+Only the user's own messages reach this hook, and the fixed one bin/review-requests opens a session with, so an agent can't grant itself one: it can word the question, but the
 user has to accept it. Mentioning the service only to read from it approves writes for that turn too, but a link, its
 label or an email address with its name in it doesn't mention it. Each message first clears the last one's approvals:
 a folder that can't be removed is moved aside, and one that can't be moved either blocks the message.
@@ -59,7 +60,7 @@ SPANISH_ORDERS = ("crea", "publica", "sube", "registra", "apunta", "actualiza", 
                   "envia(?!me|nos)", "reenvia(?!me|nos)", "manda(?!me|nos)", r"responde(?!me|nos| a mis?\b)",
                   r"contesta(?!me|nos| a mis?\b)", r"programa(?= ?l[ao]s?\b)", r"agenda(?= ?l[ao]s?\b)")
 TO_ME = r"(?! (?:.* to )?(?:me|us)\b)"
-ENGLISH_ORDERS = ("create", "file", "post", "submit", "update", "comment", "close", "reopen", "assign", "archive",
+ENGLISH_ORDERS = ("create", "file", "post", "publish", "submit", "update", "comment", "close", "reopen", "assign", "archive",
                   "delete", "attach", "proceed", f"send{TO_ME}", f"forward{TO_ME}", "schedule",
                   r"reply(?! (?:to )?(?:me|my|us)\b)")
 CLITICS = r"(?:(?:me|te|se|nos|le|les)(?:la|lo|las|los)?|la|lo|las|los)?"
@@ -283,6 +284,7 @@ def main():
     named += design_files.approval_names(prompt)
     import guard_bash  # after the clearing: if it fails to load, the last turn's approvals are already gone
     named += guard_bash.database_approval_names(prompt) + guard_bash.action_approval_names(prompt)
+    named += [guard_bash.ANSWER] if accepts(prompt) else []
     if named:
         os.makedirs(os.path.join(guard_mcp.TURN_APPROVALS, session), exist_ok=True)  # emptied, not removed
         for service in named:
