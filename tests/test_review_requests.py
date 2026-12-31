@@ -22,6 +22,7 @@ requests = importlib.util.module_from_spec(importlib.util.spec_from_loader("revi
 loader.exec_module(requests)
 URL = "https://github.com/acme/shop/pull/7"
 SINCE, ASKED, LATER = "2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z", "2099-01-03T00:00:00Z"
+AFTER = "2099-01-04T00:00:00Z"  # after everything the request has from the start
 
 GH = """#!/usr/bin/env python3
 import json, os, socket, subprocess, sys
@@ -272,7 +273,7 @@ def a_question_passed_on_holds_the_approval_until_the_user_answers(base):
     assert f"Waiting for your answer: {URL}" in said and "Do we keep the old files?" in said and "in T3 Code" in said and "\x1b" not in said, said
 
     # The agent's own review isn't an answer, and neither is what the author does meanwhile.
-    on_github(base, reviews={"nodes": [signed("2026-01-02T01:00:00Z")]}, asked=request(asked="2026-01-03T00:00:00Z")["asked"],
+    on_github(base, reviews={"nodes": [signed(AFTER)]}, asked=request(asked="2026-01-03T00:00:00Z")["asked"],
               reviewRequests=request()["reviewRequests"])
     check()
     assert len(runs(base)) == 1 and len(lines(f"{base}/notified")) == 1 and len(lines(f"{base}/sessions")) == 1, "said once"
@@ -316,23 +317,24 @@ def a_question_waits_on_when_the_request_had_already_ended(base):
     """The user answered, the agent went on with no request pending, and what was left is the user's again."""
     new_world(base, request(), answers=(question("passed_on"), question("left", body=""), "All good."))
     check()
-    first = signed("2026-01-02T01:00:00Z")
-    on_github(base, reviews={"nodes": [first]}, comments={"nodes": [mine("Which ones?", "2098-01-01T00:00:00Z")]})
+    asks = mine("Which ones?", "2099-01-05T00:00:00Z")
+    on_github(base, reviews={"nodes": [signed(AFTER)]}, comments={"nodes": [asks]})
     assert check() == {URL: "waiting for your answer"} and check() == {URL: "waiting for your answer"}
-    on_github(base, comments={"nodes": [mine("Which ones?", "2098-01-01T00:00:00Z"), mine("Keep them.")]})
+    on_github(base, comments={"nodes": [asks, mine("Keep them.", "2099-01-06T00:00:00Z")]})
     assert check()[URL].startswith("commented: ") and len(submitted(base)) == 2
 
 
 def a_review_the_user_submits_with_an_agent_ends_the_wait(base):
-    for at, how in enumerate(("left", "passed_on")):
+    for at, (how, looked) in enumerate((("left", True), ("passed_on", True), ("passed_on", False))):
         world = f"{base}/{at}"
         new_world(world, request(), answers=(question(how, body="" if how == "left" else "Keep them."),))
         check()
-        ours = [] if how == "left" else [signed("2026-01-02T01:00:00Z")]
+        ours = [signed("2026-01-01T01:00:00Z")] + ([] if how == "left" else [signed(AFTER)])
         on_github(world, reviews={"nodes": ours})
-        check()
-        assert requests.load()["reviews"][URL].get("question"), "the agent's own isn't the user's"
-        on_github(world, reviews={"nodes": [*ours, signed("2026-01-02T05:00:00Z", "APPROVED")]})
+        if looked:  # not when they review it before the job looks again
+            check()
+            assert requests.load()["reviews"][URL].get("question"), "the agent's own isn't the user's"
+        on_github(world, reviews={"nodes": [*ours, signed("2099-01-05T00:00:00Z", "APPROVED")]})
         assert check() == {URL: "closed: you reviewed it yourself"}, how
 
 
@@ -353,10 +355,11 @@ def after_two_reviews_that_did_not_approve_the_rest_is_the_users_to_settle(base)
     # What says that nothing is left is submitted, also when it can't be an approval.
     passed_on = question("passed_on", event="APPROVE")
     for at, (answer, fields, waits) in enumerate((({"event": "APPROVE", "body": "Fixed."}, {"association": "CONTRIBUTOR"}, False),
-                                                  (passed_on, {}, True))):
+                                                  ({"event": "APPROVE", "body": "Fixed."}, {"isDraft": True}, False), (passed_on, {}, True))):
         world = f"{base}/clean{at}"
         new_world(world, request(reviews={"nodes": [first, second]}, comments={"nodes": []}, **fields), answers=(answer,))
         assert check()[URL].startswith("commented") and len(submitted(world)) == 1, answer
+        assert "`COMMENT`" not in runs(world)[0]["prompt"], "the agent gives its own verdict, and the script demotes it"
         assert bool(requests.load()["reviews"][URL].get("question")) == waits
 
     world = f"{base}/dismissed"
@@ -385,8 +388,15 @@ def a_question_is_not_lost_nor_passed_on_when_the_review_is_not_submitted(base):
     try_again_now()
     check()
     os.remove(f"{world}/down")
-    on_github(world, reviews={"nodes": [signed("2026-01-02T01:00:00Z")]}, reviewRequests={"nodes": []})
-    check()
+    # Until that's known, nothing is reviewed, though the request is still there.
+    follow, requests.follow = requests.follow, lambda url, entry: (_ for _ in ()).throw(requests.Problem("GitHub said no"))
+    try:
+        check()
+    finally:
+        requests.follow = follow
+    assert len(runs(world)) == 1 and requests.load()["reviews"][URL]["unsent"]
+    on_github(world, reviews={"nodes": [signed(AFTER)]}, reviewRequests={"nodes": []})
+    assert check() == {URL: "submitted"}
     assert len(runs(world)) == 1 and len(lines(f"{world}/notified")) == 1 and "Waiting for your answer" in status()
 
 
@@ -783,10 +793,18 @@ def by_hand_it_submits_only_when_told_to(base):
     assert "Nothing blocking." in done.stdout and submitted(base) == [] and "a draft" in runs(base)[0]["prompt"], done
     done = subprocess.run([SCRIPT, "review", URL, "--post"], capture_output=True, text=True)
     assert f"{URL}#review" in done.stdout and len(submitted(base)) == 1, done
-    assert "question" not in requests.load()["reviews"][URL]
-    write(f"{base}/answers.json", [question("left")])
+    write(f"{base}/answers.json", [question("left")] * 3)
+    done = subprocess.run([SCRIPT, "review", URL, "--post"], capture_output=True, text=True)
+    assert "A question for you: Do we keep the old files?" in done.stdout and len(submitted(base)) == 1, done
+    assert requests.load()["reviews"] == {}, "nothing looks for the answer, so nothing waits for it"
+    status()  # turned on from here
     done = subprocess.run([SCRIPT, "review", URL, "--post"], capture_output=True, text=True)
     assert "waiting for your answer" in done.stdout and len(submitted(base)) == 1 and "Waiting for your answer" in status(), done
+    write(f"{base}/answers.json", ["Nothing blocking."])
+    write(f"{base}/breaks", "")
+    done = subprocess.run([SCRIPT, "review", URL, "--post"], capture_output=True, text=True)
+    entry = requests.load()["reviews"][URL]
+    assert done.returncode == 1 and entry["outcome"] not in (None, requests.CUT_SHORT) and entry["retry"] > time.time(), (done, entry)
     done = subprocess.run([SCRIPT, "review", URL + "9"], capture_output=True, text=True)
     assert done.returncode == 1 and "isn't a pull request you can see" in done.stderr, done
 

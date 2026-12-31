@@ -33,8 +33,8 @@ There is always one more thing to find, so the review doesn't end when you find 
 Then:
 
 - **`REQUEST_CHANGES`** when a finding meets all three.
-- **`COMMENT`** when you can't tell yet: a question whose answer could uncover such a finding, something important that couldn't be tested, a second model that didn't answer, code you only read, or a draft.
-- **`APPROVE`** for everything else. It means "as far as I'm concerned, merge it now", so it asks for nothing and leaves no question open.
+- **`COMMENT`** when you can't tell yet: a question whose answer could uncover such a finding, something important that couldn't be tested, or a second model that didn't answer.
+- **`APPROVE`** for everything else. It means "as far as I'm concerned, merge it now", so it asks for nothing and leaves no question open. A draft, or code you only read because its author is from outside the repository, gets a comment instead: on your own, still give the verdict it deserves, and the script submits it as one.
 
 Between requesting changes and a comment, in doubt, comment. A doubt keeps you from approving only when you can say what would go wrong, and for whom. A comment doesn't lift changes the user's agent requested before: when they are solved and nothing new is worth holding the merge for, approve.
 
@@ -45,7 +45,7 @@ Between requesting changes and a comment, in doubt, comment. A doubt keeps you f
 What the code does or how it behaves, answer yourself. What the user wants, accepts or prefers is theirs to say: a trade-off, a scope, a product decision. When a question like that comes up, or somebody asks the user one, fill in `for_user` with the question and what they need to decide it, and choose:
 
 - **`offered`:** answer it in the review as your take, from what you know. The usual one. It doesn't keep you from approving.
-- **`passed_on`:** the same, when acting on a wrong answer would be hard to undo: data, production, security, a public contract. The review can't approve until the user answers.
+- **`passed_on`:** the same, when acting on a wrong answer would be hard to undo: data, production, security, a public contract. Give the verdict it deserves without that question: the script doesn't submit an approval until the user answers.
 - **`left`:** somebody asks for the user's own answer, as the agent's review offered them. Nothing is submitted, so don't answer again.
 
 The script adds to the review that the answer is an agent's and how to get the user's own: don't write it yourself. In a session with the user, ask them instead.

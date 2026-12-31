@@ -2414,9 +2414,9 @@ def unapproved_answer(command, code, session):
     for url, entry in reviews.items():
         repository, number = url.split("/", 3)[3].split("/pull/")
         if entry.get("question") and re.search(rf"\b{number}\b", command) and \
-                re.search(rf"(?<![\w.-]){re.escape(repository)}(?![\w-])", command, re.I):
-            return (f"{url} waits for the user's own answer. Show them the text and end your message asking \"Should I publish it on "
-                    "GitHub?\", in their language: their yes, or \"publish it\", allows it until their next message.")
+                re.search(rf"(?<![\w.-]){re.escape(repository)}(?![\w-]|\.\w)", command, re.I):
+            return (f"{url} waits for the user's own answer. Show them the text and end your message asking \"Should I publish "
+                    "it?\", in their language: a plain yes, or \"publish it\", allows it until their next message.")
     return None
 
 

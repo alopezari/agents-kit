@@ -981,16 +981,20 @@ def nothing_goes_out_on_a_pull_request_that_waits_for_the_user_before_they_say_s
     writes = ["gh pr comment https://github.com/acme/shop/pull/7 --body-file a.md", "gh pr review 7 -R Acme/Shop --approve",
               "gh api repos/acme/shop/issues/7/comments -f body=hi"]
     offer = "Here is the draft: \"Keep them.\"\n\nShould I publish it on GitHub?"
-    for text, after in [("look at pull request 7", offer), ("show me the text first", offer), ("Sí, pero no lo publiques todavía", offer),
-                        ("¿publicarlo?", offer), ("Update the draft to mention the cache", None), ("Good, make the draft shorter", None),
-                        ("Delete the last paragraph", None), ("Sí", None), ("Yes", "Is this the pull request you mean?")]:
+    revisions = ["look at pull request 7", "show me the text first", "Sí, pero no lo publiques todavía", "¿publicarlo?", "Delete the last paragraph",
+                 "Update the draft to mention the cache", "Good, make the draft shorter", "Bien, hazlo más corto", "Sube esa frase al principio",
+                 "OK, comment is too long, cut it", "Post-deploy it runs again, say that", "Sí, publica primero lo del caché"]
+    for text, after in [*((text, offer) for text in revisions), ("Sí", None), ("Yes", "Is this the pull request you mean?"),
+                        ("Yes", "Should I update the draft?")]:
         prompt(text, after=after)
         for command in writes:
             assert "waits for the user's own answer" in guard_in(command), (text, command)
     for command in ["gh pr view https://github.com/acme/shop/pull/7", "gh pr comment 8 -R acme/shop -b hi", "gh pr comment 7 -R acme/other -b hi",
-                    "gh pr comment 77 -R acme/shop -b hi", "gh pr comment 7 -R acme/shop-admin -b hi", "gh pr comment 7 -R big-acme/shop -b hi"]:
+                    "gh pr comment 77 -R acme/shop -b hi", "gh pr comment 7 -R acme/shop-admin -b hi", "gh pr comment 7 -R big-acme/shop -b hi",
+                    "gh pr comment 7 -R acme/shop.js -b hi"]:
         assert guard_in(command) == "allow", command
-    for text, after in [("publícalo", None), ("Sí", offer), ("go ahead", offer), ("Sí", "El borrador está listo. ¿Lo publico en GitHub?"),
+    for text, after in [("publícalo", None), ("Sí", offer), ("go ahead", offer), ("Sí", "El borrador está listo. ¿Lo publico?"), ("Sí, gracias", offer),
+                        ("Yes, please", "Should I post this on the pull request?"),
                         ("publish it", None), ("Sí, publícalo", None), ("Good, post it", None)]:
         prompt(text, after=after)
         for command in writes:
