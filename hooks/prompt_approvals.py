@@ -12,9 +12,12 @@ A yes to the agent's offer approves too: when the agent's last message ends aski
 service, naming it ("¿Quieres que la cree en Linear?"), and the user's message accepts it ("Sí, crea la tarea en
 WCCOM…", "dale", "go ahead"), that service is approved until the next message. Only the transcript's tail is read, and
 anything it can't show for sure (a missing or corrupt file, a turn that ended on a tool call) approves nothing.
-Only the user's own messages reach this hook, so an agent can't grant itself one: it can word the question, but the
-user has to accept it. Mentioning the service only to read from it approves writes for that turn too, but a link, its
-label or an email address with its name in it doesn't mention it. Each message first clears the last one's approvals:
+Answering on a pull request where bin/review-requests left the user a question takes a message that is only a yes, to an
+offer to publish ("¿Lo publico?"), or an order to publish it ("publícalo", "post it"): anything else revises the draft.
+Only the user's own messages reach this hook, and the fixed one bin/review-requests opens a session with, so an agent
+can't grant itself one: it can word the question, but the user has to accept it. Mentioning the service only to read
+from it approves writes for that turn too, but a link, its label or an email address with its name in it doesn't
+mention it. Each message first clears the last one's approvals:
 a folder that can't be removed is moved aside, and one that can't be moved either blocks the message.
 The objects guard_mcp.py records a session's approved writes to outlast the user's messages: this hook only deletes
 the ones older than guard_mcp.OBJECT_APPROVAL_HOURS.
@@ -50,7 +53,7 @@ SPANISH_OFFERS = {  # infinitive: first person present, first person subjunctive
     "programar": ("programo", "programe"), "agendar": ("agendo", "agende")}
 NOUNS = ("archivo", "cambio", "registro")  # as often nouns: "¿Archivo de Linear, lo reviso?"
 TO_YOU = r"(?! (?:.* to )?you\b)"
-ENGLISH_OFFERS = ("create", "file", "add", "post", "update", "comment", "close", "reopen", "move", "assign", "archive",
+ENGLISH_OFFERS = ("create", "file", "add", "post", "publish", "update", "comment", "close", "reopen", "move", "assign", "archive",
                   "submit", "edit", "change", "delete", "remove", f"write{TO_YOU}", "mark", "attach", "rename", "label",
                   "raise", f"send{TO_YOU}", "reply", "respond", f"forward{TO_YOU}", "schedule")
 SPANISH_ORDERS = ("crea", "publica", "sube", "registra", "apunta", "actualiza", "comenta", "cierra", "reabre",
@@ -59,7 +62,7 @@ SPANISH_ORDERS = ("crea", "publica", "sube", "registra", "apunta", "actualiza", 
                   "envia(?!me|nos)", "reenvia(?!me|nos)", "manda(?!me|nos)", r"responde(?!me|nos| a mis?\b)",
                   r"contesta(?!me|nos| a mis?\b)", r"programa(?= ?l[ao]s?\b)", r"agenda(?= ?l[ao]s?\b)")
 TO_ME = r"(?! (?:.* to )?(?:me|us)\b)"
-ENGLISH_ORDERS = ("create", "file", "post", "submit", "update", "comment", "close", "reopen", "assign", "archive",
+ENGLISH_ORDERS = ("create", "file", "post", "publish", "submit", "update", "comment", "close", "reopen", "assign", "archive",
                   "delete", "attach", "proceed", f"send{TO_ME}", f"forward{TO_ME}", "schedule",
                   r"reply(?! (?:to )?(?:me|my|us)\b)")
 CLITICS = r"(?:(?:me|te|se|nos|le|les)(?:la|lo|las|los)?|la|lo|las|los)?"
@@ -89,6 +92,12 @@ LINK = re.compile(r"://|\w@\w|\w\.(?:[a-z0-9]|[A-Z]{2})")  # a URL, an email add
 YES = re.compile(rf"(?:(?:{FILLERS}) )*(?:{YES_WORDS})(?: (?:{YES_WORDS}|{FILLERS}))*")
 WRITE_ORDER = re.compile(rf"(?:(?:{FILLERS}|{YES_WORDS}) )*"
                          rf"(?:(?:{'|'.join(SPANISH_ORDERS)}){CLITICS}|(?:{'|'.join(ENGLISH_ORDERS)}))\b")
+# An order to send the text out, and not one that revises it ("update the draft", "sube esa frase al principio").
+PUBLISH_ORDER = re.compile(rf"(?:^|[,.;:!¡\n])\W*(?:(?:{FILLERS}|{YES_WORDS})\W+)*"
+                           r"(?:(?:publica|sube|envia|manda)(?:se)?l[ao]s?\b|publica (?:el|la|tu) (?:texto|comentario|respuesta|borrador)\b|"
+                           rf"(?:post|publish|submit|send{TO_ME}) (?:it|this|that|the (?:text|comment|reply|draft))\b|"
+                           r"(?:publica|publish|post)\W*$)")
+PUBLISH_OFFER = re.compile(r"\b(?:publi|post|submit|send|sub[aio]|envi|mand|com+ent|reply|respon|contest)")
 # A clause that only says no ("sí, pero no", "claro que no", "ok, mejor no"), unlike a "no" in a detail ("pero no
 # urgente"), and the words that hold, retract or redirect wherever they are.
 REFUSAL_CLAUSE = re.compile(rf"(?:(?:{FILLERS}|{YES_WORDS}|pero|but|que|mejor|ya|hace falta) )*"
@@ -197,24 +206,38 @@ def named_services(text, services):
     return sorted(s for s in services if re.search(rf"(?<!\w){re.escape(s)}(?!\w)", words, re.I))
 
 
-def offered_services(message, services):
-    """The services the agent's message ends offering to write to: its last sentence is a question, a clause of
-    which opens with an offer to write, naming them; with a "no" or an alternative in it, it offers nothing."""
+def last_offer(message):
+    """The question the agent's message ends with, and the phrases in it that offer to write, which open a clause of it.
+    With a "no" or an alternative in it, it offers nothing."""
     text = (message or "").rstrip(" \t\n*_)")
     if not text.endswith("?"):
-        return []
+        return "", []
     body = text[:-1]
     ends = [match.end() for match in re.finditer(r"\n[ \t]*\n|[.!?]\s", body)]  # a paragraph or a sentence
     question = body[ends[-1] if ends else 0:]
     said = plain(question).replace("’", "'")
     said = said[said.rfind("¿") + 1:]
     if re.search(r"\b(?:no|not|nunca|never|o|or)\b|n't\b", said):
-        return []
+        return question, []
     offers = [WRITE_OFFER.match(clause.strip(" \t*_#>-")) for clause in re.split(r"[,:;\n]", said)]
-    if not any(offer and not CHAT_OFFER.search(offer.group()) for offer in offers):
+    return question, [offer.group() for offer in offers if offer and not CHAT_OFFER.search(offer.group())]
+
+
+def offered_services(message, services):
+    """The services the agent's message ends offering to write to."""
+    question, offers = last_offer(message)
+    if not offers:
         return []
     # "Como Linear está caído, ¿la creo en GitHub?" offers GitHub; "En Linear, ¿la creo?" still offers Linear.
     return named_services(question[question.rfind("¿") + 1:], services) or named_services(question, services)
+
+
+def approves_answer(prompt, message):
+    """The user agrees to publish the text the agent has shown them, `message` being the agent's last one, as it is."""
+    if not accepts(prompt):
+        return False
+    said = " ".join(re.findall(r"[\w']+", plain(prompt).replace("’", "'")))
+    return bool(PUBLISH_ORDER.search(plain(prompt)) or (YES.fullmatch(said) and any(map(PUBLISH_OFFER.search, last_offer(message)[1]))))
 
 
 def main():
@@ -270,11 +293,12 @@ def main():
             except OSError:
                 pass
     prompt = str(payload.get("prompt") or "")
-    named = named_services(prompt, guard_mcp.guarded_services())
+    named, last = named_services(prompt, guard_mcp.guarded_services()), None
     transcript = payload.get("transcript_path")
     if transcript and accepts(prompt):  # only then: most messages need no transcript
         try:
-            offered = offered_services(last_agent_message(str(transcript), prompt), guard_mcp.guarded_services())
+            last = last_agent_message(str(transcript), prompt)
+            offered = offered_services(last, guard_mcp.guarded_services())
         except (OSError, ValueError) as error:
             offered = []
             print(json.dumps({"systemMessage": f"The kit couldn't read the transcript ({error}): a yes to the agent's "
@@ -283,6 +307,7 @@ def main():
     named += design_files.approval_names(prompt)
     import guard_bash  # after the clearing: if it fails to load, the last turn's approvals are already gone
     named += guard_bash.database_approval_names(prompt) + guard_bash.action_approval_names(prompt)
+    named += [guard_bash.ANSWER] if approves_answer(prompt, last) else []
     if named:
         os.makedirs(os.path.join(guard_mcp.TURN_APPROVALS, session), exist_ok=True)  # emptied, not removed
         for service in named:
