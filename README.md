@@ -60,8 +60,8 @@ These commands do the parts a model can't:
 While it's on, your Mac looks on GitHub every two minutes. When someone asks you to review a pull request, Claude Code reviews and tests it in a clone of its own and submits a GitHub review, signed as your agent's, with its findings and suggestions on the lines they're about. The [`kit-review-pr`](skills/kit-review-pr/SKILL.md) skill says how: it uses `kit-review` and `kit-validate`, and decides the verdict. It also works in a session, where you see the review before it's submitted.
 
 - It requests changes only for something real, that happens in normal use and has consequences because of the pull request. It comments when it can't tell yet, and approves everything else. An approval asks for nothing: smaller findings stay in the review's evidence, for you. GitHub counts it as yours. Where one approval is enough to merge, nobody else may look at the change.
-- After two reviews in a row that didn't approve, it submits a third only if it approves. Otherwise it asks you.
-- It only comments when the author is from outside the repository, when the pull request is yours, and instead of approving when the branch changed meanwhile.
+- After two reviews in a row that didn't approve, it submits a third only if it finds nothing to hold the merge for. Otherwise it asks you.
+- It only comments when the author is from outside the repository, when the pull request is yours or a draft it would approve, and instead of approving when the branch changed meanwhile.
 - After changes, the author gets a new review with GitHub's "Re-request review". A pull request where you commented after being asked, or have a review started, gets none.
 - A question that is yours to decide gets the agent's take, and the review says so and how to ask for your own answer. When they ask for it, or when deciding wrong would be hard to undo, the question waits for you.
 - Only requests made to you count, not those to your teams.
